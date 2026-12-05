@@ -48,3 +48,16 @@ it('prefers the real PC activation title over a different console notification t
   const inbox=new XboxInvites(()=>({binary:'cli',account:'account'}),async()=>result([row({...base,activationInfo})]));await expect(inbox.gameInvite('game:notice')).rejects.toThrow();
  }
 });
+it('returns cached game invites only for the requested title and current account',async()=>{
+ const handle='11111111-2222-3333-4444-555555555555';
+ const game={kind:'game',handle,titleId:'123'};
+ let account='account';
+ const inbox=new XboxInvites(()=>({binary:'cli',account}),async()=>result([
+  row(game),row({...game,id:'other-title',titleId:'124'}),row({...game,id:'expired',expiration:'2000-01-01T00:00:00Z'}),
+  row({...game,id:'invalid',handle:'invalid'}),row({id:'party'}),
+ ]));
+ await inbox.list();
+ expect(inbox.gameInvitationsFor('123')).toEqual([expect.objectContaining({titleId:'123',recipient:'1',sender:'Friend'})]);
+ account='other';
+ expect(inbox.gameInvitationsFor('123')).toEqual([]);
+});
