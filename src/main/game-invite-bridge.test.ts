@@ -69,3 +69,21 @@ it('authenticates an actual loopback frame and tears down only its own listener'
   }finally{await bridge.stop();}
   expect(bridge.exchange(['hello','42','123'])[0]).not.toBe(0);
 });
+it('only queues matching inbox invites for the running account and never replays an accepted invite',()=>{
+  const {bridge}=fixture();
+  const invite={titleId:'123',recipient:'42',sender:'Friend',uri:uri.replace('&context=',''),expiresAt:5000};
+  bridge.receiveInboxInvite(invite);
+  expect(bridge.state().incoming).toEqual([]);
+  bridge.exchange(['hello-events','42','123']);
+  bridge.receiveInboxInvite({...invite,titleId:'124'});
+  bridge.receiveInboxInvite({...invite,recipient:'44'});
+  expect(bridge.state().incoming).toEqual([]);
+  bridge.receiveInboxInvite(invite);
+  bridge.receiveInboxInvite(invite);
+  bridge.exchange(['notify',id,uri,'Friend','5000']);
+  expect(bridge.state().incoming).toHaveLength(1);
+  bridge.accept(bridge.state().incoming[0].id);
+  bridge.receiveInboxInvite(invite);
+  expect(bridge.state().incoming).toEqual([]);
+  expect(bridge.exchange(['events','0'])).toEqual([0,['1','accepted',invite.uri]]);
+});

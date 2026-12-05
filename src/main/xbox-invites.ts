@@ -25,6 +25,19 @@ function destinationTitle(row:RawInvite):string{
  return titleId(row.titleId);
 }
 export type XboxGameInvitation={titleId:string;uri:string;expiresAt:number};
+export type InboxGameInvitation=XboxGameInvitation&{recipient:string;sender:string};
+function gameInvitation(row:RawInvite,recipient:string):XboxGameInvitation{
+  const gameTitle=destinationTitle(row);
+  let uri:string;
+  if(row.handleType==='mpsd'){
+    if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(row.handle))throw Error('Invalid Xbox session invitation handle.');
+    uri=`ms-xbl-multiplayer://inviteHandleAccept?handle=${encodeURIComponent(row.handle)}&invitedXuid=${recipient}&senderXuid=${row.sender}`;
+  }else{
+    uri=`ms-xbl-multiplayer://inviteAccept?invitedUser=${recipient}&sender=${row.sender}&connectionString=${encodeURIComponent(row.handle)}`;
+  }
+  if(uri.length>16384)throw Error('This Xbox invitation is too large to deliver to the game.');
+  return {titleId:gameTitle,uri,expiresAt:row.expiresAt};
+}
 export function inviteDate(value:unknown):number {
   if(!text(value,128))throw Error('Invalid Xbox invitation date.');
   // Multiplayer activity notifications also use this UTC format in the shipped SDK.
@@ -92,15 +105,19 @@ export class XboxInvites extends EventEmitter {
     await this.list(true);const row=this.rows.get(id),recipient=this.recipient;
     if(!row||row.kind!=='game'||row.expiresAt<=Date.now())throw Error('That Xbox game invitation is unavailable or expired.');
     if(!xuid(recipient))throw Error('Update the Nexus social backend to accept game invitations.');
-    const gameTitle=destinationTitle(row);
-    let uri:string;
-    if(row.handleType==='mpsd'){
-      if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(row.handle))throw Error('Invalid Xbox session invitation handle.');
-      uri=`ms-xbl-multiplayer://inviteHandleAccept?handle=${encodeURIComponent(row.handle)}&invitedXuid=${recipient}&senderXuid=${row.sender}`;
-    }else{
-      uri=`ms-xbl-multiplayer://inviteAccept?invitedUser=${recipient}&sender=${row.sender}&connectionString=${encodeURIComponent(row.handle)}`;
+    return gameInvitation(row,recipient);
+  }
+  gameInvitationsFor(title:string):InboxGameInvitation[]{
+    const connection=this.connection(),recipient=this.recipient;
+    if(!connection||this.bound?.account!==connection.account||this.bound.binary!==connection.binary||!xuid(recipient))return [];
+    const now=Date.now(), invites:InboxGameInvitation[]=[];
+    for(const row of this.rows.values()){
+      if(row.kind!=='game'||row.expiresAt<=now)continue;
+      try{
+        const invite=gameInvitation(row,recipient);
+        if(invite.titleId===title)invites.push({...invite,recipient,sender:row.gamertag});
+      }catch{/* An unusable game invite must not hide other inbox entries. */}
     }
-    if(uri.length>16384)throw Error('This Xbox invitation is too large to deliver to the game.');
-    return {titleId:gameTitle,uri,expiresAt:row.expiresAt};
+    return invites;
   }
 }

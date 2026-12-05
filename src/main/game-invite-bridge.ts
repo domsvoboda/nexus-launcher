@@ -2,6 +2,7 @@ import {createServer,type Socket} from 'node:net';
 import {randomBytes,randomUUID,timingSafeEqual} from 'node:crypto';
 import {emptyGameInvites,inviteGuid,validateGameInviteUri,type GameInviteState} from '../shared/game-invites.js';
 import {xboxUserId} from '../shared/social.js';
+import type {InboxGameInvitation} from './xbox-invites.js';
 import type {XboxTitlePresence} from './xbox-title-presence.js';
 const INVALID=0x80070057,ABORT=0x80004004,PENDING=0x8000000a,DENIED=0x80070005;
 export function encodeInviteFields(fields:string[]):Buffer{
@@ -26,6 +27,7 @@ export class GameInviteBridge {
   private user?:string;
   private requests=new Map<string,Outgoing>();
   private invitations=new Map<string,Incoming>();
+  private seenInvitations=new Map<string,number>();
   private events:{sequence:number;fields:string[]}[]=[];
   private lastSeen=0;
   private sequence=0;
@@ -56,7 +58,7 @@ export class GameInviteBridge {
     await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',()=>{server.removeListener('error',reject);resolve();});});
     const address=server.address();if(!address||typeof address==='string')throw Error('Invite loopback unavailable.');this.port=address.port;
   }
-  private prune():void{for(const [id,value]of this.invitations)if(value.expires<=this.now())this.invitations.delete(id);for(const [id,value]of this.requests)if(value.expires<=this.now()){if(['choosing','sending'].includes(value.phase)){value.phase='cancelled';value.expires=this.now()+10000;}else this.requests.delete(id);}}
+  private prune():void{for(const [key,expires]of this.seenInvitations)if(expires<=this.now())this.seenInvitations.delete(key);for(const [id,value]of this.invitations)if(value.expires<=this.now())this.invitations.delete(id);for(const [id,value]of this.requests)if(value.expires<=this.now()){if(['choosing','sending'].includes(value.phase)){value.phase='cancelled';value.expires=this.now()+10000;}else this.requests.delete(id);}}
   state():GameInviteState{if(this.stopped||!this.current())return emptyGameInvites();this.prune();return {active:this.lastSeen&&this.now()-this.lastSeen<20000?[{id:this.id,game:this.game}]:[],outgoing:[...this.requests.values()].map(value=>({id:this.id+':'+value.id,game:this.game,phase:value.phase})),incoming:[...this.invitations.values()].map(value=>({id:this.id+':'+value.id,game:this.game,sender:value.sender,expires:value.expires}))};}
   exchange(fields:string[]):[number,string[]]{
     if(this.stopped||!this.current())return [DENIED,[]];this.prune();const [op,...args]=fields;
@@ -75,13 +77,34 @@ export class GameInviteBridge {
     if(op==='selection'&&args.length===1){const value=this.requests.get(args[0]);if(!value)return [INVALID,[]];if(value.phase==='choosing')return [PENDING,[]];return value.phase==='sending'&&value.recipient?[0,[value.recipient]]:[ABORT,[]];}
     if(op==='complete'&&args.length===2&&/^\d{1,10}$/.test(args[1])){const value=this.requests.get(args[0]);if(!value||value.phase!=='sending')return [INVALID,[]];value.phase=args[1]==='0'?'sent':'failed';this.changed();return [0,[]];}
     if(op==='cancel'&&args.length===1){const value=this.requests.get(args[0]);if(value&&['choosing','sending'].includes(value.phase))value.phase='cancelled';this.changed();return [0,[]];}
-    if(op==='notify'&&args.length===4&&inviteGuid(args[0])&&validateGameInviteUri(args[1],this.user)&&args[2].length<=128&&!/[\x00-\x1f\x7f]/.test(args[2])){
-      const expires=Number(args[3]);if(!Number.isSafeInteger(expires)||expires<=this.now()||expires>this.now()+86400000||this.invitations.size>=32)return [INVALID,[]];
-      if(!this.invitations.has(args[0])){const sender=args[2]||'Xbox player';this.invitations.set(args[0],{id:args[0],uri:args[1],sender,expires});this.changed();this.notified(sender);}return [0,[]];
+    if(op==='notify'&&args.length===4&&inviteGuid(args[0])){
+      return [this.receiveInvitation(args[0],args[1],args[2],Number(args[3]))?0:INVALID,[]];
     }
     if(op==='events'&&args.length===1&&/^\d{1,10}$/.test(args[0])){const event=this.events.find(value=>value.sequence>Number(args[0]));return event?[0,[String(event.sequence),...event.fields]]:[PENDING,[]];}
     if(op==='accept'&&args.length===1){const invite=[...this.invitations.values()].find(value=>value.uri===args[0]);if(!invite)return [INVALID,[]];this.accept(this.id+':'+invite.id);return [0,[]];}
     return [INVALID,[]];
+  }
+  receiveInboxInvite(invite:InboxGameInvitation):void{
+    if(this.stopped||!this.current()||!this.lastSeen||this.now()-this.lastSeen>=20000||
+      invite.titleId!==this.titleId||invite.recipient!==this.user)return;
+    this.prune();
+    this.receiveInvitation(randomUUID(),invite.uri,invite.sender,invite.expiresAt);
+  }
+  private receiveInvitation(id:string,uri:string,displayName:string,expires:number):boolean{
+    if(!this.user||!validateGameInviteUri(uri,this.user)||!Number.isSafeInteger(expires)||
+      expires<=this.now()||expires>this.now()+86400000)return false;
+    const params=new URL(uri).searchParams;
+    // The push URI can include context that is absent from the inbox URI.
+    const handle=params.get('handle');
+    const key=handle?handle.toLowerCase():JSON.stringify([params.get('sender'),params.get('connectionString'),expires]);
+    if(this.seenInvitations.has(key)||this.invitations.has(id))return true;
+    if(this.invitations.size>=32||this.seenInvitations.size>=256)return false;
+    const sender=displayName&&displayName.length<=128&&!/[\x00-\x1f\x7f]/.test(displayName)?displayName:'Xbox player';
+    this.seenInvitations.set(key,expires);
+    this.invitations.set(id,{id,uri,sender,expires});
+    this.changed();
+    this.notified(sender);
+    return true;
   }
   choose(id:string,recipient:unknown):void{
     this.prune();if(this.stopped||!this.current()||!xboxUserId(recipient)||recipient===this.user)throw Error('Invitation is unavailable.');
@@ -102,7 +125,7 @@ export class GameInviteBridge {
   }
   stop():Promise<void>{
     if(this.stopping)return this.stopping;
-    this.stopped=true;for(const client of this.clients)client.destroy();this.requests.clear();this.invitations.clear();this.events=[];
+    this.stopped=true;for(const client of this.clients)client.destroy();this.requests.clear();this.invitations.clear();this.seenInvitations.clear();this.events=[];
     this.stopping=(async()=>{if(this.server?.listening)await new Promise<void>(resolve=>this.server!.close(()=>resolve()));await this.presence?.stop();this.changed();})();
     return this.stopping;
   }

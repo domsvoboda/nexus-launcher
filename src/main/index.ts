@@ -2771,7 +2771,21 @@ app.whenReady().then(async () => {
   xboxParty.on('state',state=>{mainWindow?.webContents.send('xbox-party-state',state);voiceHost.contents?.send('xbox-party-state',state);app.emit('nexus-party-state',state);if(state.phase==='idle')finishShortcutSession();});
   xboxInvites.on('change',invites=>{currentXboxInvites=invites.filter((invite:XboxInvite)=>invite.kind==='party');mainWindow?.webContents.send('xbox-invites',currentXboxInvites);app.emit('nexus-party-invites',currentXboxInvites);});
   const partyInvitesTimer=setInterval(()=>{if(nativeSocialConnection())void xboxInvites.list().catch(()=>{});},30000);partyInvitesTimer.unref();
-  nativeSocialShutdown.push(async()=>{clearInterval(partyInvitesTimer);await voiceHost.shutdown();});
+  const syncGameInvites=()=>{
+    for(const bridge of gameInviteBridges.values())
+      for(const invite of xboxInvites.gameInvitationsFor(bridge.titleId))bridge.receiveInboxInvite(invite);
+  };
+  xboxInvites.on('change',syncGameInvites);
+  const gameInvitesTimer=setInterval(()=>{
+    if(nativeSocialConnection()&&availableNativeInvite())
+      void xboxInvites.list().then(syncGameInvites).catch(()=>{});
+  },15000);
+  gameInvitesTimer.unref();
+  nativeSocialShutdown.push(async()=>{
+    clearInterval(gameInvitesTimer);
+    clearInterval(partyInvitesTimer);
+    await voiceHost.shutdown();
+  });
 
   downloadCleanup = new DownloadCleanup(app.getPath('userData'));
   const normalizeAvatar = (dataUrl: string): string | undefined => {
