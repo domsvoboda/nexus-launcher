@@ -460,9 +460,13 @@ impl Wire {
     pub fn reserve(&self, id: &str, name: &str) -> Result<(), WireError> {
         let mut outbound = self.outbound.lock().unwrap();
         if outbound.slots.len() >= MAX_INFLIGHT {
-            // At most one extra Play, Stop and explicit install preview.
-            // Background library/artwork reads cannot consume these slots.
-            let user_control = matches!(name, "launch-game" | "cancel-game" | "install-plan");
+            // At most one extra Play, Stop, explicit install preview and each
+            // user-opened detail read. Background library/artwork reads cannot
+            // consume these slots, and a startup burst must not make opening a
+            // game detail fail with a Busy error.
+            let user_control = matches!(name,
+                "launch-game" | "cancel-game" | "install-plan"
+                | "game-details" | "game-activity" | "game-achievements");
             if !user_control || outbound.slots.iter().any(|slot|slot.name==name) {
                 return Err(WireError::Busy);
             }

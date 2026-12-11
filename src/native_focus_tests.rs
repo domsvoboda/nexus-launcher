@@ -4106,6 +4106,19 @@ fn library_install_pointer_and_pad_work_through_both_steps_and_pending_plan() {
 }
 
 #[test]
+fn user_detail_reads_are_admitted_when_background_slots_are_full() {
+    let (wire,_frames)=crate::wire::Wire::capturing_for_tests();
+    for i in 0..crate::wire::MAX_INFLIGHT {wire.reserve(&format!("background-{i}"),"catalog-search").unwrap();}
+    assert!(wire.reserve("detail","game-details").is_ok());
+    assert!(wire.reserve("detail-again","game-details").is_err(),"one extra slot per detail read");
+    assert!(wire.reserve("activity","game-activity").is_ok());
+    assert!(wire.reserve("achievements","game-achievements").is_ok());
+    assert!(wire.reserve("more-background","catalog-search").is_err(),"background reads stay bounded");
+    assert_eq!(wire.in_flight(),crate::wire::MAX_INFLIGHT+3);
+    for id in ["detail","activity","achievements"] {assert!(wire.complete_request(id));}
+}
+
+#[test]
 fn detail_play_is_sent_when_background_rpc_slots_are_full() {
     use serde_json::{json,Value};
     let window=MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
