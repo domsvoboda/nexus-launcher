@@ -3915,6 +3915,18 @@ fn cancel_download_delete_needs_exact_review_and_explicit_confirmation() {
     assert!(c.dialog.is_none());assert!(frames.try_recv().is_err(),"keeping paused files needs no cancellation RPC");
 
     c.intent(&ui,&wire,"fixture",ready,"queue-cancel","recover","");
+    assert!(ui.get_dialog_detail().contains("Checking the download folder"));
+    assert!(!ui.get_dialog_show_danger());
+    let check:Value=serde_json::from_slice(&frames.try_recv().unwrap()[4..]).unwrap();
+    let id=check["id"].as_str().unwrap();wire.complete_request(id);
+    c.response(&ui,&wire,id,false,&Value::Null,Some(&json!({"code":"DOWNLOAD_REVIEW_UNAVAILABLE","message":"untrusted placeholder"})));
+    assert!(ui.get_dialog_detail().contains("could not be reviewed"));
+    assert!(!ui.get_dialog_detail().contains("untrusted placeholder"));
+    assert!(!ui.get_dialog_show_danger());
+    c.intent(&ui,&wire,"fixture",ready,"dialog-danger","","");assert!(frames.try_recv().is_err());
+    c.intent(&ui,&wire,"fixture",ready,"dialog-cancel","","");
+
+    c.intent(&ui,&wire,"fixture",ready,"queue-cancel","recover","");
     let check:Value=serde_json::from_slice(&frames.try_recv().unwrap()[4..]).unwrap();
     let id=check["id"].as_str().unwrap();wire.complete_request(id);
     c.response(&ui,&wire,id,true,&json!({"id":"recover","path":"/fixture/game","dismissReview":"4:5:6",
@@ -4016,6 +4028,82 @@ fn compiled_cancel_dialog_clicks_checkbox_and_delete_in_place() {
     let id=request["id"].as_str().unwrap();wire.complete_request(id);
     ctrl.borrow_mut().response(&ui,&wire,id,false,&Value::Null,Some(&json!({"message":"Fixture rejection"})));draw();
     assert!(!ui.get_dialog_busy());assert!(!ui.get_dialog_delete_checked());assert!(!ui.get_dialog_show_danger());assert!(ui.get_dialog_detail().contains("Fixture rejection"));
+}
+
+#[test]
+fn compiled_prepared_checkpoint_delete_is_immediate_and_rejects_stale_confirmation() {
+    use serde_json::{json,Value};
+    use slint::{LogicalPosition,Model,platform::{PointerEventButton,WindowEvent}};
+    let window=MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock=Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform{window:window.clone(),clock:clock.clone()})).unwrap();
+    let ui=crate::generated::App::new().unwrap();
+    window.set_size(PhysicalSize::new(980,720));ui.set_booting(false);ui.show().unwrap();
+    let (wire,frames)=crate::wire::Wire::capturing_for_tests();
+    let ctrl=Rc::new(RefCell::new(Controller::new(crate::i18n::Lang::new("en"))));
+    let state=json!({"settings":{"firstRunCompleted":true},"downloads":[{
+        "id":"prepared-fixture","title":"Interrupted fixture","destination":"/fixture/downloaded game",
+        "status":"paused","kind":"install","recovered":true,"canResumeRecovered":true,
+        "downloadDeleteReview":"prepared:1:2:3:4:5:6:7"
+    }]});
+    {let mut c=ctrl.borrow_mut();c.page="downloads".into();c.implemented.extend(["download-cancel-options","cancel-download"].map(str::to_owned));
+        c.apply_snapshot(&ui,&state);}
+    let row=ui.get_queue_rows().row_data(0).unwrap();
+    assert!(row.show_cancel);
+    let cancel_id=row.cancel_id;
+    let hits=Rc::new(RefCell::new(std::collections::BTreeMap::new()));let observed=hits.clone();
+    ui.global::<crate::generated::Focus>().on_publish(move|_,id,_,x,y,w,h,enabled|{
+        if (id==cancel_id || matches!(id,8800|8825|8840)) && enabled {observed.borrow_mut().insert(id,(x+w/2.,y+h/2.));}
+    });
+    let c=ctrl.clone();let w=wire.clone();let weak=ui.as_weak();ui.on_intent(move|action,target,value|{
+        if let Some(ui)=weak.upgrade(){c.borrow_mut().intent(&ui,&w,"fixture",&crate::domain::connection::Connection::Ready,&action,&target,&value);}
+    });
+    let mut pixels=vec![Rgb8Pixel::default();980*720];
+    let mut draw=||{for _ in 0..6 {clock.set(clock.get()+Duration::from_millis(35));slint::platform::update_timers_and_animations();window.draw_if_needed(|renderer|{renderer.render(&mut pixels,980);});}};
+    let click=|id|{let (x,y)=*hits.borrow().get(&id).unwrap_or_else(||panic!("real control {id} must be visible"));let position=LogicalPosition::new(x,y);
+        for event in [WindowEvent::PointerMoved{position},WindowEvent::PointerPressed{position,button:PointerEventButton::Left},WindowEvent::PointerReleased{position,button:PointerEventButton::Left}]{ui.window().dispatch_event(event);}};
+    let open=||{
+        click(cancel_id);
+        assert!(ui.get_dialog_open() && ui.get_dialog_show_danger() && !ui.get_dialog_show_confirm());
+        assert_eq!(ui.get_dialog_danger(),"Delete downloaded files");
+        assert_eq!(ui.get_dialog_cancel(),"Go back");
+        assert!(ui.get_dialog_detail().ends_with("\n\n/fixture/downloaded game"));
+        assert!(!ui.get_dialog_delete_checked());
+        assert!(frames.try_recv().is_err(),"opening X must not send a preview or a delete request");
+    };
+
+    draw();open();draw();
+    click(8840);draw();
+    assert!(ui.get_dialog_delete_hint().contains("Tick the box"));
+    assert!(frames.try_recv().is_err());
+    click(8800);draw();
+    assert!(!ui.get_dialog_open());assert!(frames.try_recv().is_err(),"Go back must keep the checkpoint");
+
+    for (field,new_value) in [
+        ("downloadDeleteReview",json!("prepared:1:9:3:4:5:6:7")),
+        ("destination",json!("/fixture/different folder")),
+        ("id",json!("different-fixture")),
+        ("queuedRecovery",json!(true)),
+    ] {
+        open();draw();click(8825);draw();
+        assert!(ui.get_dialog_delete_checked());assert!(frames.try_recv().is_err(),"checking the box is not submission");
+        let mut changed=state.clone();changed["downloads"][0][field]=new_value;
+        ctrl.borrow_mut().apply_snapshot(&ui,&changed);
+        assert!(!ui.get_dialog_show_danger() && !ui.get_dialog_delete_checked(),"changed {field} must revoke confirmation");
+        ctrl.borrow_mut().apply_snapshot(&ui,&state);draw();
+        ui.invoke_intent("dialog-danger".into(),"".into(),"".into());
+        assert!(!ui.get_dialog_show_danger());
+        assert!(frames.try_recv().is_err(),"even restoring {field} must not rearm the stale confirmation");
+        click(8800);draw();
+    }
+
+    open();draw();click(8825);draw();
+    assert!(ui.get_dialog_delete_checked());assert!(frames.try_recv().is_err());
+    click(8840);draw();
+    let request:Value=serde_json::from_slice(&frames.try_recv().expect("one explicit prepared delete")[4..]).unwrap();
+    assert_eq!(request["method"],"cancel-download");
+    assert_eq!(request["args"],json!(["prepared-fixture","delete-files","prepared:1:2:3:4:5:6:7"]));
+    assert!(ui.get_dialog_busy());assert!(frames.try_recv().is_err());
 }
 
 #[test]

@@ -2442,7 +2442,8 @@ fn paint_overlays(ctrl: &mut Controller, ui: &App) {
             let download_cancel=dialog.kind=="cancel-download";
             let delete_hint=deletion_checkbox && ctrl.cancel_delete_needs_confirmation && !dialog.busy;
             ui.set_dialog_progress_note(if download_cancel && dialog.busy {
-                if ctrl.cancel_download_deleting {t.text_cs("Stopping the download before deleting its files…","Zastavuji stahování před smazáním souborů…").into()}
+                if ctrl.cancel_download_deleting && ctrl.cancel_delete_is_prepared() {t.text_cs("Checking the folder before deleting downloaded files…","Ověřuji složku před smazáním stažených souborů…").into()}
+                else if ctrl.cancel_download_deleting {t.text_cs("Stopping the download before deleting its files…","Zastavuji stahování před smazáním souborů…").into()}
                 else {t.text_cs("Cancelling the download…","Ruším stahování…").into()}
             }else{Default::default()});
             ui.set_dialog_delete_hint(if delete_hint {t.text_cs("Tick the box to confirm permanent deletion.","Zaškrtni políčko pro potvrzení trvalého smazání.").into()}else{Default::default()});

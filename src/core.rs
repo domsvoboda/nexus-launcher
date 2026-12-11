@@ -2337,6 +2337,14 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 let row=data["downloads"].as_array().into_iter().flatten().find(|row|row["id"]==task&&row["kind"]=="install"&&row["gameId"].is_null()
                     && matches!(row["status"].as_str(),Some("running"|"queued"|"paused"))).ok_or_else(||invalid("This is not an incomplete standalone download"))?;
+                if let Some(epoch)=review.strip_prefix(crate::core_install_state::PREPARED_DELETE_PREFIX) {
+                    if install.is_some() || !crate::core_queue_history::interrupted_base(row) || row["downloadDeleteReview"]!=review {
+                        return Err(invalid("The interrupted download changed. Reopen the confirmation."));
+                    }
+                    let path=row["destination"].as_str().ok_or_else(||invalid("The saved download has no folder"))?;
+                    game_removal::delete_confirmed_checkpoint(profile,task,Path::new(path),epoch)?;
+                    return Ok(None);
+                }
                 let (path,stamp)=game_removal::download_delete_options(profile,task)?;
                 if stamp!=review || row["destination"].as_str().map(Path::new)!=Some(path.as_path()) {return Err(invalid("The download folder changed. Reopen the confirmation."));}
                 if let Some(active)=install.as_ref() {

@@ -2643,14 +2643,17 @@ impl Controller {
         if method == "download-cancel-options" {
             if self.cancel_options_request.as_deref()!=Some(id){return;}
             self.cancel_options_request=None;
-            if !self.cancellable_download(&label).is_some_and(|(_,scope)|Some(&scope)==self.cancel_download_scope.as_ref()) {return;}
+            let current=self.cancellable_download(&label).is_some_and(|(_,scope)|Some(&scope)==self.cancel_download_scope.as_ref());
             let Some(dialog)=self.dialog.as_mut().filter(|d|d.kind=="cancel-download"&&d.target==label&&!d.busy) else{return;};
-            if let Some(path)=result["path"].as_str().filter(|path|ok && result["id"]==label && self.cancel_download_scope.as_ref().is_some_and(|scope|scope[1]==*path)) {
+            if !current {
+                dialog.detail=self.lang.text_cs("This download changed. Go back and open the dialog again. Nothing was deleted.","Stav stahování se změnil. Vrať se zpět a otevři dialog znovu. Nic se nesmazalo.");
+                dialog.confirm=None;
+            } else if let Some(path)=result["path"].as_str().filter(|path|ok && result["id"]==label && self.cancel_download_scope.as_ref().is_some_and(|scope|scope[1]==*path)) {
                 if let Some(token)=result["dismissReview"].as_str() {
                     self.cancel_dismiss_review=Some((label.clone(),path.into(),token.into()));
                     dialog.confirm=Some(self.lang.text_cs("Remove from Downloads","Odebrat ze stahování"));
                 }
-                if let Some(token)=result["review"].as_str() {
+                if let Some(token)=result["review"].as_str().filter(|token| !token.starts_with(crate::core_install_state::PREPARED_DELETE_PREFIX)) {
                     self.cancel_delete_checked=false;
                     let detail=if self.cancel_dismiss_review.is_some(){self.lang.text_cs("Remove this entry without deleting its files, or permanently delete this incomplete installation.","Odeber položku bez mazání souborů, nebo tuto neúplnou instalaci trvale smaž.")}
                         else{self.lang.text_cs("Keep the downloaded files for a later retry, or permanently delete this incomplete installation.","Ponech stažené soubory pro pozdější pokračování, nebo tuto neúplnou instalaci trvale smaž.")};
@@ -2664,7 +2667,13 @@ impl Controller {
                     dialog.detail=format!("{note}\n\n{path}");
                     dialog.danger=None;
                     self.cancel_delete_review=None;
+                }else if self.cancel_dismiss_review.is_some() {
+                    dialog.detail=self.lang.text_cs("Remove this entry without deleting its downloaded files.","Odeber položku bez mazání stažených souborů.");
+                }else {
+                    dialog.detail=self.lang.text("Downloaded files and checkpoints will be kept.");
                 }
+            }else {
+                dialog.detail=self.lang.text_cs("The download folder could not be reviewed. Go back and try again. Nothing was deleted.","Složku stahování se nepodařilo ověřit. Vrať se zpět a zkus to znovu. Nic se nesmazalo.");
             }
             self.paint(ui);return;
         }
@@ -3202,6 +3211,7 @@ impl Controller {
         if self.dialog.as_ref().is_some_and(|d|!d.busy&&d.kind=="cloud-compare-info")
             && (cloud_scope_changed||previous_cloud!=next_cloud) {self.dialog=None;}
         self.snapshot = next;
+        self.invalidate_prepared_download_delete();
         self.sync_chat_invite_mailbox();
         if first_snapshot || previous_settings.market!=SettingsVm::from_json(&self.snapshot).market {
             self.home_feed_requests=[None,None];self.home_feed_next=[None,None];
@@ -3849,11 +3859,21 @@ impl Controller {
                 self.cancel_delete_checked=false;
                 self.cancel_delete_needs_confirmation=false;
                 self.cancel_download_deleting=false;
-                if self.implemented("download-cancel-options") && task.kind.as_deref()==Some("install") && task.game_id.is_none() && !task.destination.is_empty() {
+                let reviewable=self.implemented("download-cancel-options") && task.kind.as_deref()==Some("install") && task.game_id.is_none() && !task.destination.is_empty();
+                let prepared = self.prepared_download_delete_review(&task).map(str::to_owned);
+                if reviewable && prepared.is_none() {
                     self.cancel_options_request=self.send(ui,wire,"download-cancel-options",vec![json!(target)],target).ok();
                 }
                 let title = if task.title.trim().is_empty() { task.product_id } else { task.title };
-                let detail = if task.queued_recovery {
+                let detail = if let Some(review) = prepared.as_ref() {
+                    let detail = self.lang.text_cs("Nexus will check this folder before permanently deleting the incomplete installation.","Nexus ověří tuto složku, než neúplnou instalaci trvale smaže.");
+                    self.cancel_delete_review = Some((target.to_owned(), task.destination.clone(), review.clone()));
+                    format!("{detail}\n\n{}", task.destination)
+                } else if self.cancel_options_request.is_some() {
+                    self.lang.text_cs("Checking the download folder before offering deletion…","Ověřuji složku stahování před nabídkou smazání…")
+                } else if reviewable {
+                    self.lang.text_cs("The download folder could not be reviewed. Go back and try again. Nothing was deleted.","Složku stahování se nepodařilo ověřit. Vrať se zpět a zkus to znovu. Nic se nesmazalo.")
+                } else if task.queued_recovery {
                     self.lang.text("Cancel the queued resume and leave this download paused. Downloaded files and checkpoints will be kept.")
                 } else if task.destination.is_empty() && (task.status=="queued" || task.recovered) {
                     self.lang.text("Remove this waiting installation from the queue. No files have been downloaded.")
@@ -3864,8 +3884,8 @@ impl Controller {
                     title: self.lang.t("ui.cancel_download_de5b23e"),
                     detail: if title.is_empty() { detail } else { format!("{title}\n\n{detail}") },
                     cancel: self.lang.t("ui.go_back_6aadac2"),
-                    confirm: Some(if task.can_cancel {self.lang.t("ui.cancel_and_keep_files_85a1bb9")} else {self.lang.t("ui.keep_files_fad3259")}),
-                    danger: None,
+                    confirm: prepared.is_none().then(||if task.can_cancel {self.lang.t("ui.cancel_and_keep_files_85a1bb9")} else {self.lang.t("ui.keep_files_fad3259")}),
+                    danger: prepared.is_some().then(||self.lang.text_cs("Delete downloaded files","Smazat stažené soubory")),
                     busy: false,
                 });
                 self.paint(ui);
@@ -4548,6 +4568,17 @@ impl Controller {
             && row.kind.as_deref()==Some("install") && row.game_id.is_none() && !row.destination.is_empty()
     }
 
+    fn prepared_download_delete_review<'a>(&self,row:&'a snapshot::DownloadVm)->Option<&'a str> {
+        if !self.implemented("cancel-download") || !self.can_review_download_delete(row) || !row.can_resume_recovered
+            || row.can_cancel || row.queued_recovery || row.control_pending || row.cancelling
+            || !std::path::Path::new(&row.destination).is_absolute() {return None;}
+        row.download_delete_review.as_deref()
+    }
+
+    pub(crate) fn cancel_delete_is_prepared(&self)->bool {
+        self.cancel_delete_review.as_ref().is_some_and(|(_,_,review)|review.starts_with(crate::core_install_state::PREPARED_DELETE_PREFIX))
+    }
+
     fn cancellable_download(&self, id: &str) -> Option<(snapshot::DownloadVm, [String; 8])> {
         if !self.implemented("cancel-download") || !self.companion_note.is_empty() || self.cancel_download_request.is_some() { return None; }
         let mut rows = snapshot::downloads(&self.snapshot).into_iter().filter(|row| row.id == id);
@@ -4556,6 +4587,30 @@ impl Controller {
             || (row.recovered && self.checkpoint_resume_pending(id)) { return None; }
         let scope = [row.product_id.clone(), row.destination.clone(), row.kind.clone().unwrap_or_default(), row.game_id.clone().unwrap_or_default(),row.queued_recovery.to_string(),row.status.clone(),row.recovered.to_string(),row.can_cancel.to_string()];
         Some((row, scope))
+    }
+
+    fn current_download_cancel(&self,target:&str)->Option<snapshot::DownloadVm> {
+        let (row,scope)=self.cancellable_download(target)?;
+        if self.page!="downloads" || Some(&scope)!=self.cancel_download_scope.as_ref() {return None;}
+        if self.cancel_delete_is_prepared() && self.cancel_delete_review.as_ref().is_some_and(|(id,path,review)|{
+            id!=target || path!=&row.destination || self.prepared_download_delete_review(&row)!=Some(review.as_str())
+        }) {return None;}
+        Some(row)
+    }
+
+    fn invalidate_prepared_download_delete(&mut self) {
+        if !self.cancel_delete_is_prepared() || !self.dialog.as_ref().is_some_and(|d|d.kind=="cancel-download"&&!d.busy
+            && self.current_download_cancel(&d.target).is_none()) {return;}
+        // Even if a later snapshot restores the old row, require a new dialog
+        // and checkbox selection once the reviewed target has changed.
+        self.cancel_download_scope=None;
+        self.cancel_delete_review=None;
+        self.cancel_delete_checked=false;
+        self.cancel_delete_needs_confirmation=false;
+        if let Some(dialog)=self.dialog.as_mut() {
+            dialog.danger=None;
+            dialog.detail=self.lang.text_cs("This download changed. Go back and open the dialog again. Nothing was deleted.","Stav stahování se změnil. Vrať se zpět a otevři dialog znovu. Nic se nesmazalo.");
+        }
     }
 
     fn queue_cleanup(&mut self, ui: &App, wire: &Wire, method: &str, args: Vec<Value>) {
@@ -6661,7 +6716,10 @@ impl Controller {
             self.dialog = None;
             self.cancel_download_scope = None;
             self.cancel_options_request = None;
+            self.cancel_delete_review = None;
             self.cancel_dismiss_review = None;
+            self.cancel_delete_checked = false;
+            self.cancel_delete_needs_confirmation = false;
             self.import_path.clear();
             self.package_scope = None;
             self.vc_confirmation = None;
@@ -6695,14 +6753,14 @@ impl Controller {
     fn submit_download_cancel(&mut self,ui:&App,wire:&Wire,deleting:bool) {
         let Some(dialog)=self.dialog.as_ref().filter(|d|d.kind=="cancel-download"&&!d.busy) else{return;};
         let target=dialog.target.clone();
-        if deleting && dialog.danger.is_none() {return;}
+        if (deleting && dialog.danger.is_none()) || (!deleting && dialog.confirm.is_none()) {return;}
         if deleting && !self.cancel_delete_checked {
             self.cancel_delete_needs_confirmation=true;
             self.focused=8825;
             self.paint(ui);
             return;
         }
-        let Some((task,_))=self.cancellable_download(&target).filter(|(_,scope)|self.page=="downloads"&&Some(scope)==self.cancel_download_scope.as_ref()) else {
+        let Some(task)=self.current_download_cancel(&target) else {
             self.cancel_dialog(ui);
             self.toast(ui,"info",&self.lang.text("This download changed. Nothing was cancelled."));
             return;

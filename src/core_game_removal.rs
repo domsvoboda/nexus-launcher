@@ -527,9 +527,37 @@ pub(crate) fn delete_download(profile:&Path,id:&str,expected:&str)->io::Result<(
     crate::core_install_state::mark_discarded(&lease,owner,id,&stamp)
 }
 
+/// A stopped, Launcher-created checkpoint can be offered for deletion before
+/// inventory work. Revalidate the exact projected receipt under the lease
+/// and do the existing filesystem review only after explicit confirmation.
+pub(crate) fn delete_confirmed_checkpoint(profile:&Path,id:&str,expected_path:&Path,epoch:&str)->io::Result<()> {
+    let owner=fs::metadata("/proc/self")?.uid();
+    let lease=profile_directory(profile,owner)?;
+    lease.try_lock().map_err(|_|invalid("The download or another profile operation is still active"))?;
+    let (path,folder,stamp)=download_target(profile,id)?;
+    if path!=expected_path || stamp!=epoch {return Err(invalid("The incomplete installation changed. Reopen the confirmation."));}
+    let target=reviewed_folder(path,folder,owner)?;
+    let binding=|| {
+        if crate::core_install_state::receipt_version(&lease,owner,id)?!=stamp {return Err(invalid("The installation record changed"));}
+        Ok(())
+    };
+    // The full inventory was taken just above, after confirmation. Don't
+    // scan twice before moving the folder; verify the inventory again at
+    // its owned quarantine name, before erasing any of its contents.
+    delete_owned_checked(&target.parent,&target.folder,&target.leaf,&target.path,&binding,||{
+        if Scan::review(&target.folder,owner,true)?.1!=target.proof {return Err(invalid("The selected folder changed"));}
+        binding()
+    })?;
+    crate::core_install_state::mark_discarded(&lease,owner,id,&stamp)
+}
+
 /// Detach the exact inode to an owned, same-mount temporary directory; never
 /// use the desktop Trash and never erase a replacement at the old name.
 fn delete_owned(parent:&File,folder:&File,leaf:&str,path:&Path,recheck:impl Fn()->io::Result<()>)->io::Result<()> {
+    delete_owned_checked(parent,folder,leaf,path,&recheck,&recheck)
+}
+
+fn delete_owned_checked(parent:&File,folder:&File,leaf:&str,path:&Path,before:impl Fn()->io::Result<()>,after:impl Fn()->io::Result<()>)->io::Result<()> {
     let original=folder.metadata()?;
     let same=|name:&Path|crate::core::directory(name).and_then(|dir|dir.metadata())
         .is_ok_and(|m|(m.dev(),m.ino())==(original.dev(),original.ino()));
@@ -538,7 +566,7 @@ fn delete_owned(parent:&File,folder:&File,leaf:&str,path:&Path,recheck:impl Fn()
         || !same(&source) || fs::read_link(beneath(folder))?!=path || mount_id(parent)?!=mount_id(folder)? {
         return Err(invalid("The installation changed before deletion. No files were erased."));
     }
-    recheck()?;
+    before()?;
     let quarantine=tempfile::Builder::new().prefix(".nexus-delete-").tempdir_in(beneath(parent))?.keep();
     let moved=quarantine.join("files");
     if let Err(error)=crate::core_runtime_import::rename_new(&source,&moved) {
@@ -547,7 +575,7 @@ fn delete_owned(parent:&File,folder:&File,leaf:&str,path:&Path,recheck:impl Fn()
     let restore=||{
         if crate::core_runtime_import::rename_new(&moved,&source).is_ok(){let _=fs::remove_dir(&quarantine);true}else{false}
     };
-    if !same(&moved) || recheck().is_err() {
+    if !same(&moved) || after().is_err() {
         let restored=restore();
         return Err(invalid(if restored{"The folder changed and was restored. No files were erased."}else{"The folder changed. Its files remain in the .nexus-delete folder beside the installation."}));
     }
@@ -731,6 +759,39 @@ mod tests {
         let (_,review)=download_delete_options(&profile,"new-install").unwrap();
         delete_download(&profile,"new-install",&review).unwrap();
         assert!(!path.exists());assert_eq!(fs::read(other.join("other.bin")).unwrap(),b"untouched");
+        assert!(crate::core::snapshot(&profile).unwrap()["downloads"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn prepared_checkpoint_offers_deletion_without_inventory_and_deletes_only_after_confirmation() {
+        use std::os::unix::fs::DirBuilderExt;
+        let slot=tempfile::tempdir_in(crate::core::profiles_root()).unwrap();
+        let profile=slot.path().join("service");
+        fs::DirBuilder::new().mode(0o700).create(&profile).unwrap();
+        let fd=crate::core::directory(&profile).unwrap();let owner=fd.metadata().unwrap().uid();
+        let library=crate::core_game_libraries::selected(&profile,&fd,owner,"default",true).unwrap();
+        let path=library.path.join("Inert-Download");
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        let stage=crate::core::directory(&path).unwrap();
+        let id="inert-prepared-download";
+        let product="AAA000000001";
+        drop(crate::core_install_state::Receipt::begin_named(&fd,owner,id,product,product,"12345678-1234-abcd-9876-123456789abc",
+            "US","Inert download",&library,"Inert-Download",&stage,"fixture@example.invalid",&[]).unwrap());
+        fs::write(path.join(".nexus-streaming-v1.jsonl"),b"inert checkpoint marker").unwrap();
+        fs::write(path.join("partial.bin"),b"fixture download").unwrap();
+        let save=path.join("added.sav");fs::write(&save,b"fixture save").unwrap();
+        let before=crate::core::snapshot(&profile).unwrap();
+        let row=before["downloads"].as_array().unwrap().iter().find(|row|row["id"]==id).unwrap();
+        let epoch=row["downloadDeleteReview"].as_str().unwrap().strip_prefix(crate::core_install_state::PREPARED_DELETE_PREFIX).unwrap();
+        assert!(download_delete_options(&profile,id).is_err(),"projection offers the action before any deep review");
+        assert!(delete_confirmed_checkpoint(&profile,id,&path,epoch).is_err(),"final review still protects saves");
+        assert_eq!(fs::read(&save).unwrap(),b"fixture save");
+        let keep=slot.path().join("outside.sav");fs::rename(save,&keep).unwrap();
+        assert!(delete_confirmed_checkpoint(&profile,id,&path,"stale").is_err());
+        assert!(delete_confirmed_checkpoint(&profile,id,&library.path.join("Other"),epoch).is_err());
+        assert_eq!(fs::read(path.join("partial.bin")).unwrap(),b"fixture download");
+        delete_confirmed_checkpoint(&profile,id,&path,epoch).unwrap();
+        assert!(!path.exists());assert_eq!(fs::read(keep).unwrap(),b"fixture save");
         assert!(crate::core::snapshot(&profile).unwrap()["downloads"].as_array().unwrap().is_empty());
     }
 

@@ -208,6 +208,7 @@ pub struct DownloadVm {
     pub recovered: bool,
     pub queued_recovery: bool,
     pub can_resume_recovered: bool,
+    pub download_delete_review: Option<String>,
     pub control_pending: bool,
     pub cancelling: bool,
     pub progress: Option<f64>,
@@ -241,6 +242,17 @@ impl DownloadVm {
             recovered: value.bool_or("recovered", false),
             queued_recovery: value.bool_or("queuedRecovery", false),
             can_resume_recovered: value.bool_or("canResumeRecovered", false),
+            download_delete_review: value.text("downloadDeleteReview").filter(|review| {
+                // A receipt stamp contains seven decimal metadata values. The
+                // timestamp fields can be signed; keep the exact wire string.
+                review.len() <= 160 && review.strip_prefix(crate::core_install_state::PREPARED_DELETE_PREFIX).is_some_and(|epoch| {
+                    let mut fields = epoch.split(':');
+                    (0..7).all(|i| fields.next().is_some_and(|field| match i {
+                        2..=5 => field.parse::<i64>().is_ok() && !field.starts_with('+'),
+                        _ => !field.starts_with('+') && field.parse::<u64>().is_ok(),
+                    })) && fields.next().is_none()
+                })
+            }).map(str::to_owned),
             control_pending: value.bool_or("controlPending", false),
             cancelling: value.bool_or("cancelling", false),
             progress: value.number("progress"),

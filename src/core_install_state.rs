@@ -87,8 +87,12 @@ fn regular_with_mask(dir: &File, name: &str, owner: u32, limit: u64, forbidden: 
 }
 
 fn read_json(dir: &File, name: &str, owner: u32) -> io::Result<Value> {
+    read_receipt(regular(dir,name,owner,RECORD_LIMIT)?)
+}
+
+fn read_receipt(file:impl Read)->io::Result<Value> {
     let mut text = Vec::new();
-    regular(dir,name,owner,RECORD_LIMIT)?.take(RECORD_LIMIT+1).read_to_end(&mut text)?;
+    file.take(RECORD_LIMIT+1).read_to_end(&mut text)?;
     if text.len() as u64 > RECORD_LIMIT { return Err(invalid("Install state is too large")); }
     serde_json::from_slice(&text).map_err(|_| invalid("Invalid install state"))
 }
@@ -590,7 +594,12 @@ fn resumable(dir: &File, owner: u32, leaf: &str, row: &Value) -> bool {
 /// Stable version of one receipt instance; a retry's atomic replacement is new.
 pub(crate) fn receipt_version(profile:&File,owner:u32,leaf:&str)->io::Result<String>{
     if !valid_leaf(leaf){return Err(invalid("Invalid queue identity"));}
-    let file=regular(profile,&format!("{PREFIX}{leaf}.json"),owner,RECORD_LIMIT)?;let m=file.metadata()?;
+    let file=regular(profile,&format!("{PREFIX}{leaf}.json"),owner,RECORD_LIMIT)?;
+    receipt_stamp(&file)
+}
+
+fn receipt_stamp(file:&File)->io::Result<String> {
+    let m=file.metadata()?;
     Ok(format!("{}:{}:{}:{}:{}:{}:{}",m.dev(),m.ino(),m.ctime(),m.ctime_nsec(),m.mtime(),m.mtime_nsec(),m.len()))
 }
 
@@ -620,14 +629,27 @@ pub(crate) fn complete_folder(profile: &Path, id: &str) -> io::Result<(PathBuf,F
 
 /// Only an unfinished standalone install with a matching owned receipt is deletable.
 pub(crate) fn discard_target(profile:&File,owner:u32,id:&str)->io::Result<(PathBuf,File,String)> {
-    let stamp=receipt_version(profile,owner,id)?;
-    let row=read_json(profile,&format!("{PREFIX}{id}.json"),owner)?;
+    if !valid_leaf(id){return Err(invalid("Invalid queue identity"));}
+    let record=regular(profile,&format!("{PREFIX}{id}.json"),owner,RECORD_LIMIT)?;
+    let stamp=receipt_stamp(&record)?;
+    let row=read_receipt(&record)?;
     if !matches!(row["schema"].as_u64(),Some(2|3|NAMED_BASE_SCHEMA)) || row["state"]!="prepared" || !row["parentInstall"].is_null() || row["adoptedLegacy"]==true {
         return Err(invalid("Only a new incomplete installation can be deleted"));
     }
     let folder=checked_stage(profile,owner,id,&row)?;
     let path=fs::read_link(beneath(&folder))?;
+    if receipt_version(profile,owner,id)?!=stamp {return Err(invalid("The installation record changed"));}
     Ok((path,folder,stamp))
+}
+
+pub(crate) const PREPARED_DELETE_PREFIX:&str="prepared:";
+
+fn prepared_delete_review(dir:&File,owner:u32,leaf:&str,row:&Value,epoch:&str)->Option<String> {
+    // This is the identity of the receipt the user sees, not permission to
+    // erase its folder. Only a new standalone install may skip the preview.
+    if row["schema"]!=NAMED_BASE_SCHEMA || row["state"]!="prepared" || !row["kind"].is_null()
+        || !row["parentInstall"].is_null() || row["adoptedLegacy"]==true {return None;}
+    (receipt_version(dir,owner,leaf).ok().as_deref()==Some(epoch)).then(||format!("{PREPARED_DELETE_PREFIX}{epoch}"))
 }
 pub(crate) fn mark_discarded(profile:&File,owner:u32,id:&str,stamp:&str)->io::Result<()> {
     if receipt_version(profile,owner,id)?!=stamp {return Err(invalid("The installation record changed"));}
@@ -672,7 +694,9 @@ pub(crate) fn projection(profile: &Path, dir: &File, owner: u32) -> io::Result<(
         let file=file?;
         let name=file.file_name();
         let Some((name,leaf))=name.to_str().and_then(|name|Some((name,name.strip_prefix(PREFIX)?.strip_suffix(".json")?))).filter(|(_,leaf)|valid_leaf(leaf)) else {continue};
-        let row=read_json(dir,name,owner)?;
+        let record=regular(dir,name,owner,RECORD_LIMIT)?;
+        let epoch=receipt_stamp(&record)?;
+        let row=read_receipt(&record)?;
         if row["state"]=="discarded" {continue;}
         let offer=row["offer"].as_str().filter(|id|product_id(id)).ok_or_else(||invalid("Invalid saved offer"))?;
         let base=row["base"].as_str().filter(|id|product_id(id)).ok_or_else(||invalid("Invalid saved base"))?;
@@ -729,6 +753,9 @@ pub(crate) fn projection(profile: &Path, dir: &File, owner: u32) -> io::Result<(
             "status":if completed {"completed"} else if recover {"paused"} else {"failed"},"downloadedBytes":bytes.unwrap_or(0),
             "destination":destination,"recovered":recover,"canResumeRecovered":recover,
             "error":if completed || recover {None} else {Some("The install was interrupted or its files could not be verified.")}});
+        if recover {
+            if let Some(review)=prepared_delete_review(dir,owner,leaf,&row,&epoch) {download["downloadDeleteReview"]=review.into();}
+        }
         if completed && row["installFormat"] == "MSIXVC2" {
             download["installFormat"] = "MSIXVC2".into();
             download["totalBytes"] = bytes.into();
