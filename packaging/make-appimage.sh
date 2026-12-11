@@ -51,7 +51,10 @@ for executable in (binary, helpers.pop()):
 shutil.copyfile(binary, dest)
 dest.chmod(0o755)
 PY
-strip --strip-debug "$app/usr/bin/nexus"
+# Keep the full executable for crash analysis outside the distributed image.
+symbols="/out/${name%.AppImage}.symbols.gz"
+gzip -9 -n -c "$app/usr/bin/nexus" > "$symbols"
+strip --strip-unneeded "$app/usr/bin/nexus"
 install -m644 /src/assets/icon.png "$app/$icon.png"
 install -m644 "$app/$icon.png" "$app/usr/share/icons/hicolor/512x512/apps/$icon.png"
 ln -s "$icon.png" "$app/.DirIcon"
@@ -87,11 +90,12 @@ chmod 755 "/out/$name"
 test "$("/out/$name" --appimage-offset)" = "$(stat -c %s -- "$runtime")"
 (cd /out && sha512sum -- "$name" > "$name.sha512sum")
 
-python3 - "$name" "$tree" "$commit" "$version" "$builder" "$recipe" "$runtime" "$snapshot" <<'PY'
+python3 - "$name" "$tree" "$commit" "$version" "$builder" "$recipe" "$runtime" "$snapshot" "$symbols" <<'PY'
 import hashlib, json, sys
 from pathlib import Path
-name, tree, commit, version, builder, recipe, runtime, snapshot = sys.argv[1:]
+name, tree, commit, version, builder, recipe, runtime, snapshot, symbols_path = sys.argv[1:]
 app = Path("/out", name)
+symbols = Path(symbols_path)
 def digest(path, algorithm):
     with open(path, "rb") as f:
         return hashlib.file_digest(f, algorithm).hexdigest()
@@ -109,6 +113,8 @@ receipt = {
     "type2RuntimeSha256": digest(runtime, "sha256"),
     "appimage": {"name": name, "size": app.stat().st_size,
                  "sha256": digest(app, "sha256"), "sha512": digest(app, "sha512")},
+    "symbols": {"name": symbols.name, "size": symbols.stat().st_size,
+                "sha256": digest(symbols, "sha256")},
 }
 app.with_name(name + ".candidate.json").write_text(json.dumps(receipt, indent=2) + "\n")
 PY

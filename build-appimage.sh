@@ -50,7 +50,8 @@ if [[ ! "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*\.AppImage$ ]]; then
     exit 2
 fi
 parent=$(realpath -e -- "$(dirname -- "$output")")
-for path in "$name" "$name.sha512sum" "$name.candidate.json"; do
+symbols="${name%.AppImage}.symbols.gz"
+for path in "$name" "$name.sha512sum" "$name.candidate.json" "$symbols"; do
     if [[ -e "$parent/$path" || -L "$parent/$path" ]]; then
         echo "Refusing to overwrite: $parent/$path" >&2
         exit 2
@@ -105,7 +106,7 @@ podman run --rm --pull=never --platform linux/amd64 --userns=keep-id --read-only
     "$name" "$tree" "$commit" "$version" "$builder" "$recipe" "$snapshot"
 
 # Only completed outputs are exposed, and no existing file is replaced.
-for path in "$name.sha512sum" "$name.candidate.json" "$name"; do
+for path in "$name.sha512sum" "$name.candidate.json" "$symbols" "$name"; do
     ln -T -- "$tmp/out/$path" "$parent/$path"
 done
 printf 'Built %s\n' "$parent/$name"
