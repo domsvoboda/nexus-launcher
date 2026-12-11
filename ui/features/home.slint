@@ -230,7 +230,12 @@ export component HomePage inherits Rectangle {
                         x: 0px; y: 0px;
                         width: tiles.lead-width; height: parent.height;
                         border-radius: 9px; background: #171b20; border-width: 1px; border-color: #ffffff1a; clip: true;
-                        GameArt { x: 0px; y: 0px; width: parent.width; height: parent.height; source: root.featured-card.art; loaded: root.featured-card.loaded; fit: root.featured-card.fit; background: #101418; }
+                        // Keep the blurred backdrop visible while the sharp art is pending.
+                        if root.spotlight-art-loaded: Image {
+                            x: 0px; y: 0px; width: parent.width; height: parent.height;
+                            source: root.spotlight-art; image-fit: cover; opacity: 0.55;
+                        }
+                        if root.featured-card.loaded || !root.spotlight-art-loaded: GameArt { x: 0px; y: 0px; width: parent.width; height: parent.height; source: root.featured-card.art; loaded: root.featured-card.loaded; fit: root.featured-card.fit; background: #101418; }
                         // A single gradient span avoids double-blending at rounded stop boundaries.
                         Rectangle {
                             x: 0px; y: parent.height * 0.38; width: parent.width; height: parent.height - self.y;

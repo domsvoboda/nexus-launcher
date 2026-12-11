@@ -364,8 +364,11 @@ pub fn paint(ctrl: &mut Controller, ui: &App) {
     ui.set_cloud_saves(false);
     ui.set_cloud_label(Default::default());
     let featured_card = featured.map(|game| {
-        let (image, contain) = ctrl.recent_image(game, false);
-        card_row(&game.id, &game.title, &overline, "", image, contain, "", "", 1020, 0)
+        // The lead card always fills. While the wide hero is still being
+        // fetched, a square cover is cropped instead of letterboxed, so the
+        // card never looks like a small image with black side bars.
+        let (image, _) = ctrl.recent_image(game, false);
+        card_row(&game.id, &game.title, &overline, "", image, false, "", "", 1020, 0)
     }).unwrap_or_default();
     let featured_actions=featured.map(|game|serde_json::json!([game.id,primary_mode]).to_string().into()).into_iter().collect();
     ui.set_home_spotlight_action(sync_control_rows(ui.get_home_spotlight_action(),featured_actions,PartialEq::eq));

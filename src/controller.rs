@@ -286,6 +286,8 @@ pub struct Controller {
     home_art_retry_at: Option<std::time::Instant>,
     library_art_rows: (usize, usize),
     recent_art: Vec<RecentArtwork>,
+    /// Installed game id -> (path, version, MicrosoftGame.config TitleId).
+    installed_title_ids: std::cell::RefCell<std::collections::HashMap<String, (String, Option<String>, Option<u32>)>>,
     home_history: Option<(String, Json)>,
     local_ui_profile: Option<std::path::PathBuf>,
     home_history_request: Option<(String, String)>,
@@ -828,6 +830,7 @@ impl Controller {
             home_art_retry_at: None,
             library_art_rows: (0, 3),
             recent_art: Vec::new(),
+            installed_title_ids: Default::default(),
             home_history: None,
             local_ui_profile: None,
             home_history_request: None,
@@ -5279,7 +5282,22 @@ impl Controller {
         let market = SettingsVm::from_json(&self.snapshot).market;
         snapshot::home_recent(&self.snapshot, history, |title_id| self.recent_art.iter()
             .find(|art| art.title_id == title_id && art.market == market)
-            .and_then(|art| art.product_id.as_deref()))
+            .and_then(|art| art.product_id.as_deref()), |game| self.installed_title_id(game))
+    }
+
+    /// The game's own Xbox TitleId is the exact local identity. It lets the
+    /// shelf merge a history row with its installed game before the delayed
+    /// Store product lookup finishes, without merging a same-name different
+    /// title. Reads are bounded to one per game per session.
+    fn installed_title_id(&self, game: &snapshot::GameVm) -> Option<u32> {
+        if game.path.is_empty() { return None; }
+        if let Some((path, version, title)) = self.installed_title_ids.borrow().get(&game.id) {
+            if path == &game.path && version == &game.installed_version { return *title; }
+        }
+        let title = crate::game_locale::title_id(std::path::Path::new(&game.path)).ok().flatten()
+            .and_then(|hex| u32::from_str_radix(&hex, 16).ok());
+        self.installed_title_ids.borrow_mut().insert(game.id.clone(), (game.path.clone(), game.installed_version.clone(), title));
+        title
     }
 
     pub(crate) fn library_art_visible(&self, row: usize) -> bool {

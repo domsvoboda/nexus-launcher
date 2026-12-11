@@ -357,9 +357,9 @@ pub fn xbox_recent_key(key: &str) -> bool {
 }
 
 /// Merge recorded launches with the signed-in player's Xbox title history.
-/// Only an exact catalog identity can promote an Xbox-only history entry to
-/// an installed row. A name match can only hide an older duplicate card.
-pub fn home_recent<'a>(snapshot: &Json, xbox: Option<&Json>, xbox_product: impl Fn(u32) -> Option<&'a str>) -> Vec<GameVm> {
+/// A catalog match or matching installed Xbox TitleId can promote a history
+/// entry to an installed row. A name match can only hide an older duplicate.
+pub fn home_recent<'a>(snapshot: &Json, xbox: Option<&Json>, xbox_product: impl Fn(u32) -> Option<&'a str>, installed_title: impl Fn(&GameVm) -> Option<u32>) -> Vec<GameVm> {
     let parse = |value: &str| chrono::DateTime::parse_from_rfc3339(value).ok();
     let name_key = |name: &str| {
         let name = name.trim().to_lowercase();
@@ -371,6 +371,11 @@ pub fn home_recent<'a>(snapshot: &Json, xbox: Option<&Json>, xbox_product: impl 
     let mut local_by_name = HashMap::new();
     for (i,(_,game)) in entries.iter().enumerate() {
         local_by_name.entry(name_key(&game.title)).and_modify(|index|*index=None).or_insert(Some(i));
+    }
+    let mut installed_by_name: HashMap<String, Option<&GameVm>> = HashMap::new();
+    for local in &installed {
+        if !local.ready() || local.id.is_empty() || xbox_recent_key(&local.id) { continue; }
+        installed_by_name.entry(name_key(&local.title)).and_modify(|value|*value=None).or_insert(Some(local));
     }
     let rows = xbox.into_iter().flat_map(|data|data.items("")).take(100).filter_map(|row| {
         let id = row.text("titleId")?.parse::<u32>().ok().filter(|id|*id>0)?;
@@ -404,7 +409,32 @@ pub fn home_recent<'a>(snapshot: &Json, xbox: Option<&Json>, xbox_product: impl 
             }
         }
         let key = name_key(&game.title);
-        let older_duplicate = game.store_id.is_none() && xbox_count[&key] == 1
+        // The game's own Xbox TitleId is the exact local identity. It promotes
+        // the installed card before the delayed Store product lookup, while a
+        // same-name game with a different TitleId stays a separate card.
+        let mut known_different = false;
+        if game.store_id.is_none() {
+            if let Some(local) = installed_by_name.get(&key).and_then(|value| *value) {
+                let history_id = game.id.strip_prefix("xbox-recent:")
+                    .and_then(|id| id.parse::<u32>().ok()).filter(|id| *id > 0);
+                let local_title = installed_title(local);
+                known_different = local_title.is_some() && local_title != history_id;
+                if history_id.is_some() && local_title == history_id
+                    && installed.iter().filter(|other| other.id == local.id).count() == 1 {
+                    if let Some((stamp, entry)) = entries.iter_mut().find(|(_, entry)| entry.id == local.id) {
+                        if date > *stamp { *stamp = date; entry.last_played = game.last_played; }
+                        if entry.art(false).is_none() { entry.cover_url = game.cover_url; }
+                    } else {
+                        let mut entry = local.clone();
+                        entry.last_played = game.last_played;
+                        if entry.art(false).is_none() { entry.cover_url = game.cover_url; }
+                        entries.push((date, entry));
+                    }
+                    continue;
+                }
+            }
+        }
+        let older_duplicate = !known_different && game.store_id.is_none() && xbox_count[&key] == 1
             && local_by_name.get(&key).and_then(|index| *index).is_some_and(|index| entries[index].0 >= date);
         if !older_duplicate {
             entries.push((date,game));
@@ -823,7 +853,45 @@ mod tests {
             {"id":"older","title":"Earlier","lastPlayedAt":"2026-11-01T10:00:00Z"},
             {"id":"latest","title":"Latest","lastPlayed":"2026-11-22T10:00:00Z"}
         ]}));
-        let ids:Vec<_>=recently_played(&snapshot).into_iter().map(|g|g.id).collect();assert_eq!(ids,vec!["latest","older"]);assert_eq!(home_recent(&snapshot,None,|_|None)[0].id,"latest");
+        let ids:Vec<_>=recently_played(&snapshot).into_iter().map(|g|g.id).collect();assert_eq!(ids,vec!["latest","older"]);assert_eq!(home_recent(&snapshot,None,|_|None,|_|None)[0].id,"latest");
+    }
+    #[test]
+    fn newer_xbox_history_updates_the_installed_card_before_catalog_identity_resolves(){
+        let snapshot=parse(&serde_json::json!({"games":[
+            {"id":"aoe","title":"Age of Empires II: Definitive Edition","path":"/aoe","installState":"ready","lastPlayed":"2026-12-10T10:00:00Z"}
+        ]}));
+        let xbox=parse(&serde_json::json!([
+            {"titleId":"1234","name":"Age of Empires II: Definitive Edition","lastPlayed":"2026-12-10T18:50:00Z","imageUrl":"https://store-images.s-microsoft.com/image/x"}
+        ]));
+        let recent=home_recent(&snapshot,Some(&xbox),|_: u32| None,|game| (game.id=="aoe").then_some(1234u32));
+        assert_eq!(recent.len(),1);
+        assert_eq!(recent[0].id,"aoe");
+        assert_eq!(recent[0].last_played.as_deref(),Some("2026-12-10T18:50:00Z"));
+    }
+    #[test]
+    fn newer_xbox_history_promotes_an_installed_game_without_local_play_history(){
+        let snapshot=parse(&serde_json::json!({"games":[
+            {"id":"aoe","title":"Age of Empires II: Definitive Edition","path":"/aoe","installState":"ready"}
+        ]}));
+        let xbox=parse(&serde_json::json!([
+            {"titleId":"1234","name":"Age of Empires II: Definitive Edition","lastPlayed":"2026-12-10T18:50:00Z","imageUrl":"https://store-images.s-microsoft.com/image/x"}
+        ]));
+        let recent=home_recent(&snapshot,Some(&xbox),|_: u32| None,|game| (game.id=="aoe").then_some(1234u32));
+        assert_eq!(recent.len(),1);
+        assert_eq!(recent[0].id,"aoe");
+        assert_eq!(recent[0].last_played.as_deref(),Some("2026-12-10T18:50:00Z"));
+    }
+    #[test]
+    fn xbox_history_with_a_different_title_id_stays_separate(){
+        let snapshot=parse(&serde_json::json!({"games":[
+            {"id":"aoe","title":"Age of Empires II: Definitive Edition","path":"/aoe","installState":"ready","lastPlayed":"2026-12-10T10:00:00Z"}
+        ]}));
+        let xbox=parse(&serde_json::json!([
+            {"titleId":"9999","name":"Age of Empires II: Definitive Edition","lastPlayed":"2026-12-09T18:50:00Z"}
+        ]));
+        let recent=home_recent(&snapshot,Some(&xbox),|_: u32| None,|game| (game.id=="aoe").then_some(1234u32));
+        assert_eq!(recent.len(),2);
+        assert!(recent.iter().any(|game| game.id=="xbox-recent:9999"));
     }
     #[test]
     fn size_and_eta_formatting() {
