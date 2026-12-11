@@ -79,6 +79,7 @@ impl Profile {
 pub(crate) struct Artwork {
     pub cover: Option<Vec<u8>>,
     pub wide: Option<Vec<u8>>,
+    pub icon: Option<Vec<u8>>,
 }
 fn check(cancel: &AtomicBool) -> io::Result<()> {
     if cancel.load(Ordering::Acquire) {
@@ -254,6 +255,7 @@ pub(crate) fn artwork(profile: &Profile, appid: u32, art: &Artwork) -> io::Resul
         (format!("{appid}p.png"), art.cover.as_ref()),
         (format!("{appid}.png"), wide),
         (format!("{appid}_hero.png"), wide),
+        (format!("{appid}_icon.png"), art.icon.as_ref()),
     ] {
         let Some(bytes) =
             bytes.filter(|b| b.len() <= 4 * 1024 * 1024 && b.starts_with(b"\x89PNG\r\n\x1a\n"))
@@ -583,12 +585,16 @@ mod tests {
                 .into_dimensions()
                 .unwrap()
         };
+        let icon = profile.config.join(format!("grid/{id}_icon.png"));
         assert_eq!(dimensions(&custom), (600, 900));
         assert_eq!(dimensions(&landscape), (1280, 720));
         assert_eq!(fs::read(&hero).unwrap(), fs::read(&landscape).unwrap());
+        assert_eq!(dimensions(&icon), (256, 256));
         fs::write(&custom, b"user custom artwork").unwrap();
+        fs::write(&icon, b"user custom icon").unwrap();
         offline_with(&profile, &launch, &art, &cancel, || Ok(false)).unwrap();
         assert_eq!(fs::read(custom).unwrap(), b"user custom artwork");
+        assert_eq!(fs::read(icon).unwrap(), b"user custom icon");
         let mut other = launch;
         other.title = "Another game".into();
         other.identity = "other".into();

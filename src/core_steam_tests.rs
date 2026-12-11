@@ -1,5 +1,27 @@
 use super::*;
 use std::{fs, os::unix::fs::DirBuilderExt};
+
+#[test]
+fn steam_artwork_enrichment_fills_only_missing_art_for_the_exact_product() {
+    let mut game = json!({"storeId":"invalid","productId":"AAA000000001","coverDataUrl":"local-cover"});
+    let square = "https://store-images.s-microsoft.com/image/square";
+    let hero = "https://store-images.s-microsoft.com/image/hero";
+    let lookup = |id: &str, market: &str| {
+        assert_eq!((id, market), ("AAA000000001", "CZ"));
+        Some(json!({"productId":id,"posterUrl":"https://store-images.s-microsoft.com/image/poster",
+            "squareUrl":square,"heroUrl":hero}))
+    };
+    let original = game.clone();
+    enrich_art(&mut game, "CZ", |_, _| Some(json!({"productId":"AAA000000002","heroUrl":hero})));
+    assert_eq!(game, original);
+    enrich_art(&mut game, "CZ", lookup);
+    assert_eq!(game["coverDataUrl"], "local-cover");
+    assert!(game["posterUrl"].is_null());
+    assert_eq!(game["squareUrl"], square);
+    assert_eq!(game["heroUrl"], hero);
+    enrich_art(&mut game, "CZ", |_, _| panic!("complete artwork needs no metadata read"));
+}
+
 fn fixture() -> (tempfile::TempDir, Prepared, String) {
     let root = tempfile::Builder::new()
         .prefix("core-steam-check-")
@@ -52,7 +74,7 @@ fn steam_ticket_choices_are_bound_single_use_and_never_accept_caller_paths() {
         json!({"ticket":"foreign","choice":key}),
         json!({"ticket":ticket,"choice":"/untrusted/Steam/config"}),
     ] {
-        assert!(service.add(&profile, "bad", &[args]).is_err());
+        assert!(service.add(&profile, "bad", &[args], None).is_err());
         assert!(service.prepared.is_some());
     }
     service.prepared.as_mut().unwrap().expires = Instant::now() - Duration::from_secs(1);
@@ -60,12 +82,13 @@ fn steam_ticket_choices_are_bound_single_use_and_never_accept_caller_paths() {
         .add(
             &profile,
             "expired",
-            &[json!({"ticket":ticket,"choice":key})]
+            &[json!({"ticket":ticket,"choice":key})],
+            None,
         )
         .is_err());
     service.prepared.as_mut().unwrap().expires = Instant::now() + Duration::from_secs(60);
     service
-        .add(&profile, "owned", &[json!({"ticket":ticket,"choice":key})])
+        .add(&profile, "owned", &[json!({"ticket":ticket,"choice":key})], None)
         .unwrap();
     assert!(service.busy());
     assert!(service.cancel("foreign").is_err());
@@ -77,7 +100,7 @@ fn steam_ticket_choices_are_bound_single_use_and_never_accept_caller_paths() {
     };
     assert!(service.prepared.is_none());
     assert!(service
-        .add(&profile, "replay", &[json!({"ticket":ticket,"choice":key})])
+        .add(&profile, "replay", &[json!({"ticket":ticket,"choice":key})], None)
         .is_err());
 }
 #[test]

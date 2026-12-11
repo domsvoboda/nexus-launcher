@@ -847,7 +847,8 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
         if data["settings"][crate::core_settings::AUTO_STEAM]!=true {auto_steam_queue.clear();}
         if steam.auto_ready() {
             if let Some((game,title))=auto_steam_queue.pop_front(){
-                if steam.automatic(profile,&game).is_ok(){auto_steam_title=Some(title);}
+                let market=crate::core_entitlements::effective_market(data["settings"]["market"].as_str().unwrap_or("neutral"));
+                if steam.automatic(profile,&game,market).is_ok(){auto_steam_title=Some(title);}
                 else{seq+=1;send(auto_steam_event(seq,&title,false))?;}
             }
         }
@@ -1810,9 +1811,10 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
         if crate::core_steam::METHODS.contains(&method.unwrap_or("")){
             let outcome=(||->io::Result<Option<Value>>{
                 let args=args.filter(|_|main_request).ok_or_else(||invalid("Invalid Steam shortcut request"))?;
+                let market=||crate::core_entitlements::effective_market(data["settings"]["market"].as_str().unwrap_or("neutral"));
                 match method.unwrap(){
-                    "prepare-steam-shortcut"=>{let game=match args.as_slice(){[]=>None,[Value::String(game)] if crate::game_shortcuts::valid_id(game)=>Some(game.as_str()),_=>return Err(invalid("Choose an installed game or the launcher"))};steam.prepare(profile,id,game)?;Ok(None)},
-                    "add-to-steam"=>{steam.add(profile,id,args)?;Ok(None)},
+                    "prepare-steam-shortcut"=>{let game=match args.as_slice(){[]=>None,[Value::String(game)] if crate::game_shortcuts::valid_id(game)=>Some(game.as_str()),_=>return Err(invalid("Choose an installed game or the launcher"))};steam.prepare(profile,id,game,market())?;Ok(None)},
+                    "add-to-steam"=>{steam.add(profile,id,args,market())?;Ok(None)},
                     "cancel-steam-shortcut" if args.len()==1=>{let request=args[0].as_str().ok_or_else(||invalid("Choose the current Steam request"))?;steam.cancel(request).map(Some)},
                     _=>Err(invalid("Invalid Steam shortcut arguments")),
                 }

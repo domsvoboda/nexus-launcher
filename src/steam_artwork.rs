@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const PORTRAIT: (u32, u32) = (600, 900);
 const WIDE: (u32, u32) = (1280, 720);
+const ICON: u32 = 256;
 const BUNDLED: &[u8] = include_bytes!("../assets/icon.png");
 const FILE_CAP: usize = 4 * 1024 * 1024;
 
@@ -75,6 +76,13 @@ fn png(image: &RgbaImage) -> Option<Vec<u8>> {
     (bytes.len() <= FILE_CAP).then_some(bytes)
 }
 
+fn icon(source: &RgbaImage) -> Option<Vec<u8>> {
+    let square = image::DynamicImage::ImageRgba8(source.clone())
+        .resize_to_fill(ICON, ICON, FilterType::Triangle)
+        .to_rgba8();
+    png(&square)
+}
+
 pub(super) fn prepare(game: Option<&Value>, fallback: &[u8], cancelled: &AtomicBool) -> Artwork {
     let read = |url: &str| {
         if cancelled.load(Ordering::Acquire) {
@@ -89,27 +97,31 @@ pub(super) fn prepare(game: Option<&Value>, fallback: &[u8], cancelled: &AtomicB
             .and_then(rgba)
             .or_else(|| images::decode_bytes(BUNDLED).ok().and_then(rgba))
     };
-    let cover = game
-        .and_then(|game| {
-            game["coverUrl"]
-                .as_str()
-                .and_then(read)
-                .or_else(|| game["coverDataUrl"].as_str().and_then(read))
+    let first = |keys: &[&str]| -> Option<RgbaImage> {
+        game.and_then(|game| {
+            keys.iter()
+                .filter_map(|key| game[*key].as_str())
+                .find_map(&read)
         })
-        .or_else(fallback_image);
+    };
+    let poster = first(&["coverUrl", "coverDataUrl", "posterUrl"]);
+    let square = first(&["squareUrl"]);
+    let fallback = if poster.is_none() && square.is_none() { fallback_image() } else { None };
+    let cover = poster.as_ref().or(square.as_ref()).or(fallback.as_ref());
     let branded = game.is_none();
     // A missing hero still gets the proper wide canvas, never a stretched portrait.
-    let hero = game.and_then(|game| game["heroUrl"].as_str().and_then(read));
+    let hero = first(&["heroUrl"]);
+    let icon = square.as_ref().or(cover).and_then(icon);
     let portrait = cover
-        .as_ref()
         .and_then(|cover| png(&render(cover, PORTRAIT, branded)));
     let wide = hero
         .as_ref()
-        .or(cover.as_ref())
+        .or(cover)
         .and_then(|source| png(&render(source, WIDE, branded)));
     Artwork {
         cover: portrait,
         wide,
+        icon,
     }
 }
 
@@ -151,5 +163,27 @@ mod tests {
             assert_eq!(decoded(art.cover).dimensions(), PORTRAIT);
             assert_eq!(decoded(art.wide).dimensions(), WIDE);
         }
+    }
+    #[test]
+    fn steam_artwork_uses_saved_store_poster_and_square_key_art() {
+        let game = json!({
+            "posterUrl": solid(720,1080,[20,140,60,255]),
+            "squareUrl": solid(600,600,[140,20,60,255]),
+        });
+        let art = prepare(Some(&game), BUNDLED, &AtomicBool::new(false));
+        let cover = decoded(art.cover);
+        let wide = decoded(art.wide);
+        let icon = decoded(art.icon);
+        assert_eq!(cover.dimensions(), PORTRAIT);
+        assert_eq!(cover.get_pixel(300, 450).0, [20, 140, 60, 255]);
+        assert_eq!(wide.get_pixel(640, 360).0, [20, 140, 60, 255]);
+        assert_eq!(icon.dimensions(), (ICON, ICON));
+        assert_eq!(icon.get_pixel(ICON / 2, ICON / 2).0, [140, 20, 60, 255]);
+    }
+    #[test]
+    fn steam_artwork_without_store_art_keeps_the_bundled_icon_shape() {
+        let art = prepare(Some(&json!({"title":"Local game"})), BUNDLED, &AtomicBool::new(false));
+        let icon = decoded(art.icon);
+        assert_eq!(icon.dimensions(), (ICON, ICON));
     }
 }

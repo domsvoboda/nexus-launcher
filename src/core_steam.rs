@@ -114,16 +114,61 @@ fn choices(profiles: &[Profile], existing: &[bool], live: bool) -> Vec<Choice> {
     }
     choices
 }
-fn prepare(profile: &Path, id: Option<&str>, cancel: &AtomicBool) -> io::Result<Prepared> {
+/// Fills the artwork keys a saved game does not keep itself, so the Steam
+/// shortcut shows the game key art instead of the launcher placeholder.
+fn enrich_art(game: &mut Value, market: &str, lookup: impl FnOnce(&str, &str) -> Option<Value>) {
+    let Some(store) = ["storeId", "productId", "storeProductId"]
+        .iter()
+        .find_map(|key| game[*key].as_str().filter(|id| crate::core_entitlements::product_id(id)))
+    else {
+        return;
+    };
+    let has = |key| game.get(key).and_then(Value::as_str).is_some_and(|url| !url.is_empty());
+    let has_cover = ["coverUrl", "coverDataUrl", "posterUrl"].into_iter().any(has);
+    let missing = [(!has_cover, "posterUrl"), (!has("squareUrl"), "squareUrl"), (!has("heroUrl"), "heroUrl")];
+    if !missing.iter().any(|(needed, _)| *needed) {
+        return;
+    }
+    let Some(row) = lookup(store, market).filter(|row| row["productId"] == store) else {
+        return;
+    };
+    for (needed, key) in missing {
+        if let Some(url) = row[key].as_str().filter(|url| needed && crate::images::is_allowed(url)) {
+            game[key] = url.into();
+        }
+    }
+}
+fn prepare(
+    profile: &Path,
+    id: Option<&str>,
+    market: Option<&str>,
+    cancel: &AtomicBool,
+) -> io::Result<Prepared> {
     cancelled(cancel)?;
-    let game = saved_game(profile, id)?;
+    let mut game = saved_game(profile, id)?;
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .ok_or_else(|| invalid("Desktop HOME is unavailable"))?;
     let profiles = steam_install::profiles(&home)?;
     let live = steam_install::running()?;
-    let (launch, desktop) = Shortcuts::installed(profile)?.steam_desktop(game.as_ref(), None)?;
+    if profiles.is_empty() && !live {
+        return Err(invalid("No Steam shortcut destination is available"));
+    }
+    if let (Some(game), Some(market)) = (game.as_mut(), market) {
+        enrich_art(game, market, |id, market| {
+            crate::core_library::catalog_metadata(&[id], market).ok()?.into_iter().next()
+        });
+    }
+    cancelled(cancel)?;
+    let art = crate::steam_artwork::prepare(
+        game.as_ref(),
+        include_bytes!("../assets/icon.png"),
+        cancel,
+    );
+    cancelled(cancel)?;
+    let (launch, desktop) = Shortcuts::installed(profile)?
+        .steam_desktop(game.as_ref(), art.icon.as_deref())?;
     let mut existing = Vec::new();
     for profile in &profiles {
         cancelled(cancel)?;
@@ -133,9 +178,6 @@ fn prepare(profile: &Path, id: Option<&str>, cancel: &AtomicBool) -> io::Result<
     if choices.is_empty() {
         return Err(invalid("No Steam shortcut destination is available"));
     }
-    cancelled(cancel)?;
-    let fallback = steam_install::read(Path::new(&launch.icon))?.unwrap_or_default();
-    let art = crate::steam_artwork::prepare(game.as_ref(), &fallback, cancel);
     cancelled(cancel)?;
     Ok(Prepared {
         token: nonce()?,
@@ -266,11 +308,11 @@ impl Service {
         Ok(())
     }
     pub(crate) fn auto_ready(&self) -> bool { !self.busy() && self.prepared.is_none() }
-    pub(crate) fn automatic(&mut self, profile:&Path, game:&str) -> io::Result<()> {
+    pub(crate) fn automatic(&mut self, profile:&Path, game:&str, market: Option<String>) -> io::Result<()> {
         if !self.auto_ready(){return Err(invalid("Finish choosing a Steam destination first"));}
-        self.add(profile,AUTO_REQUEST,&[json!(game)])
+        self.add(profile,AUTO_REQUEST,&[json!(game)],market)
     }
-    pub fn prepare(&mut self, profile: &Path, request: &str, id: Option<&str>) -> io::Result<()> {
+    pub fn prepare(&mut self, profile: &Path, request: &str, id: Option<&str>, market: Option<String>) -> io::Result<()> {
         if self.busy() {
             return Err(invalid("Finish the current Steam shortcut operation first"));
         }
@@ -278,10 +320,10 @@ impl Service {
         let profile = profile.to_owned();
         let id = id.map(str::to_owned);
         self.start(request, move |cancel| {
-            prepare(&profile, id.as_deref(), cancel).map(Outcome::Prepared)
+            prepare(&profile, id.as_deref(), market.as_deref(), cancel).map(Outcome::Prepared)
         })
     }
-    pub fn add(&mut self, profile: &Path, request: &str, args: &[Value]) -> io::Result<()> {
+    pub fn add(&mut self, profile: &Path, request: &str, args: &[Value], market: Option<String>) -> io::Result<()> {
         if self.busy() {
             return Err(invalid("Finish the current Steam shortcut operation first"));
         }
@@ -324,7 +366,7 @@ impl Service {
             self.prepared = None;
             let profile = profile.to_owned();
             self.start(request, move |cancel| {
-                let prepared = prepare(&profile, id.as_deref(), cancel)?;
+                let prepared = prepare(&profile, id.as_deref(), market.as_deref(), cancel)?;
                 if prepared.choices.len() != 1 {
                     return Err(invalid(
                         "Choose the Steam profile through Nexus before adding this shortcut",
