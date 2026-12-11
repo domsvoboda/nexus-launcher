@@ -3311,6 +3311,56 @@ fn game_detail_achievement_preview_only_shows_public_entries() {
 }
 
 #[test]
+fn detail_achievement_cache_reopens_across_routes_and_clears_on_account_change() {
+    use serde_json::{json, Value};
+    use slint::Model;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(ScenePlatform { window, clock: Rc::new(Cell::new(Duration::ZERO)) })).unwrap();
+    let ui = crate::generated::App::new().unwrap();
+    let mut ctrl = Controller::new(crate::i18n::Lang::new("en"));
+    let (_temp, profile) = crate::surface_cache::test_profile();
+    ctrl.set_notification_store(&profile);
+    ctrl.implemented.push("game-achievements".into());
+    let mut snapshot = json!({"settings":{"firstRunCompleted":true,"market":"CZ"},
+        "auth":{"stored":true,"username":"store-a","player":"player-a"},
+        "games":[{"id":"installed-game","storeId":"AAA000000001","title":"Local fixture","installState":"ready"}]});
+    ctrl.apply_snapshot(&ui, &snapshot);
+    let (wire, frames) = crate::wire::Wire::capturing_for_tests();
+    let next = || -> Value { serde_json::from_slice(&frames.try_recv().unwrap()[4..]).unwrap() };
+    let reply = |ctrl: &mut Controller, frame: &Value, result: &Value| {
+        let id = frame["id"].as_str().unwrap();
+        assert!(wire.complete_request(id));
+        ctrl.response(&ui, &wire, id, true, result, None);
+    };
+    let available = json!({"status":"available","partial":false,"items":[
+        {"id":"a","name":"Fixture award","state":"unlocked","gamerscore":5}]
+    });
+    ctrl.open_game_detail(&ui, &wire, "installed-game");
+    let first = next();
+    assert_eq!(first["args"], json!(["installed-game", false]));
+    reply(&mut ctrl, &first, &available);
+    assert_eq!(ui.get_detail_achievements().row_count(), 1);
+    assert!(!ui.get_detail_achievements_summary().contains("last verified"));
+
+    ctrl.open_detail_for_check(&ui, &wire, "AAA000000002");
+    let other = next();
+    assert_eq!(ui.get_detail_achievements().row_count(), 0);
+    reply(&mut ctrl, &other, &json!({"status":"unsupported"}));
+    ctrl.open_detail_for_check(&ui, &wire, "AAA000000001");
+    let reopened = next();
+    assert_eq!(reopened["args"], json!([{"productId":"AAA000000001"}, true]));
+    assert_eq!(ui.get_detail_achievements().row_count(), 1);
+    assert!(ui.get_detail_achievements_summary().contains("last verified"));
+
+    snapshot["auth"]["player"] = "player-b".into();
+    ctrl.apply_snapshot(&ui, &snapshot);
+    reply(&mut ctrl, &reopened, &available);
+    ctrl.open_detail_for_check(&ui, &wire, "AAA000000001");
+    assert_eq!(next()["args"], json!([{"productId":"AAA000000001"}, false]));
+    assert_eq!(ui.get_detail_achievements().row_count(), 0);
+}
+
+#[test]
 fn detail_show_more_moves_screenshots_and_collapse_restores_layout() {
     use slint::{LogicalPosition,platform::{PointerEventButton,WindowEvent}};
     let window=MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);

@@ -667,6 +667,9 @@ pub struct DetailState {
     pub achievements: Option<Json>,
     pub achievements_loading: bool,
     achievements_request: Option<String>,
+    achievements_key: Option<AchievementsKey>,
+    achievements_retry_at: Option<std::time::Instant>,
+    achievements_retry_count: u8,
     pub achievements_open: bool,
     pub achievements_filter: String,
     pub achievements_revealed: Vec<String>,
@@ -690,6 +693,16 @@ struct ActivityKey {
     market: String,
     target: String,
     installed: Option<[Option<Json>; 6]>,
+}
+
+/// Account-bound achievement list identity. It names the Xbox title, not the
+/// detail route, so the Store product and the installed game share one record
+/// and playing or reinstalling the game does not invalidate it.
+#[derive(Clone, Debug, PartialEq)]
+struct AchievementsKey {
+    owner: String,
+    market: String,
+    title: String,
 }
 
 impl DetailState {
@@ -1014,6 +1027,13 @@ impl Controller {
     }
 
     pub fn frame(&mut self, ui: &App, wire: &Wire) {
+        // A transient Xbox read failure (busy lane, account identity settling)
+        // is retried here while the rest of the detail stays interactive.
+        if self.detail.open && !self.detail.achievements_loading
+            && self.detail.achievements_retry_at.is_some_and(|at| std::time::Instant::now() >= at) {
+            self.detail.achievements_retry_at = None;
+            self.detail_load_achievements(ui, wire, false);
+        }
         if self.startup_account_until.is_some_and(|until| std::time::Instant::now() >= until) {
             self.finish_startup_account(ui);
             self.paint(ui);
@@ -2406,11 +2426,38 @@ impl Controller {
             if self.detail.achievements_request.as_deref() != Some(id) { return; }
             self.detail.achievements_request = None;
             self.detail.achievements_loading = false;
-            if !ok || result.get("status").and_then(Value::as_str) != Some("available") {
+            let stored_key = self.detail.achievements_key.take();
+            let current_key = self.detail_achievements_key(&self.snapshot);
+            // The bound account or title changed while the request was in
+            // flight: neither the live value nor a cache record may cross that
+            // boundary.
+            let current = stored_key.as_ref().is_none_or(|key| current_key.as_ref() == Some(key));
+            if !current {
+                self.detail.achievements_revealed.clear();
+                self.paint(ui);
+                return;
+            }
+            // Never bind an unscoped response to a newly discovered account.
+            // apply_snapshot schedules a new read when the account settles.
+            let cache_key = stored_key.as_ref();
+            if ok {
+                self.detail.achievements_retry_count = 0;
+                self.detail.achievements_retry_at = None;
+            }
+            let available = ok && result.get("status").and_then(Value::as_str) == Some("available");
+            if available {
+                if let Some(key) = cache_key { self.remember_achievements(key, &result); }
+                self.detail.achievements = Some(Json::from_value(result));
+            } else if ok {
+                // A signed-out or unsupported reply is authoritative, not stale.
                 self.detail.achievements_open = false;
+                if let Some(key) = cache_key { self.forget_achievements(key); }
+                self.detail.achievements = Some(Json::from_value(result));
+            } else {
+                let retryable = Self::achievements_retryable(error);
+                self.achievements_request_failed(ui, retryable);
             }
             self.detail.achievements_revealed.clear();
-            self.detail.achievements = Some(if ok { Json::from_value(result) } else { Json::from_value(&json!({ "status": "error" })) });
             self.paint(ui);
             return;
         }
@@ -3105,6 +3152,9 @@ impl Controller {
             self.detail.achievements = None;
             self.detail.achievements_request = None;
             self.detail.achievements_loading = false;
+            self.detail.achievements_key = None;
+            self.detail.achievements_retry_at = None;
+            self.detail.achievements_retry_count = 0;
             self.detail.achievements_open = false;
             self.detail.achievements_revealed.clear();
             self.detail.xbox_reload = self.detail.xbox_auto_read;
@@ -5134,12 +5184,88 @@ impl Controller {
 
     fn detail_load_achievements(&mut self, ui: &App, wire: &Wire, refresh: bool) {
         if !self.detail.open || !self.implemented("game-achievements") || self.detail.achievements_loading { return; }
+        if refresh {
+            self.detail.achievements_retry_count = 0;
+            self.detail.achievements_retry_at = None;
+            if let Some(value) = self.detail.achievements.as_mut().filter(|v| v.text("status") == Some("available")) {
+                value.set("cached", Some(Json::Bool(true)));
+                value.set("refreshFailed", None);
+            }
+        }
+        let key = self.detail_achievements_key(&self.snapshot);
+        // Confirm from the network on every open, but show the last confirmed
+        // list immediately, visibly marked, instead of a four second gap.
+        if !refresh && self.detail.achievements.is_none() {
+            if let Some(cached) = key.as_ref().and_then(|key| self.restore_achievements(key)) {
+                self.detail.achievements = Some(cached);
+                self.paint(ui);
+            }
+        }
+        self.detail.achievements_key = key;
         let target = if self.detail.kind == "catalog" { json!({ "productId": self.detail.product_id }) } else { json!(self.detail.id) };
-        self.detail.achievements_request = self.send(ui, wire, "game-achievements", vec![target, json!(refresh)], "detail-achievements").ok();
+        // A disk hit is older than a fresh result, even if Core still has a
+        // two-minute memory hit. Revalidate it rather than renew its disk TTL.
+        let revalidate = refresh || self.detail.achievements.as_ref().is_some_and(|v| v.bool_or("cached", false));
+        self.detail.achievements_request = match self.send(ui, wire, "game-achievements", vec![target, json!(revalidate)], "detail-achievements") {
+            Ok(id) => Some(id),
+            Err(reason) => {
+                // A full wire is transient; every other send refusal is final.
+                let retryable = reason.contains("slots are in flight");
+                self.achievements_request_failed(ui, retryable);
+                None
+            }
+        };
         self.detail.achievements_loading = self.detail.achievements_request.is_some();
-        if !self.detail.achievements_loading {
+    }
+
+    fn achievements_retryable(error: Option<&Value>) -> bool {
+        error.is_some_and(|value| value["retryable"].as_bool() == Some(true))
+    }
+
+    /// Bounded retry for a transient Xbox read failure. A cached list stays
+    /// marked as previously verified during the retries; the failure note is
+    /// only shown after the attempts are exhausted.
+    fn achievements_request_failed(&mut self, ui: &App, retryable: bool) {
+        let cached = self.detail.achievements.as_ref().is_some_and(|value| value.bool_or("cached", false));
+        if retryable && self.detail.achievements_retry_count < 2 {
+            self.detail.achievements_retry_count += 1;
+            self.detail.achievements_retry_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(1200));
+            if !cached {
+                self.detail.achievements = Some(Json::from_value(&json!({ "status": "retrying" })));
+            }
+            self.paint(ui);
+            return;
+        }
+        self.detail.achievements_retry_at = None;
+        if cached {
+            if let Some(cached) = self.detail.achievements.as_mut() {
+                cached.set("cached", Some(Json::Bool(true)));
+                cached.set("refreshFailed", Some(Json::Bool(true)));
+            }
+        } else {
+            self.detail.achievements_open = false;
             self.detail.achievements = Some(Json::from_value(&json!({ "status": "error" })));
         }
+        self.paint(ui);
+    }
+
+    fn detail_achievements_key(&self, snapshot: &Json) -> Option<AchievementsKey> {
+        // Include both account roles, and do not read/write during a switch.
+        let owner = Self::home_history_owner(snapshot)?;
+        let market = SettingsVm::from_json(snapshot).market;
+        let market = if crate::core_entitlements::market_code(&market) { market } else { crate::wire::host_catalog_market()? };
+        let title = match self.detail.kind.as_str() {
+            "catalog" if crate::core_entitlements::product_id(&self.detail.product_id) => format!("product:{}", self.detail.product_id),
+            "game" => {
+                let game = snapshot.items("games").iter().find(|row| row.text("id") == Some(self.detail.id.as_str()))?;
+                match game.text("storeId").filter(|id| crate::core_entitlements::product_id(id)) {
+                    Some(id) => format!("product:{id}"),
+                    None => format!("game:{}", self.detail.id),
+                }
+            }
+            _ => return None,
+        };
+        Some(AchievementsKey { owner, market, title })
     }
 
     fn detail_activity_key(&self,snapshot:&Json)->Option<ActivityKey> {
@@ -7669,6 +7795,19 @@ mod runtime_import_ui_tests{
 
 #[cfg(test)]mod reviewed_report_content_tests{use super::*;
  #[test]fn edited_draft_requires_current_preview_and_valid_bounded_content(){let mut c=Controller::new(crate::i18n::Lang::new("en"));c.dialog=Some(DialogState{kind:"diagnostic-report".into(),target:"own".into(),title:String::new(),detail:"reviewed".into(),cancel:"Close".into(),confirm:Some("Save".into()),danger:None,busy:false});assert!(!c.diagnostic_editor_visible());c.diagnostic_export=Some(("own".into(),"reviewed-token".into(),"nexus-diagnostics-fixture.txt".into()));assert!(c.diagnostic_editor_visible()&&c.diagnostic_report_content_valid());c.dialog.as_mut().unwrap().detail=" \n".into();assert!(!c.diagnostic_report_content_valid());c.dialog.as_mut().unwrap().detail="bad\0text".into();assert!(!c.diagnostic_report_content_valid());c.dialog.as_mut().unwrap().detail="x".repeat(crate::core_diagnostics::REPORT_LIMIT+1);assert!(!c.diagnostic_report_content_valid());c.dialog.as_mut().unwrap().detail="reviewed".into();c.dialog.as_mut().unwrap().target="foreign".into();assert!(!c.diagnostic_editor_visible());}
+}
+
+#[cfg(test)]
+mod achievements_retry_tests {
+    use super::*;
+
+    #[test]
+    fn only_retryable_server_errors_are_retried() {
+        assert!(Controller::achievements_retryable(Some(&json!({"code":"XBOX_BUSY","retryable":true}))));
+        assert!(Controller::achievements_retryable(Some(&json!({"code":"XBOX_ACCOUNT_CHANGED","retryable":true}))));
+        assert!(!Controller::achievements_retryable(Some(&json!({"code":"BAD_ARGUMENTS","retryable":false}))));
+        assert!(!Controller::achievements_retryable(None));
+    }
 }
 
 #[cfg(test)]mod runtime_feedback_tests{

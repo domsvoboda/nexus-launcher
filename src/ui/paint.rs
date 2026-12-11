@@ -1382,6 +1382,8 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
     let supported = ctrl.implemented("game-achievements");
     let status = achievements.text("status");
     let partial = achievements.bool_or("partial", false);
+    let cached = achievements.bool_or("cached", false);
+    let refresh_failed = achievements.bool_or("refreshFailed", false);
     let mut items = if supported && status == Some("available") { achievements.items("items").iter().collect::<Vec<_>>() } else { Vec::new() };
     items.sort_by(|a, b| {
         (b.text("state") == Some("unlocked")).cmp(&(a.text("state") == Some("unlocked")))
@@ -1398,6 +1400,10 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
             let earned: f64 = items.iter().filter(|item| item.text("state") == Some("unlocked")).filter_map(|item| item.number("gamerscore")).sum();
             summary.push_str(&format!(" · {earned:.0} / {total:.0} G"));
         }
+        if cached {
+            summary.push_str(" · ");
+            summary.push_str(&t.text_cs("last verified", "naposledy ověřeno"));
+        }
     }
     ui.set_detail_achievements_summary(summary.into());
     let auth = AuthVm::from_json(&snapshot);
@@ -1405,12 +1411,20 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
         t.text("Xbox achievements are unavailable in this build.")
     } else if detail.achievements_loading && status.is_none() {
         t.t("ui.loading_xbox_achievements_cb468cf")
+    } else if refresh_failed {
+        t.text_cs("Xbox could not be refreshed. Showing the last verified list.",
+            "Xbox se nepodařilo obnovit. Zobrazujeme naposledy ověřený seznam.")
+    } else if cached {
+        if items.is_empty() {
+            t.text_cs("Last verified Xbox achievements", "Naposledy ověřené achievementy na Xboxu")
+        } else { String::new() }
     } else if !items.is_empty() {
         if partial { t.t("ui.incomplete_list_counts_and_gamerscore_describe_l_87878b8") } else { String::new() }
     } else {
         match status {
             Some("signed-out") => t.t("ui.sign_in_to_view_your_xbox_achievements_970a464"),
             Some("unsupported") => t.text("Xbox achievements are unavailable for this Store product."),
+            Some("retrying") => t.text_cs("Xbox has not answered yet. Retrying…", "Xbox zatím neodpověděl. Zkouším to znovu…"),
             Some("error") => t.t("ui.xbox_achievements_could_not_be_loaded_try_refres_4abc110"),
             Some("available" | "unavailable") if partial => t.t("ui.the_achievement_list_is_incomplete_try_refreshin_876bc80"),
             Some("available" | "unavailable") => t.t("ui.no_xbox_achievements_are_available_for_this_game_9615682"),
@@ -1462,7 +1476,15 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
         ui.set_achievements_dialog_locked(t.t("ui.locked_a424e33").into());
         ui.set_achievements_dialog_close(t.t("ui.close_7d9eb7a").into());
         ui.set_achievements_dialog_reveal(t.t("ui.reveal_details_e929755").into());
-        ui.set_achievements_dialog_note(if partial { t.t("ui.only_part_of_the_achievement_list_is_available_c_676ba89") } else { String::new() }.into());
+        let dialog_note = if refresh_failed {
+            t.text_cs("Xbox could not be refreshed. Showing the last verified list.",
+                "Xbox se nepodařilo obnovit. Zobrazujeme naposledy ověřený seznam.")
+        } else if cached {
+            t.text_cs("Last verified Xbox achievements", "Naposledy ověřené achievementy na Xboxu")
+        } else if partial {
+            t.t("ui.only_part_of_the_achievement_list_is_available_c_676ba89")
+        } else { String::new() };
+        ui.set_achievements_dialog_note(dialog_note.into());
         ui.set_achievements_dialog_empty(t.t("ui.no_achievements_match_this_filter_311c982").into());
         ui.set_achievements_dialog_items(sync_control_rows(ui.get_achievements_dialog_items(),rows,|a,b|
             a.key == b.key && a.secret == b.secret));
