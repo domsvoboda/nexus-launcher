@@ -567,6 +567,20 @@ mod tests {
     }
 
     #[test]
+    fn store_access_failure_is_not_reported_as_disk_or_download_failure() {
+        use crate::core_content_license::Failure;
+        let error=io::Error::new(io::ErrorKind::InvalidData,Failure::StoreAccessUnverified);
+        let row=json!({"kind":"install","status":"paused","recovered":true,"canResumeRecovered":true});
+        let message=install_failure(&row,&error);
+        assert!(message.contains("Store access to this game could not be verified"));
+        assert!(message.contains("No downloaded files were removed"));
+        assert!(!message.contains("disk space"));
+        assert_eq!(row["canResumeRecovered"],true);
+        let unknown=install_failure(&row,&invalid("untyped private fixture error"));
+        assert!(!unknown.contains("private fixture"));
+    }
+
+    #[test]
     fn content_license_stderr_takes_the_real_install_failure_path() {
         use std::os::unix::fs::{DirBuilderExt,MetadataExt};
         let slot=tempfile::Builder::new().prefix("license-install-terminal-").tempdir_in(crate::core::profiles_root()).unwrap();

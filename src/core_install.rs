@@ -364,7 +364,7 @@ impl Prepared {
             let access=if allow_owned_bundle {
                 crate::core_entitlements::standalone_install_proof_locked(profile,market,&binary,offer,&base)
             }else{install_proof_locked(profile,market,&binary,offer,&base)};
-            access.map_err(|_|invalid("The current account does not have verified access to the selected game"))?
+            access.map_err(|_|io::Error::new(io::ErrorKind::InvalidData,crate::core_content_license::Failure::StoreAccessUnverified))?
         }else{
             if addons.len()>32{return Err(invalid("Too many selected add-ons"));}
             let proof=crate::core_entitlements::library_proof_locked(profile,market,&binary).map_err(|_|invalid("Store access could not be verified"))?;

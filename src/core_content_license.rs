@@ -1,4 +1,4 @@
-//! Fixed diagnostics from the pinned SDK, not provider bodies or raw error text.
+//! Fixed diagnostics from the Launcher and pinned SDK, not provider bodies or raw error text.
 use std::{fmt, io};
 
 const PREFIX: &[u8] = b"NEXUS_CONTENT_LICENSE_DIAGNOSTIC_V1 ";
@@ -7,6 +7,7 @@ const TAIL_LINES: u16 = 256;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Failure {
+    StoreAccessUnverified,
     DeviceLimit,
     NotEntitled,
     Http(u16),
@@ -32,6 +33,7 @@ impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         use Failure::*;
         f.write_str(match *self {
+            StoreAccessUnverified => "Store access to this game could not be verified. No downloaded files were removed. Check the Store account, game edition and region, then try again.",
             DeviceLimit => "Microsoft Store device limit reached. Open https://account.microsoft.com/devices/content, unlink an old device you no longer use, then try again. You do not need to sign out or reset the wallet.",
             NotEntitled => "Microsoft did not grant a license for this account and package. Check the purchased edition, subscription and Store region.",
             Http(401) => "Microsoft rejected content licensing sign-in (HTTP 401). Sign in again in Settings.",
