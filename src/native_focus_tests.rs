@@ -3392,6 +3392,43 @@ fn detail_show_more_moves_screenshots_and_collapse_restores_layout() {
 }
 
 #[test]
+fn detail_resize_with_live_gallery_model_renders_both_sizes() {
+    use slint::Model;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform { window: window.clone(), clock: clock.clone() })).unwrap();
+    let ui = crate::generated::App::new().unwrap();
+    const H: u32 = 1200;
+    window.set_size(PhysicalSize::new(1440, H));
+    ui.show().unwrap();
+    ui.set_booting(false);
+    ui.set_detail_open(true);
+    ui.set_detail_title("Populated detail".into());
+    let thumbs = |count| (0..count).map(|i| crate::generated::GalleryThumb {
+        index: i, focus_id: 7300 + i, ..Default::default()
+    }).collect::<Vec<_>>();
+    ui.set_detail_gallery(crate::ui::models::model(thumbs(4)));
+    let original = ui.get_detail_gallery();
+    let draw = |width| {
+        let mut pixels = vec![Rgb8Pixel::default(); (width * H) as usize];
+        clock.set(clock.get() + Duration::from_millis(32));
+        slint::platform::update_timers_and_animations();
+        window.request_redraw();
+        assert!(window.draw_if_needed(|renderer| { renderer.render(&mut pixels, width as usize); }));
+    };
+    draw(1440);
+    for (width, count) in [(2560, 6), (1440, 4), (850, 2), (2560, 6)] {
+        // The compositor resize and the UI repaint that adds/removes preview
+        // thumbnails are distinct events. Exercise both intermediate states.
+        window.set_size(PhysicalSize::new(width, H));
+        draw(width);
+        ui.set_detail_gallery(crate::ui::models::sync_model(ui.get_detail_gallery(), thumbs(count)));
+        assert!(std::ptr::eq(original.as_any(), ui.get_detail_gallery().as_any()));
+        draw(width);
+    }
+}
+
+#[test]
 fn search_header_shares_the_tab_background_without_a_divider() {
     const W:usize=1440;
     const H:usize=900;

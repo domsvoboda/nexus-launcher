@@ -66,7 +66,7 @@ fn recent_title_art(catalog: &Value, id: &str) -> Value {
     let Some(images) = game["LocalizedProperties"][0]["Images"].as_array() else {
         return result;
     };
-    for purpose in ["TitledHeroArt", "SuperHeroArt", "Hero", "Screenshot"] {
+    for purpose in ["SuperHeroArt", "TitledHeroArt", "Hero", "Screenshot"] {
         let best = images.iter().take(200).filter_map(|image| {
             if image["ImagePurpose"] != purpose { return None; }
             let (w, h) = (image["Width"].as_u64()?, image["Height"].as_u64()?);
@@ -576,7 +576,12 @@ mod recent_art_tests {
                 {"ImagePurpose":"SuperHeroArt","Width":3840,"Height":2160,"Uri":"//store-images.s-microsoft.com/untitled"}
             ]}]});
         let catalog = json!({"Products":[deluxe,base.clone()]});
-        assert_eq!(recent_title_art(&catalog, SNIPER_TITLE), json!({"xboxTitleId":SNIPER_TITLE,"productId":"9NV8BWGH15GN","heroUrl":format!("https:{SNIPER_HERO}")}));
+        // The untitled 4K key art wins over the titled 1080p banner.
+        assert_eq!(recent_title_art(&catalog, SNIPER_TITLE), json!({"xboxTitleId":SNIPER_TITLE,"productId":"9NV8BWGH15GN","heroUrl":"https://store-images.s-microsoft.com/untitled"}));
+        let mut titled_only = base.clone();
+        titled_only["LocalizedProperties"][0]["Images"].as_array_mut().unwrap().retain(|image| image["ImagePurpose"] != "SuperHeroArt");
+        let titled_catalog = json!({"Products":[deluxe, titled_only]});
+        assert_eq!(recent_title_art(&titled_catalog, SNIPER_TITLE), json!({"xboxTitleId":SNIPER_TITLE,"productId":"9NV8BWGH15GN","heroUrl":format!("https:{SNIPER_HERO}")}));
         assert_eq!(recent_title_art(&catalog, "42"), Value::Null);
 
         let mut no_art = base.clone();

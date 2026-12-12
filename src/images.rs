@@ -41,7 +41,7 @@ const MAX_TOTAL_PIXELS: u64 = 48 * 1024 * 1024;
 /// Decoded artwork sources are downscaled to this long edge. The hero's
 /// derived texture uses a denser mask but shares the same total pixel budget.
 const TEXTURE_EDGE: u32 = 1024;
-const DETAIL_HERO_MASK_EDGE: u32 = 1792;
+const DETAIL_HERO_MASK_EDGE: u32 = 2432;
 const MAX_PENDING: usize = 24;
 const MAX_FAILURES: usize = 256;
 /// Card slots that may remember the ready source they display.
@@ -461,7 +461,10 @@ fn detail_hero_feathers_round_corners_and_blends_bottom_without_dimmed_edges() {
     let source = (24,12,[229,215,201,255].repeat(24*12));
     for aspect in [4,8,14,25,28] {
         let (w,h,pixels)=feather_detail_hero(&source,aspect).unwrap();
-        assert!(w*h<=1280*1280,"the denser mask must have a bounded pixel cost");
+        // Widest mask at the narrowest "wide" aspect (10) is 2432 x 973, so the
+        // denser texture stays under 2.5 Mpx (~10 MB RGBA) instead of trying to
+        // match a 4K panel pixel for pixel.
+        assert!(w*h<=2432*1024,"the denser mask must have a bounded pixel cost");
         if aspect>=10 {assert!(w>=1460,"the wide mask should not be upscaled on a standard-density display");}
         let at=|x:u32,y:u32| pixels[((y*w+x)*4) as usize+3];
         assert_eq!(at(0,0),0);assert_eq!(at(w/2,0),0);assert_eq!(at(w-1,h/2),0);
@@ -569,6 +572,12 @@ pub(crate) fn feather_detail_hero(source: &Pixels, aspect: u32) -> Result<Pixels
 fn load_with(url: &str, fetch:&impl Fn(&str)->Result<Arc<Pixels>,()>) -> Result<Pixels, ()> {
     if let Some((aspect, source)) = url.strip_prefix("nexus-detail-hero:").and_then(|value|value.split_once(':')) {
         let aspect:u32 = aspect.parse().ok().filter(|n|(4..=28).contains(n)).ok_or(())?;
+        // Ask the CDN for exactly the texture width instead of downloading the
+        // 4K key art only to crop and downscale nearly all of it.
+        let edge = if aspect >= 10 { DETAIL_HERO_MASK_EDGE } else { 1280 };
+        if let Some(resized) = scaled_store_image(source, edge).and_then(|url| fetch(&url).ok()) {
+            return feather_detail_hero(resized.as_ref(), aspect);
+        }
         return feather_detail_hero(fetch(source)?.as_ref(), aspect);
     }
     if let Some((source, edge)) = url.strip_prefix("nexus-gallery-thumb:").map(|source| (source, 384))

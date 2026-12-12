@@ -357,6 +357,21 @@ export component GameDetailPage inherits Rectangle {
     background: transparent;
     vertical-stretch: 1.0;
 
+    // The column grows with the window (up to 2240 px) instead of staying a
+    // narrow 1460 px island on a fullscreen monitor.
+    private property <length> page-inset: root.narrow ? 16px : 38px;
+    private property <length> body-width: min(max(1460px, min(page-scroll.visible-width * 0.88, 2240px)), page-scroll.visible-width) - 2 * root.page-inset;
+    private property <length> about-width: root.narrow ? root.body-width : root.body-width - 263px;
+    // The banner keeps roughly 4.2:1 so the artwork is not cropped to a strip.
+    private property <length> banner-height: max(root.narrow ? 245px : 314px, min(560px, root.body-width * 0.24));
+    // Rows follow the available width so cards and thumbnails keep roughly the
+    // same size instead of stretching on a wide window.
+    private property <int> ach-cols: root.body-width >= 2250px ? 5 : root.body-width >= 1600px ? 4 : 3;
+    private property <int> gal-cols: root.about-width >= 1530px ? 6
+        : root.about-width >= 1250px ? 5
+        : root.about-width >= 970px ? 4
+        : root.about-width >= 690px ? 3 : 2;
+
     page-scroll := ScrollView {
         PadScrollHook { layer: PadScrollLayer.page; advance(delta) => { page-scroll.content-y = max(min(0px, page-scroll.visible-height - page-scroll.content-height), min(0px, page-scroll.content-y - delta)); } }
         width: parent.width;
@@ -371,7 +386,7 @@ export component GameDetailPage inherits Rectangle {
         }
         content := VerticalLayout {
             x: (page-scroll.visible-width - self.width) / 2;
-            width: min(1460px, page-scroll.visible-width) - 2 * (root.narrow ? 16px : 38px);
+            width: root.body-width;
             y: 20px;
             height: self.preferred-height;
             spacing: 0px;
@@ -394,7 +409,7 @@ export component GameDetailPage inherits Rectangle {
             // The texture has feathered, rounded edges and its own scrims.
             // No opaque shape under it, so it actually fades into the page.
             hero-panel := Rectangle {
-                height: max(root.narrow ? 245px : 314px, hero-copy.preferred-height + 48px);
+                height: max(root.banner-height, hero-copy.preferred-height + 48px);
                 // Keep the title and Play visible while art loads, without
                 // flashing a different colored plate behind them.
                 Image {
@@ -592,15 +607,20 @@ export component GameDetailPage inherits Rectangle {
                 if root.achievements-empty != "": Text {
                     text: root.achievements-empty; color: #a6b0bb; font-size: 12px; wrap: word-wrap;
                 }
-                if root.achievements.length > 0: GridLayout {
-                    spacing: 12px;
-                      for a[i] in root.achievements: AchievementCard {
-                         achievement: a;
-                         backdrop-card: true;
-                         compact: true;
-                        row: Math.floor(i / 3);
-                        col: Math.mod(i, 3);
-                        width: (content.width - 24px) / 3;
+                if root.achievements.length > 0: Rectangle {
+                    height: achievement-row.preferred-height;
+                    clip: true;
+                    // This is a single preview row. Avoid a repeater GridLayout:
+                    // resizing can change widths before the host updates the model.
+                    achievement-row := HorizontalLayout {
+                        alignment: start;
+                        spacing: 12px;
+                        for a in root.achievements: AchievementCard {
+                            achievement: a;
+                            backdrop-card: true;
+                            compact: true;
+                            width: (content.width - (root.ach-cols - 1) * 12px) / root.ach-cols;
+                        }
                     }
                 }
             }
@@ -621,7 +641,7 @@ export component GameDetailPage inherits Rectangle {
                     about-copy := Text {
                         x: 0px;
                         y: root.description != "" ? 32px : 0px;
-                        width: parent.width;
+                        width: min(parent.width, 1040px);
                         height: root.description == "" ? 0px : root.about-expanded ? max(96px, self.preferred-height) : 96px;
                         text: root.description;
                         color: #c2c8cf;
@@ -640,28 +660,26 @@ export component GameDetailPage inherits Rectangle {
                         aring := Ring { id: 7220; radius: 4px; enabled: about-toggle.visible; }
                         about-hit := TouchArea { enabled: about-toggle.visible; clicked => { Focus.request(7220, Kind.Button); root.toggle-about(); } }
                     }
-                    // Screenshots gallery: up to four 16/10 thumbs, hover 1.04/150ms.
+                    // Screenshots gallery: one responsive row of 16:10 thumbs.
                     gallery-heading := Text { visible: root.gallery.length > 0; x: 0px; y: about-toggle.y + about-toggle.height + (about-toggle.visible && self.visible ? 18px : 0px); text: root.gallery-title; color: Tokens.text; font-size: 17px; font-weight: 600; }
                     gallery-row := Rectangle {
                         x: 0px;
                         y: gallery-heading.y + (gallery-heading.visible ? 38px : 0px);
                         width: parent.width;
-                        height: root.gallery.length > 0 ? parent.width / 4 * 0.625 : 0px;
+                        private property <length> thumb-width: max(0px, (self.width - (root.gal-cols - 1) * 10px) / root.gal-cols);
+                        height: root.gallery.length > 0 ? self.thumb-width * 0.625 : 0px;
                         background: transparent;
-                        GridLayout {
-                            spacing: 10px;
-                            // The gallery row shows the FOUR most recent
-                            // screenshots in one 4-column row; remaining images
-                            // are reached through the full-screen viewer.
-                            for thumb[i] in root.gallery : GalleryThumbCard {
-                                thumb: thumb;
-                                visible: i < 4;
-                                view-thumb: i < 4;
-                                row: 0;
-                                col: Math.mod(i, 4);
-                                width: (about-col.width - 30px) / 4;
-                                clicked => { root.open-gallery(i); }
-                            }
+                        // Width and the host's model may change in separate frames.
+                        // Direct placement never indexes grid cells from a previous size.
+                        for thumb[i] in root.gallery : GalleryThumbCard {
+                            thumb: thumb;
+                            visible: i < root.gal-cols;
+                            view-thumb: i < root.gal-cols;
+                            x: i * (gallery-row.thumb-width + 10px);
+                            y: 0px;
+                            width: gallery-row.thumb-width;
+                            height: gallery-row.height;
+                            clicked => { root.open-gallery(i); }
                         }
                     }
                 }

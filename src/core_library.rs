@@ -157,7 +157,9 @@ fn normalize_products(data: &Value, wanted: &[&str], all_types:bool, market:Opti
         let mut card = json!({"productId":id,"title":title,"productType":kind,"bundleRefs":references,"productGroupId":text(&row["Properties"]["ProductGroupId"],256).map(|id|id.to_ascii_lowercase()),
             "posterUrl":image(item,&["BoxArt","TitledPoster","Poster","FeaturePromotionalSquareArt"]),
             "squareUrl":image(item,&["BoxArt","FeaturePromotionalSquareArt","Logo"]),
-            "heroUrl":image(item,&["TitledHeroArt","SuperHeroArt","Hero","Screenshot"]),
+            // SuperHeroArt is the clean 3840x2160 key art: no baked-in logo to crop
+            // away and four times the pixels of TitledHeroArt for the wide banner.
+            "heroUrl":image(item,&["SuperHeroArt","TitledHeroArt","Hero","Screenshot"]),
             "publisher":text(&item["PublisherName"],512),"description":text(&item["ProductDescription"],64_000).unwrap_or_default(),
             "releaseDate":text(&row["MarketProperties"][0]["OriginalReleaseDate"],128),"categories":categories,"screenshots":screenshots,
             "storeUrl":format!("https://www.xbox.com/games/store/a/{id}"),"publicOffer":public_offer(row),

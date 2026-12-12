@@ -83,6 +83,16 @@ struct RecentArtwork {
     product_id: Option<String>,
 }
 
+/// Bounded Store rendition for a tile. Opaque or already transformed URLs are
+/// returned untouched so no third-party or signed source is rewritten.
+fn bounded_store_art(url: &str, width: u32) -> String {
+    if url.starts_with("https://store-images.s-microsoft.com/image/") && !url.contains(['?', '#']) {
+        format!("{url}?w={width}")
+    } else {
+        url.to_owned()
+    }
+}
+
 fn recent_title_id(game: &snapshot::GameVm) -> Option<u32> {
     game.id.strip_prefix("xbox-recent:")?.parse().ok().filter(|id| *id > 0)
 }
@@ -5575,18 +5585,17 @@ impl Controller {
     }
 
     pub(crate) fn recent_hero(&self, game: &snapshot::GameVm, compact: bool) -> Option<String> {
-        if let Some(hero) = game.hero_url.as_deref().or_else(||self.home_art(game,true)) { return Some(hero.to_owned()); }
+        // Proportional CDN scaling avoids fetching full-size key art for a tile;
+        // the hero source is a 3840x2160 SuperHeroArt when the Store has one.
+        let width = if compact { 960 } else { 1280 };
+        if let Some(hero) = game.hero_url.as_deref().or_else(||self.home_art(game,true)) { return Some(bounded_store_art(hero, width)); }
         let title_id = recent_title_id(game);
         let market = SettingsVm::from_json(&self.snapshot).market;
         let hero = self.recent_art.iter().find_map(|art| {
             let matches = title_id.map_or_else(|| art.product_id.as_deref().is_some_and(|id| game.matches_product(id)), |id| art.title_id == id);
             (art.market == market && matches).then_some(art.hero.as_deref()).flatten()
         })?;
-        // Proportional CDN scaling avoids fetching a full-size background for a side tile.
-        Some(if hero.starts_with("https://store-images.s-microsoft.com/image/") && !hero.contains(['?', '#']) {
-            let width = if compact { 960 } else { 1280 };
-            format!("{hero}?w={width}")
-        } else { hero.to_owned() })
+        Some(bounded_store_art(hero, width))
     }
 
     pub(crate) fn recent_image(&mut self, game: &snapshot::GameVm, compact: bool) -> (Option<slint::Image>, bool) {

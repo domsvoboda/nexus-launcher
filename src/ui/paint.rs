@@ -1144,6 +1144,18 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
     ui.set_detail_about_title(t.t("ui.about_the_game_e2a1493").into());
     ui.set_detail_read_more(t.t("ui.read_more_83b7941").into());
     ui.set_detail_show_less(t.t("ui.show_less_94ea9b1").into());
+    // Row counts follow the column the page will actually lay out, so cards and
+    // thumbnails keep their size instead of stretching on a wide window. The
+    // thresholds mirror `GameDetailPage` in ui/features/detail.slint.
+    let page_area = ui.get_rendered_width() - if ui.get_narrow_sidebar() { 82.0 } else { 242.0 };
+    let column = (page_area * 0.88).clamp(1460.0, 2240.0).min(page_area)
+        - if ui.get_narrow_page() { 32.0 } else { 76.0 };
+    let text_column = if ui.get_narrow_page() { column } else { column - 263.0 };
+    let achievement_count = if column >= 2250.0 { 5 } else if column >= 1600.0 { 4 } else { 3 };
+    let screenshot_count = if text_column >= 1530.0 { 6 }
+        else if text_column >= 1250.0 { 5 }
+        else if text_column >= 970.0 { 4 }
+        else if text_column >= 690.0 { 3 } else { 2 };
     ui.set_detail_gallery_title(t.t("ui.screenshots_067348c").into());
     ui.set_detail_info_title(t.t("ui.game_information_978fa44").into());
     ui.set_detail_refresh(t.t("ui.refresh_0e91610").into());
@@ -1346,7 +1358,7 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
     // Gallery from the applied metadata screenshots.
     let images = ctrl.detail_gallery();
     let mut thumbs = Vec::new();
-    for (index, url) in images.iter().take(4).enumerate() {
+    for (index, url) in images.iter().take(screenshot_count).enumerate() {
         let image = ctrl.images().request_gallery(url, false);
         thumbs.push(crate::generated::GalleryThumb { index: index as i32, art: image.clone().unwrap_or_default(), loaded: image.is_some(), focus_id: 7300 + index as i32 });
     }
@@ -1460,7 +1472,7 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
     };
     let secret = |item: &Json| item.bool_or("secret", false) && item.text("state") != Some("unlocked");
     ui.set_detail_achievements(model(items.iter().filter(|item| !item.bool_or("secret", false))
-        .take(3).enumerate().map(|(index, item)| row(item, index, false, true)).collect()));
+        .take(achievement_count).enumerate().map(|(index, item)| row(item, index, false, true)).collect()));
     if detail.achievements_open {
         let rows = items.iter().filter(|item| match detail.achievements_filter.as_str() {
             "unlocked" => item.text("state") == Some("unlocked"),
