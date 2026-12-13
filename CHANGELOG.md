@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Run the install actions a Store package declares, such as the Epic Online Services runtime behind the EOS friends overlay, in the game’s Proton prefix before it starts. Each action runs once per game version; a failing action is logged and the game still starts.
 - Keep controller input on the Steam keyboard without navigating the launcher underneath it, and preserve search results when the keyboard is dismissed.
 - Start the account service with long launcher profile paths without exceeding the Unix socket path limit.
 - Update Electron to 45.3.0, including the mitigation for compromised eMudhra intermediate certificates.

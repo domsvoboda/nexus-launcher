@@ -54,6 +54,7 @@ import {requestedProductIds,scopedStoreAccess} from './store-bundle-access.js';
 import { cloudSaveRuntime, gameInviteRuntime, offlineIdentityRuntime, selectedWinePath, startXodusService, storeContentRuntime, storeDiscoveryRuntime, unbridgedCloudSaveRuntime, type XodusServiceSession } from './xodus-service.js';
 import { GameLogReducer, gameLoggingEnvironment, gameWindowEnvironment } from './game-log.js';
 import { downloadVerifiedVcRedist, installedVcRuntimeVersion, VC_REDIST_VERSION, vcOperationEnvironment, versionAtLeast } from './vc-runtime.js';
+import { packageCustomInstallActions, runCustomInstallActionInPrefix, runPendingCustomInstallActions } from './custom-install.js';
 import { assertGameRemovalAvailable, validateGameDeleteTarget } from './game-removal.js';
 import { deleteGameDirectory } from './game-delete.js';
 import { spawnGameProcess, type GameProcess } from './game-process.js';
@@ -1495,6 +1496,26 @@ async function prepareGameLaunch(id: string, steam?: SteamGameContext): Promise<
         throw new Error(`VC++ runtime ${installed ?? 'not found'} is too old for this encrypted installer. Right-click the game and choose Install / update VC++, then press Play.`);
       }
       addGameLog(`VC++ runtime ${installed} verified; launching the original package executable from a temporary decrypted launch view.`);
+    }
+    if (protonRunner) {
+      // Windows runs the package's custom install actions when the game is
+      // installed, for example the Epic Online Services runtime behind the EOS
+      // social overlay. Run the pending ones in this prefix; failures are
+      // logged and the game still starts. Installer output goes to the log file.
+      const customInstall = await packageCustomInstallActions(game.path).catch(error => {
+        addGameLog(`Package install actions could not be read: ${(error as Error).message}`);
+        return undefined;
+      });
+      if (customInstall) {
+        const installerEnvironment = gameLoggingEnvironment(launchEnvironment, verboseLogs);
+        await runPendingCustomInstallActions({
+          prefix: path.join(compatibilityDataPath, 'pfx'),
+          identity: { packageName: inspected.packageName, version: inspected.installedVersion },
+          install: customInstall,
+          log: addGameLog,
+          run: action => runCustomInstallActionInPrefix(protonRunner, action, installerEnvironment, writeLaunchLog),
+        });
+      }
     }
     const environment = launchEnvironmentForRuntime(antiCheatEnvironment(gameLocaleEnvironment(gameWindowEnvironment(gameLoggingEnvironment(protonRunner
       ? launchEnvironment
