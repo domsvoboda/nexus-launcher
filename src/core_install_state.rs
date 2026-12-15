@@ -267,20 +267,31 @@ fn equivalent_package_path(left: &str, right: &str) -> bool {
     left.bytes().map(separator).eq(right.bytes().map(separator))
 }
 
+/// The native checkpoint journal grows with the package's file count: a
+/// complete Microsoft Flight Simulator 2024 install (28,697 files) writes
+/// about 26 MB. Readers stream it one bounded record at a time.
+pub(crate) const CHECKPOINT_JOURNAL_LIMIT: u64 = 256 * 1024 * 1024;
+
 // Xodus materializes some executables as encrypted XVC payloads. Use the
 // native extraction checkpoint rather than requiring a plaintext PE header.
 fn verify_encrypted_entry(dir: &File, binary: &mut File, path: &str, owner: u32) -> io::Result<()> {
-    const LIMIT: u64 = 16 * 1024 * 1024;
+    const LIMIT: u64 = CHECKPOINT_JOURNAL_LIMIT;
+    const LINE: usize = 4096;
     let invalid_entry = || invalid("Encrypted game executable has no matching native checkpoint");
     game_file(dir, ".xodus-streaming.msixvc", owner, u64::MAX)?;
-    let mut journal = Vec::new();
-    regular(dir, ".nexus-streaming-v1.jsonl", owner, LIMIT)?.take(LIMIT + 1).read_to_end(&mut journal)?;
-    if journal.len() as u64 > LIMIT { return Err(invalid_entry()); }
+    let mut journal = io::BufReader::new(regular(dir, ".nexus-streaming-v1.jsonl", owner, LIMIT)?.take(LIMIT + 1));
     let size = binary.metadata()?.len();
     let mut checkpoint = None;
-    for line in journal.split(|ch| *ch == b'\n').filter(|line| !line.is_empty()) {
-        if line.len() > 4096 { return Err(invalid_entry()); }
-        let row: Value = serde_json::from_slice(line).map_err(|_| invalid_entry())?;
+    let (mut line, mut total) = (Vec::new(), 0u64);
+    loop {
+        line.clear();
+        let read = io::BufRead::read_until(&mut journal.by_ref().take(LINE as u64 + 1), b'\n', &mut line)?;
+        if read == 0 { break; }
+        total += read as u64;
+        if line.last() == Some(&b'\n') { line.pop(); }
+        if total > LIMIT || line.len() > LINE { return Err(invalid_entry()); }
+        if line.is_empty() { continue; }
+        let row: Value = serde_json::from_slice(&line).map_err(|_| invalid_entry())?;
         if row["schema"] != 1 { return Err(invalid_entry()); }
         // The SDK journal describes the extracted file, not the manifest
         // spelling. Match the opened path exactly except for separators.
@@ -603,7 +614,7 @@ fn checked_stage(profile: &File, owner: u32, id: &str, row: &Value) -> io::Resul
 
 fn resumable(dir: &File, owner: u32, leaf: &str, row: &Value) -> bool {
     matches!(row["schema"].as_u64(),Some(2|3|4|NAMED_BASE_SCHEMA)) && row["state"] == "prepared"
-        && checked_stage(dir, owner, leaf, row).and_then(|stage| regular(&stage, ".nexus-streaming-v1.jsonl", owner, 16 * 1024 * 1024)).is_ok()
+        && checked_stage(dir, owner, leaf, row).and_then(|stage| regular(&stage, ".nexus-streaming-v1.jsonl", owner, CHECKPOINT_JOURNAL_LIMIT)).is_ok()
 }
 
 /// Stable version of one receipt instance; a retry's atomic replacement is new.
@@ -1157,6 +1168,38 @@ mod tests {
     }
 
     #[test]
+    fn encrypted_checkpoint_is_found_in_a_journal_larger_than_sixteen_mib() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let dir = File::open(root.path()).unwrap();
+        let owner = dir.metadata().unwrap().uid();
+        let write = |name: &str, bytes: &[u8]| {
+            fs::write(root.path().join(name), bytes).unwrap();
+            fs::set_permissions(root.path().join(name), fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        write("MicrosoftGame.config", br#"<Game><Identity Name="Fixture.Game"/><StoreId>AAA000000001</StoreId><ExecutableList><Executable TargetDeviceFamily="PC" Name="Game.exe"/></ExecutableList></Game>"#);
+        write("appxmanifest.xml", b"<Package/>");
+        write(".xodus-streaming.msixvc", b"inert fixture");
+        let payload = vec![73u8; 8192];
+        let logical = 8192 - 1024;
+        write("Game.exe", &payload);
+        let row = |name: &str, offset: usize, tail: &[u8]| format!("{}\n",
+            json!({"schema":1,"file":name,"checkpoint":{"offset":offset,"tailSha256":format!("{:x}",Sha256::digest(tail))}}));
+        // A real Flight Simulator 2024 journal is about 26 MB: 86,201 records
+        // for 28,697 files, with the executable's checkpoint in the middle.
+        let filler = row(r"Packages\fixture-package\a\long\windows\path\to\an\asset.bin", 0, b"");
+        let half = filler.repeat(13 * 1024 * 1024 / filler.len());
+        let mut journal = format!("{half}{}{half}", row("Game.exe", logical, &payload[..logical]));
+        assert!(journal.len() > 16 * 1024 * 1024);
+        write(".nexus-streaming-v1.jsonl", journal.as_bytes());
+        assert_eq!(verified_game(&dir,"AAA000000001",owner).unwrap().1,"Game.exe");
+        // The per-record bound still applies anywhere in a large journal.
+        journal.push_str(&format!("{}\n", "x".repeat(4097)));
+        write(".nexus-streaming-v1.jsonl", journal.as_bytes());
+        assert!(verified_game(&dir,"AAA000000001",owner).is_err());
+    }
+
+    #[test]
     fn implicit_pc_executable_requires_matching_desktop_manifest() {
         let root = tempfile::tempdir().unwrap();
         let dir = File::open(root.path()).unwrap();
@@ -1197,6 +1240,29 @@ mod tests {
         }
         set_config(&format!(r#"{entries}<Executable Name="Game/Explicit.exe" TargetDeviceFamily="PC"/>"#));
         assert_eq!(verified_game(&dir,store,owner).unwrap().1,"Game/Explicit.exe");
+    }
+
+    #[test]
+    fn an_interrupted_install_with_a_large_journal_stays_resumable() {
+        use std::os::unix::fs::DirBuilderExt;
+        let root = tempfile::tempdir().unwrap();
+        let profile = File::open(root.path()).unwrap();
+        let owner = profile.metadata().unwrap().uid();
+        let path = root.path().join("Games/inert");
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(&path).unwrap();
+        drop(Receipt::begin(&profile, owner, "inert", "AAA000000001", "AAA000000001",
+            "12345678-1234-abcd-9876-123456789abc", "CZ", "Fixture Game").unwrap());
+        // Past about 60% of a Flight Simulator 2024 transfer the journal is
+        // over 16 MiB; an interruption must still resume, not start over.
+        let record = format!("{}\n", json!({"schema":1,"file":r"Packages\fixture-package\asset.bin",
+            "checkpoint":{"offset":0,"tailSha256":format!("{:x}",Sha256::digest(b""))}}));
+        let journal = record.repeat(20 * 1024 * 1024 / record.len());
+        OpenOptions::new().write(true).create_new(true).mode(0o600)
+            .open(path.join(".nexus-streaming-v1.jsonl")).unwrap().write_all(journal.as_bytes()).unwrap();
+        let (_, rows) = projection(root.path(), &profile, owner).unwrap();
+        assert_eq!(rows[0]["status"], "paused");
+        assert_eq!(rows[0]["canResumeRecovered"], true);
+        assert!(rows[0]["error"].is_null());
     }
 
     #[test]
