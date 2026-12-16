@@ -1,0 +1,32 @@
+name: Game Issue
+description: Report a specific game failing to launch, crashing, or having gameplay or performance problems.
+title: "[Game] "
+body:
+  - type: input
+    id: game
+    attributes:
+      label: Game and edition
+      description: Include the game version if you know it.
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Describe the steps, the game mode or screen you reached, what you expected, and any error. Use Anti-Cheat Issue if the error specifically points to anti-cheat.
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Test setup
+      description: Include your Nexus version, runtime name and version if known, Linux distribution or SteamOS version, and GPU or Steam Deck model.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostic report or screenshot (optional)
+      description: >-
+        In Settings, scroll to Advanced, select the affected game under Diagnostic report,
+        and choose Export report. Review the report or screenshot for private information before attaching it.
