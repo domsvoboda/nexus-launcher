@@ -2628,14 +2628,14 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     let account=crate::core_install_queue::waiting::Waiting::account(&data["auth"]);
                     if let Some(plan)=install_previews.during_play(profile,offer,configured,account) {return Ok(Some(plan));}
                 }
-                if play.is_some() || install.is_some() {
-                    observed_preview=Some((id.to_owned(),install_preview::ObservedPreview::start(profile,configured,offer)?));
-                    return Ok(None);
-                }
-                install_previews.remove(offer);
-                let (plan, verified_account)=install_preview::read(profile,configured,offer)?;
-                install_previews.remember(verified_account,configured,&plan);
-                Ok(Some(plan))
+                // Run the plan outside the Core loop for every launch state. The
+                // preview only proves a selectable package; the payload writer
+                // revalidates account, market and paths before touching files.
+                // Renewal is only admitted while idle: an active owned operation
+                // must not become a credential writer half-way through discovery.
+                let allow_renewal = play.is_none() && install.is_none();
+                observed_preview=Some((id.to_owned(),install_preview::ObservedPreview::start(profile,configured,offer,allow_renewal)?));
+                Ok(None)
             });
             match outcome {
                 Ok(Some(result)) => send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":true,"result":result}))?,

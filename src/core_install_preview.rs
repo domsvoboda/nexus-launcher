@@ -381,14 +381,14 @@ pub(super) struct ObservedPreview {
 }
 
 impl ObservedPreview {
-    pub(super) fn start(profile: &Path, configured: &str, offer: &str) -> Result<Self, RpcError> {
+    pub(super) fn start(profile: &Path, configured: &str, offer: &str, allow_renewal: bool) -> Result<Self, RpcError> {
         let market = rights::effective_market(configured)
             .ok_or_else(|| access_error(VerifyError::MarketRequired))?;
         let (profile, worker_configured, offer) = (profile.to_owned(), configured.to_owned(), offer.to_owned());
         let io = Arc::new(PreviewIo::default());
         let worker_io = io.clone();
         let worker = thread::Builder::new().name("nexus-install-preview".into()).spawn(move || {
-            observe(&profile, &worker_configured, &market, &offer, &worker_io)
+            observe(&profile, &worker_configured, &market, &offer, &worker_io, allow_renewal)
         }).map_err(|_| RESOLVER)?;
         Ok(Self { configured: configured.into(), io, worker: Some(worker) })
     }
@@ -409,7 +409,7 @@ impl Drop for ObservedPreview {
     fn drop(&mut self) { self.io.settle(); }
 }
 
-fn observe(profile: &Path, configured: &str, market: &str, offer: &str, io: &PreviewIo)
+fn observe(profile: &Path, configured: &str, market: &str, offer: &str, io: &PreviewIo, allow_renewal: bool)
     -> Result<ObservedPlan, RpcError>
 {
     io.check()?;
@@ -425,7 +425,7 @@ fn observe(profile: &Path, configured: &str, market: &str, offer: &str, io: &Pre
     };
     check_scope()?;
     let (proof, binding) = io.local(|| {
-        rights::display_proof(profile, configured, false, || io.cancelled()).map_err(|error| {
+        rights::display_proof(profile, configured, allow_renewal, || io.cancelled()).map_err(|error| {
             if error == VerifyError::ProfileBusy { OBSERVE_LICENSE_BUSY } else { access_error(error) }
         })
     })?;
