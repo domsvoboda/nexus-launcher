@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use crate::core::invalid;
 use crate::core_content_license::{Failure, Pipe};
-use crate::core_install_state::Receipt;
+use crate::core_install_state::{FinalizationFailure, Receipt};
 
 const PREFIX: &[u8] = b"NEXUS_PROGRESS ";
 const MAX_LINE: usize = 4096;
@@ -20,6 +20,7 @@ struct Stream {
     partial: Vec<u8>,
     last: Option<Value>,
     terminal: bool,
+    reached_finalization: bool,
 }
 
 impl Stream {
@@ -44,6 +45,7 @@ impl Stream {
                     return Err(invalid("Invalid installer progress order or shape"));
                 }
                 self.terminal = matches!(phase,"complete"|"failed");
+                self.reached_finalization |= matches!(phase, "finalizing" | "complete");
                 self.last = Some(value);
                 changed = true;
             }
@@ -221,9 +223,15 @@ impl<'a> Job<'a> {
                     // that might still hold stderr; take one final bounded drain.
                     self.scan_stderr();
                     self.terminal_license=self.license.trail.failure();
+                    if self.terminal_license.is_none() && self.stream.reached_finalization {
+                        return Err(FinalizationFailure::Backend.error());
+                    }
                     return Ok(Progress::Failed);
                 }
-                if self.stream.phase()!="complete" || !self.stream.partial.is_empty() { return Ok(Progress::Failed); }
+                if self.stream.phase()!="complete" || !self.stream.partial.is_empty() {
+                    if self.stream.reached_finalization { return Err(FinalizationFailure::Backend.error()); }
+                    return Ok(Progress::Failed);
+                }
                 let mut last = PREFIX.to_vec();
                 last.extend_from_slice(&serde_json::to_vec(self.stream.last.as_ref().unwrap()).map_err(io::Error::other)?);
                 return match receipt{Completion::Update(destination)=>{let bytes=self.stream.last.as_ref().and_then(|v|v["completedBytes"].as_u64()).ok_or_else(||invalid("Missing update completed bytes"))?;let total=self.stream.last.as_ref().and_then(|v|v["totalBytes"].as_u64());self.update_ready=Some(destination.finish_terminal(bytes,total)?);Ok(Progress::UpdateReady(bytes))},Completion::Native(receipt)=>receipt.finish(&last).map(Progress::Complete),Completion::InstalledUpdate(completion)=>{let bytes=self.stream.last.as_ref().and_then(|v|v["completedBytes"].as_u64()).ok_or_else(||invalid("Missing update completed bytes"))?;completion.finish(bytes).map(Progress::Complete)},Completion::Imported(stage)=>{let bytes=self.stream.last.as_ref().and_then(|v|v["completedBytes"].as_u64()).ok_or_else(||invalid("Missing imported completed bytes"))?;stage.finish_transfer(bytes).map(|p|Progress::Published(bytes,p))}};

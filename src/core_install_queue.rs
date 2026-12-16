@@ -581,6 +581,17 @@ mod tests {
     }
 
     #[test]
+    fn install_failure_reports_safe_completion_and_filesystem_categories() {
+        use crate::core_install_state::FinalizationFailure;
+        let message = |error| install_failure(&json!({"phase":"finalizing"}), &error);
+        assert!(message(io::Error::other(FinalizationFailure::CheckpointLimit)).contains("checkpoint is too large"));
+        assert!(message(io::Error::other(FinalizationFailure::Folder)).contains("mounted"));
+        assert!(message(io::Error::from_raw_os_error(nix::libc::EROFS)).contains("read-only"));
+        assert!(message(io::Error::from_raw_os_error(nix::libc::ENOSPC)).contains("ran out of space"));
+        assert!(!message(io::Error::other("/private/installation/path")).contains("/private"));
+    }
+
+    #[test]
     fn content_license_stderr_takes_the_real_install_failure_path() {
         use std::os::unix::fs::{DirBuilderExt,MetadataExt};
         let slot=tempfile::Builder::new().prefix("license-install-terminal-").tempdir_in(crate::core::profiles_root()).unwrap();
@@ -871,6 +882,15 @@ fn drive_with_limit<'a>(profile: &Path, live: &Mutex<bool>, command: &mut std::p
 /// true means the completed job may be followed by another explicitly selected item.
 fn install_failure(row:&Value,error:&io::Error)->String {
     if let Some(license)=crate::core_content_license::Failure::from_io(error) {return license.to_string();}
+    if let Some(failure)=error.get_ref().and_then(|inner|inner.downcast_ref::<crate::core_install_state::FinalizationFailure>()) {
+        return failure.to_string();
+    }
+    match error.raw_os_error() {
+        Some(nix::libc::ENOSPC | nix::libc::EDQUOT) => return "The filesystem ran out of space or reached its quota.".into(),
+        Some(nix::libc::EROFS) => return "The filesystem became read-only during this operation.".into(),
+        Some(nix::libc::EACCES | nix::libc::EPERM) => return "The launcher was denied access to a file or folder needed for this installation.".into(),
+        _ => (),
+    }
     if row["kind"]=="content" {"The add-on could not complete. The installed base game and all partial files were kept."}
     else {"The installation could not complete. Check the account, Store package and available disk space."}.into()
 }

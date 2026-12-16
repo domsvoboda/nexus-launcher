@@ -21,6 +21,33 @@ const PREFIX: &str = "rust-install-";
 const RECORD_LIMIT: u64 = 16384;
 const NAMED_BASE_SCHEMA: u64 = 5;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FinalizationFailure { Backend, Folder, GameFiles, AddonFiles, CheckpointLimit, Receipt }
+
+impl std::fmt::Display for FinalizationFailure {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(match self {
+            Self::Backend => "Nexus Backend stopped during finalization before confirming the transfer. The launcher did not mark it installed.",
+            Self::Folder => "The installation folder could not be verified at completion. Check that the selected library is still mounted and accessible.",
+            Self::GameFiles => "The download finished, but the installed game's package or executable did not pass verification.",
+            Self::AddonFiles => "The add-on downloaded, but its package files or link to the base game did not pass verification.",
+            Self::CheckpointLimit => "The game's install checkpoint is too large to verify. The downloaded files were kept.",
+            Self::Receipt => "The package was verified, but the launcher could not save the installation record.",
+        })
+    }
+}
+impl std::error::Error for FinalizationFailure {}
+
+impl FinalizationFailure {
+    pub(crate) fn error(self) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, self) }
+    fn classify(self, error: io::Error) -> io::Error {
+        // Keep actionable OS errors, but never expose paths or arbitrary text
+        // from the backend, package or filesystem in the diagnostic report.
+        if matches!(error.raw_os_error(), Some(nix::libc::ENOSPC | nix::libc::EDQUOT | nix::libc::EROFS | nix::libc::EACCES | nix::libc::EPERM))
+            || error.get_ref().is_some_and(|inner| inner.is::<Self>()) { error } else { self.error() }
+    }
+}
+
 fn valid_leaf(leaf: &str) -> bool {
     !leaf.is_empty() && leaf.len() <= 64 && leaf.bytes().all(|ch| ch.is_ascii_alphanumeric() || ch == b'-')
 }
@@ -279,7 +306,9 @@ fn verify_encrypted_entry(dir: &File, binary: &mut File, path: &str, owner: u32)
     const LINE: usize = 4096;
     let invalid_entry = || invalid("Encrypted game executable has no matching native checkpoint");
     game_file(dir, ".xodus-streaming.msixvc", owner, u64::MAX)?;
-    let mut journal = io::BufReader::new(regular(dir, ".nexus-streaming-v1.jsonl", owner, LIMIT)?.take(LIMIT + 1));
+    let file = regular(dir, ".nexus-streaming-v1.jsonl", owner, u64::MAX)?;
+    if file.metadata()?.len() > LIMIT { return Err(FinalizationFailure::CheckpointLimit.error()); }
+    let mut journal = io::BufReader::new(file.take(LIMIT + 1));
     let size = binary.metadata()?.len();
     let mut checkpoint = None;
     let (mut line, mut total) = (Vec::new(), 0u64);
@@ -289,7 +318,8 @@ fn verify_encrypted_entry(dir: &File, binary: &mut File, path: &str, owner: u32)
         if read == 0 { break; }
         total += read as u64;
         if line.last() == Some(&b'\n') { line.pop(); }
-        if total > LIMIT || line.len() > LINE { return Err(invalid_entry()); }
+        if total > LIMIT { return Err(FinalizationFailure::CheckpointLimit.error()); }
+        if line.len() > LINE { return Err(invalid_entry()); }
         if line.is_empty() { continue; }
         let row: Value = serde_json::from_slice(&line).map_err(|_| invalid_entry())?;
         if row["schema"] != 1 { return Err(invalid_entry()); }
@@ -482,7 +512,7 @@ impl<'a> Receipt<'a> {
         let bytes = final_frame["completedBytes"].as_u64().filter(|bytes| *bytes > 0
             || (self.recovered && final_frame["totalBytes"].as_u64() == Some(0)))
             .ok_or_else(||invalid("No completed bytes"))?;
-        let stage=checked_stage(self.profile,self.owner,&self.leaf,&self.row)?;
+        let stage=checked_stage(self.profile,self.owner,&self.leaf,&self.row).map_err(|e|FinalizationFailure::Folder.classify(e))?;
         let base = self.row["base"].as_str().ok_or_else(||invalid("Invalid base ID"))?;
         let proof = if final_frame["installFormat"] == "MSIXVC2" {
             if !self.uses_named_destination() || !self.fresh_evidence || self.recovered
@@ -492,7 +522,7 @@ impl<'a> Receipt<'a> {
                 return Err(invalid("MSIXVC2 requires a fresh standalone installation without launch"));
             }
             let content = self.row["content"].as_str().ok_or_else(|| invalid("Invalid content ID"))?;
-            let digest = msixvc2_receipt::verified(&stage, self.owner, base, content)?;
+            let digest = msixvc2_receipt::verified(&stage, self.owner, base, content).map_err(|e|FinalizationFailure::GameFiles.classify(e))?;
             self.row["installFormat"] = "MSIXVC2".into();
             self.row["msixvc2ReceiptSha256"] = digest.into();
             if let Some(logical) = final_frame["declaredLogicalBytes"].as_u64().filter(|n| *n <= (1_u64 << 53) - 1) {
@@ -500,10 +530,10 @@ impl<'a> Receipt<'a> {
             }
             None
         } else if self.row["kind"]=="content" {
-            verify_content(self.profile,self.owner,&stage,&self.row)?;
+            verify_content(self.profile,self.owner,&stage,&self.row).map_err(|e|FinalizationFailure::AddonFiles.classify(e))?;
             None
         } else {
-            let (_,executable)=verified_game(&stage,base,self.owner)?;
+            let (_,executable)=verified_game(&stage,base,self.owner).map_err(|e|FinalizationFailure::GameFiles.classify(e))?;
             // Optional read-only evidence never makes a verified successful
             // install fail and is never retroactively attached to old data.
             self.fresh_evidence.then(||evidence::capture(&stage,self.owner,&executable).ok()).flatten()
@@ -511,7 +541,7 @@ impl<'a> Receipt<'a> {
         self.row["state"]="complete".into(); self.row["bytes"]=bytes.into();
         self.row["recovered"] = self.recovered.into();
         if let Some(proof)=proof {attach_install_payload(&mut self.row, proof);}
-        save(self.profile,&self.leaf,&self.row,false)?;
+        save(self.profile,&self.leaf,&self.row,false).map_err(|e|FinalizationFailure::Receipt.classify(e))?;
         Ok(bytes)
     }
 }
