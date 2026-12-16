@@ -81,6 +81,63 @@ impl AccountChanges {
     }
 }
 
+
+#[derive(Default)]
+pub(crate) struct DesignationChanges {
+    pending: Option<core_offline_status::ObservedDesignation>,
+    retry_at: Option<Instant>,
+}
+
+impl DesignationChanges {
+    /// A verified status read did not hold the profile lease. Remember its
+    /// designation until the Core loop can apply it under the lease.
+    pub(crate) fn observe(&mut self, observed: core_offline_status::ObservedDesignation) {
+        self.pending = Some(observed);
+        self.retry_at = Some(Instant::now());
+    }
+    pub(crate) fn pending(&self) -> bool {
+        self.pending.is_some()
+    }
+    pub(crate) fn settle(&mut self, profile: &Path, auth: &Value) {
+        let Some(observed) = self.pending.clone() else { return; };
+        if auth["running"] == true {
+            self.retry_at = Some(Instant::now() + Duration::from_millis(400));
+            return;
+        }
+        if current_owner(auth).as_deref() != Some(observed.account.trim().to_lowercase().as_str()) {
+            self.pending = None;
+            return;
+        }
+        if self.retry_at.is_none_or(|at| Instant::now() < at) { return; }
+        self.retry_at = None;
+        let result = (|| -> io::Result<()> {
+            let uid = fs::metadata("/proc/self")?.uid();
+            let lease = match profile_directory(profile, uid) {
+                Ok(lease) => lease,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(e),
+            };
+            lease.try_lock().map_err(io::Error::from)?;
+            Cache::under_lease(profile, &lease)?.observe_designation_since(
+                &observed.account,
+                observed.enabled,
+                &observed.cache,
+            )
+        })();
+        match result {
+            Ok(()) => self.pending = None,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                self.retry_at = Some(Instant::now() + Duration::from_millis(400));
+            }
+            Err(_) => (),
+        }
+    }
+}
+
+fn current_owner(auth: &Value) -> Option<String> {
+    core_offline_status::owner(auth).map(|account| account.trim().to_lowercase())
+}
+
 #[derive(Default)]
 pub(crate) struct Reconnect {
     online: bool,

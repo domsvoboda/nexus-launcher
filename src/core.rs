@@ -547,6 +547,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let mut offline_check:Option<crate::core_offline_status::Check>=None;
     let mut offline_confirmation=crate::core_offline_status::Confirmation::default();
     let mut offline_accounts=crate::core_offline_lifecycle::AccountChanges::default();
+    let mut offline_designations=crate::core_offline_lifecycle::DesignationChanges::default();
     let mut offline_reconnect=crate::core_offline_lifecycle::Reconnect::default();
     let connectivity=std::sync::Arc::new(crate::core_connectivity::Monitor::default());
     data["connectivity"]=json!({"state":"unknown"});
@@ -679,7 +680,10 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
         if offline_check.as_ref().is_some_and(|job|job.ready()) {
             let check=offline_check.take().unwrap();
             let changing=check.changing();
-            let (request,result)=check.finish(&data["auth"]);
+            let (request,result,observed)=check.finish(&data["auth"]);
+            if let Some(observed)=observed {
+                offline_designations.observe(observed);
+            }
             if let Some(request)=request {
                 match result {
                     Ok(mut result)=>{
@@ -873,8 +877,8 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
             while let Some(event)=job.account_event() {
                 match event {
                     crate::core_launch::AccountEvent::Authorize(reply)=>{
-                        let busy=install.is_some()||login.is_some()||vc.is_some()||offline_check.is_some()
-                            ||offline_accounts.pending()||components.applying()||runtime_import.busy()||content.busy()
+                        let busy=install.is_some()||login.as_ref().is_some_and(|op| !op.read_only())||vc.is_some()||offline_check.as_ref().is_some_and(|job|job.changing())
+                            ||offline_accounts.pending()||components.applying()||runtime_import.busy()||content.blocks_transfer_start()
                             ||update_preview.busy()||game_updates.is_some()
                             ||data["downloads"].as_array().into_iter().flatten().any(|row|matches!(row["status"].as_str(),Some("queued"|"running"))
                                 ||(row["status"]=="paused"&&row["waiting"]==true));
@@ -1239,7 +1243,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 Err(std::sync::mpsc::TryRecvError::Empty) => (),
             }
         }
-        if play.is_none() && !save_import.mutating() && !party.busy() && !update_preview.busy() && game_updates.is_none() && install.is_none() && login.is_none() && vc.is_none() && diagnostic_save.is_none() && !steam.busy() && !components.busy() && !runtime_import.busy() && !content.busy() && offline_check.is_none() {
+        if play.is_none() && !save_import.mutating() && !party.busy() && !update_preview.busy() && game_updates.is_none() && install.is_none() && login.is_none() && vc.is_none() && diagnostic_save.is_none() && !steam.busy() && !components.applying() && !runtime_import.busy() && !content.blocks_transfer_start() {
             if let Some(id) = shutdown_after_install.take() {
                 for response in library_jobs.abandon_replies(){send(response)?;}
                 send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":true,
@@ -1290,7 +1294,8 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
         let stopping_signal=crate::process_signals::take_close_request();
         let queue_available = !stopping_signal && !save_import.mutating() && shutdown_after_install.is_none() && closing_after_launch.is_none() && cancel_download.is_none()
             && login.is_none() && launching.is_none() && vc.is_none() && !components.applying() && !runtime_import.busy()
-            && !content.blocks_transfer_start() && runtime_probe.is_none() && !vc_probe.busy() && offline_check.is_none()
+            && !content.blocks_transfer_start()
+            && !offline_check.as_ref().is_some_and(|job| job.changing())
             && !offline_accounts.pending() && !update_preview.busy() && game_updates.is_none();
         if paused_handoff.is_none() && install.as_ref().is_some_and(|active| !active.paused_for_handoff()) {
             attempted_handoff = None;
@@ -1343,6 +1348,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
         }
         if !stopping_signal && !save_import.mutating() && shutdown_after_install.is_none() && closing_after_launch.is_none() && login.is_none() {
             offline_accounts.settle(profile);
+            offline_designations.settle(profile,&data["auth"]);
             let idle=offline_check.is_none() && !offline_accounts.pending() && play.is_none() && launching.is_none()
                 && install.is_none() && vc.is_none() && !steam.busy() && !components.applying() && !runtime_import.busy()
                 && !content.busy() && !update_preview.busy() && game_updates.is_none();
@@ -1451,7 +1457,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     return Err(invalid("The automatic saved-data offer has already been resolved. Open Settings to review it again."));
                 }
                 if play.is_some()||launching.is_some()||install.is_some()||vc.is_some()||components.applying()||runtime_import.busy()
-                    ||content.busy()||steam.busy()||offline_check.is_some()||offline_accounts.pending()||runtime_probe.is_some()||vc_probe.busy()||update_preview.busy()||game_updates.is_some()||cancel_download.is_some() {
+                    ||content.blocks_transfer_start()||offline_check.as_ref().is_some_and(|job|job.changing())||offline_accounts.pending()||update_preview.busy()||game_updates.is_some()||cancel_download.is_some() {
                     return Err(invalid("Finish the active game or launcher operation before importing saved data."));
                 }
                 save_import.start(profile,id,operation,values)?;Ok(None)
@@ -1486,8 +1492,8 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 if current!=expected {return Err(("ACCOUNT_CHANGED","The active account changed. Refresh its status before signing out.",false));}
                 if party.busy(){return Err(("PROFILE_BUSY","Leave Xbox Party before signing out.",true));}
                 if login.is_some()||play.is_some()||launching.is_some()||install.is_some()||cancel_download.is_some()
-                    ||vc.is_some()||offline_check.is_some()||offline_accounts.pending()||components.applying()
-                    ||runtime_import.busy()||steam.busy()||content.busy()||update_preview.busy()||game_updates.is_some()
+                    ||vc.is_some()||offline_check.as_ref().is_some_and(|job|job.changing())||offline_accounts.pending()||components.applying()
+                    ||runtime_import.busy()||content.blocks_transfer_start()||update_preview.busy()||game_updates.is_some()
                     ||!social.close_for_account_change() {
                     return Err(("PROFILE_BUSY","Finish the active launcher operation before signing out.",true));
                 }
@@ -1525,8 +1531,8 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     _=>return Err(bad),
                 };
                 if data["settings"]["firstRunCompleted"]!=true {return Err(("SETUP_REQUIRED","Finish launcher setup before managing Xbox players.",false));}
-                if login.is_some()||install.is_some()||play.is_some()||launching.is_some()||vc.is_some()||offline_check.is_some()
-                    ||offline_accounts.pending()||components.applying()||runtime_import.busy()||content.busy()||update_preview.busy()||game_updates.is_some() {
+                if login.is_some()||install.is_some()||play.is_some()||launching.is_some()||vc.is_some()||offline_check.as_ref().is_some_and(|job|job.changing())
+                    ||offline_accounts.pending()||components.applying()||runtime_import.busy()||content.blocks_transfer_start()||update_preview.busy()||game_updates.is_some() {
                     return Err(("PROFILE_BUSY","Finish the active launcher operation before managing Xbox players.",true));
                 }
                 let expected=crate::core_logout::Roles::observed(&data["auth"]).ok_or(("ACCOUNT_UNAVAILABLE","Refresh account status before managing Xbox players.",false))?;
@@ -1581,8 +1587,8 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 if party.busy(){return Err(("PROFILE_BUSY","Leave Xbox Party before managing saved accounts.",true));}
                 let expected=crate::core_logout::Roles::observed(&data["auth"]);
                 if mode!=Mode::Hide && expected.is_none() {return Err(("ACCOUNT_UNAVAILABLE","Refresh account status before managing saved accounts.",false));}
-                if login.is_some()||install.is_some()||play.is_some()||launching.is_some()||vc.is_some()||offline_check.is_some()
-                    ||components.applying()||runtime_import.busy()||content.busy()||update_preview.busy()||game_updates.is_some() {
+                if login.is_some()||install.is_some()||play.is_some()||launching.is_some()||vc.is_some()||offline_check.as_ref().is_some_and(|job|job.changing())
+                    ||components.applying()||runtime_import.busy()||content.blocks_transfer_start()||update_preview.busy()||game_updates.is_some() {
                     return Err(("PROFILE_BUSY","Finish the active launcher operation before managing saved accounts.",true));
                 }
                 let reset_store=if let (Some(name),Some(scope))=(target,scope.as_ref()) {
@@ -1665,7 +1671,8 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 if method==Some("stop-game-update-check"){if !args.is_empty(){return Err(invalid("Stop update check takes no arguments"));}if let Some(job)=game_updates.as_ref(){job.cancel();}return Ok(Some(json!({"stopping":game_updates.is_some()})));}
                 let background=crate::core_game_updates::background_arg(args);
                  if !background&&(args.len()>1||args.first().is_some_and(|v|!v.is_string())){return Err(invalid("Choose zero or one saved game id"));}
-                 if background&&(!online||data["settings"]["firstRunCompleted"]!=true||offline_check.is_some()||offline_accounts.pending()) {
+                 if background&&(!online||data["settings"]["firstRunCompleted"]!=true
+                     ||offline_check.as_ref().is_some_and(|job| job.changing())||offline_accounts.pending()) {
                      return Err(invalid("Background game update checks require an idle, online launcher."));
                  }
                 // Manual checks can open a no-write lane alongside an already
@@ -2248,7 +2255,8 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 if !crate::core_login::backend_available() {
                     return Err(("AUTH_BACKEND_UNAVAILABLE", "Microsoft sign-in needs the separately installed Nexus Backend.", true));
                 }
-                if login.is_some() || install.is_some() || play.is_some() || launching.is_some() || offline_check.is_some() {
+                if login.is_some() || install.is_some() || play.is_some() || launching.is_some()
+                    || offline_check.as_ref().is_some_and(|job|job.changing()) {
                     return Err(("PROFILE_BUSY", "Finish the active operation before signing in.", true));
                 }
                 if party.busy(){return Err(("PROFILE_BUSY","Leave Xbox Party before signing in.",true));}
@@ -2584,7 +2592,12 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                      }
                      if data["gameOperation"]["cloudSaveWarning"].is_string()&&data["cloudSaveWarningAcknowledged"]!=true{return Err(invalid(crate::core_cloud_diagnostics::REVIEW_BEFORE_PLAY));}
                     let game=data["games"].as_array().and_then(|a|a.iter().find(|g|g["id"]==game_id)).cloned().ok_or_else(||invalid("Game not found in this profile"))?;
-                    if offline_check.is_some() || offline_accounts.pending() {
+                    // A status read holds no profile lease, so a shortcut launch
+                    // does not wait for it. Only a permission change, a pending
+                    // offline invalidation or an account change can block here.
+                    let offline = data["connectivity"]["state"] != "online";
+                    if offline_check.as_ref().is_some_and(|job|job.changing()) || offline_accounts.pending()
+                        || (offline && offline_designations.pending()) {
                         return Err(invalid("Wait for the offline-permission check, or refresh your Store account before playing."));
                      }
                      if paused_handoff.is_some() || parked_update.is_some() {
@@ -2800,7 +2813,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
             if let Some(active)=game_updates.as_ref(){active.cancel();shutdown_after_install=Some(id.to_owned());continue;}
             if let Some(active)=vc.as_ref(){active.cancel();shutdown_after_install=Some(id.to_owned());continue;}
             if party.busy(){party.leave_for_quit();shutdown_after_install=Some(id.to_owned());continue;}
-            if diagnostic_save.is_some()||steam.busy()||components.busy()||runtime_import.busy()||content.busy()||offline_check.is_some(){shutdown_after_install=Some(id.to_owned());continue;}
+            if diagnostic_save.is_some()||steam.busy()||components.applying()||runtime_import.busy()||content.blocks_transfer_start(){shutdown_after_install=Some(id.to_owned());continue;}
         }
         if valid_request && method == Some("account-refresh") {
             profiles.refresh();
