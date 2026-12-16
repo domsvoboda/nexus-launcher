@@ -218,8 +218,9 @@ fn opener_command(target: &str, mut desktop_env: impl FnMut(&str) -> Option<Stri
     command.arg(target).env_clear().env("PATH", "/usr/bin:/bin").env("HOME", desktop_env("HOME").unwrap_or_default());
     // Keep application discovery (including exported Snap launchers), desktop
     // handler selection and session portals without inheriting the full environment.
+    // xdg-open needs KDE_SESSION_VERSION on KDE to pick kde-open over the obsolete kfmclient.
     for key in ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "DISPLAY", "WAYLAND_DISPLAY",
-        "XDG_DATA_DIRS", "XDG_CURRENT_DESKTOP", "DBUS_SESSION_BUS_ADDRESS"] {
+        "XDG_DATA_DIRS", "XDG_CURRENT_DESKTOP", "KDE_SESSION_VERSION", "DBUS_SESSION_BUS_ADDRESS"] {
         if let Some(value) = desktop_env(key) { command.env(key, value); }
     }
     command
@@ -243,6 +244,21 @@ fn system_opener_keeps_desktop_handler_context_and_fixed_path() {
         ("PATH","/usr/bin:/bin"),("HOME","/fixture/home"),("XDG_DATA_DIRS","/var/lib/snapd/desktop:/usr/share"),
         ("XDG_CURRENT_DESKTOP","ubuntu:GNOME"),("DBUS_SESSION_BUS_ADDRESS","unix:path=/run/user/1000/bus"),
         ("WAYLAND_DISPLAY","wayland-0"),("XDG_RUNTIME_DIR","/run/user/1000"),
+    ]));
+}
+
+#[cfg(test)]
+#[test]
+fn system_opener_keeps_kde_session_version_for_kde_open() {
+    let input=std::collections::BTreeMap::from([
+        ("HOME","/fixture/home"),("XDG_CURRENT_DESKTOP","KDE"),("KDE_SESSION_VERSION","6"),
+        ("KDE_FULL_SESSION","true"),("WAYLAND_DISPLAY","wayland-0"),
+    ]);
+    let command=opener_command("https://apps.microsoft.com/detail/fixture",|key|input.get(key).map(|value|(*value).to_owned()));
+    let env=command.get_envs().map(|(key,value)|(key.to_str().unwrap(),value.unwrap().to_str().unwrap())).collect::<std::collections::BTreeMap<_,_>>();
+    assert_eq!(env,std::collections::BTreeMap::from([
+        ("PATH","/usr/bin:/bin"),("HOME","/fixture/home"),("XDG_CURRENT_DESKTOP","KDE"),
+        ("KDE_SESSION_VERSION","6"),("WAYLAND_DISPLAY","wayland-0"),
     ]));
 }
 
