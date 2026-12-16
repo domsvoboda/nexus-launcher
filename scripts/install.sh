@@ -7,11 +7,16 @@ export LC_ALL=C
 repo=https://github.com/domsvoboda/nexus-launcher
 asset=Nexus-x86_64.AppImage
 desktop_name=org.xodusgaming.nexus.desktop
+icon_name=org.xodusgaming.nexus.png
+# Same artwork as the AppImage, pinned independently of GitHub Latest.
+icon_url=https://raw.githubusercontent.com/domsvoboda/nexus-launcher/f2c71e21da47fcbfb5f9076d4669e371bbab9c2b/assets/icon.png
+icon_size=22532
+icon_hash=4a704edafef74b5f4fdcf1d27647e54bd8045874e57b01b592b3b3ffc6dfae34
 stage=
 die() { printf 'Nexus installer: %s\n' "$*" >&2; exit 1; }
 cleanup() {
     if [[ -n "$stage" ]]; then
-        rm -f -- "$stage/$asset" "$stage/checksum" "$stage/receipt" "$stage/desktop"
+        rm -f -- "$stage/$asset" "$stage/checksum" "$stage/receipt" "$stage/desktop" "$stage/icon"
         rmdir -- "$stage" 2>/dev/null || :
     fi
 }
@@ -127,6 +132,7 @@ else
     fi
 fi
 installed_image=$image
+installed_icon=$dir/$icon_name
 if (( shared_uninstall )); then
     # Unlink only managed files inside the directory we actually opened and
     # locked, not another directory swapped in via its group-writable parent.
@@ -137,6 +143,7 @@ if (( shared_uninstall )); then
     image=$dir/$asset
     receipt=$dir/.installer-receipt-v1
 fi
+icon=$dir/$icon_name
 
 initial=1
 recorded=()
@@ -170,8 +177,20 @@ if path_exists "$image"; then
     [[ -n $current_tag ]] || die 'The installed AppImage differs from the receipt. It was left alone.'
 fi
 
+verified_icon() {
+    safe_file "$1" && [[ $(stat -c '%s' -- "$1") == "$icon_size" && $(digest "$1") == "$icon_hash" ]]
+}
+ensure_menu_icon() {
+    if path_exists "$icon"; then verified_icon "$icon"; return; fi
+    curl "${curl_args[@]}" --max-time 30 --max-filesize "$icon_size" --output "$stage/icon" "$icon_url" \
+        && verified_icon "$stage/icon" && mv -nT -- "$stage/icon" "$icon" && verified_icon "$icon"
+}
 menu_entry() {
-    printf '[Desktop Entry]\nType=Application\nName=Nexus Launcher\nExec="%s"\nIcon=applications-games\nTerminal=false\nCategories=Game;\nStartupWMClass=org.xodusgaming.nexus\nX-Nexus-AppImage-Installer=true\n' "$installed_image"
+    printf '[Desktop Entry]\nType=Application\nName=Nexus Launcher\nExec="%s"\nIcon=%s\nTerminal=false\nCategories=Game;\nStartupWMClass=org.xodusgaming.nexus\nX-Nexus-AppImage-Installer=true\n' "$installed_image" "$1"
+}
+owned_menu() {
+    safe_file "$1" && (( $(stat -c '%s' -- "$1") <= 8192 )) \
+        && { cmp -s -- "$1" <(menu_entry "$installed_icon") || cmp -s -- "$1" <(menu_entry applications-games); }
 }
 manage_menu() {
     case $installed_image in
@@ -188,27 +207,36 @@ manage_menu() {
         if [[ $applications -ef $apps && -O $apps ]] && mode=$(stat -Lc '%a' -- "$apps") \
             && (( (8#$mode & 8#022) == 0 )); then
             local desktop=$apps/$desktop_name
-            if safe_file "$desktop" && (( $(stat -c '%s' -- "$desktop") <= 8192 )) && cmp -s -- "$desktop" <(menu_entry); then
+            if owned_menu "$desktop"; then
                 rm -- "$desktop"
             fi
         fi
         exec {apps_fd}<&-
         return 0
     fi
-    if path_exists "$desktop"; then
-        if safe_file "$desktop" && (( $(stat -c '%s' -- "$desktop") <= 8192 )) && cmp -s -- "$desktop" <(menu_entry); then
-            if [[ $action == uninstall ]]; then rm -- "$desktop"; fi
-        else
-            printf 'Existing desktop entry kept as-is: %s\n' "$desktop" >&2
-        fi
-    elif [[ $action != uninstall ]]; then
-        local temp
-        temp=$(mktemp -- "$applications/.nexus-installer.XXXXXXXX") || return
-        if ! menu_entry > "$temp" || ! mv -nT -- "$temp" "$desktop"; then
-            printf 'Could not add a desktop entry. Open the AppImage directly.\n' >&2
-        fi
-        rm -f -- "$temp"
+    if path_exists "$desktop" && ! owned_menu "$desktop"; then
+        printf 'Existing desktop entry kept as-is: %s\n' "$desktop" >&2
+        return 0
     fi
+    if [[ $action == uninstall ]]; then
+        if owned_menu "$desktop"; then rm -- "$desktop"; fi
+        return 0
+    fi
+
+    local entry_icon=$installed_icon temp
+    if ! ensure_menu_icon; then
+        printf 'Could not install the Nexus icon. The AppImage is still ready to use.\n' >&2
+        if path_exists "$desktop"; then return 0; fi
+        entry_icon=applications-games
+    fi
+    if cmp -s -- "$desktop" <(menu_entry "$entry_icon"); then return 0; fi
+    temp=$(mktemp -- "$applications/.nexus-installer.XXXXXXXX") || return
+    if ! menu_entry "$entry_icon" > "$temp" || ! {
+        if owned_menu "$desktop"; then mv -fT -- "$temp" "$desktop"; else mv -nT -- "$temp" "$desktop"; fi
+    }; then
+        printf 'Could not update the desktop entry. Open the AppImage directly.\n' >&2
+    fi
+    rm -f -- "$temp"
 }
 
 if [[ $action == uninstall ]]; then
@@ -218,6 +246,7 @@ if [[ $action == uninstall ]]; then
         rm -- "$image"
     fi
     manage_menu || :
+    if verified_icon "$icon"; then rm -- "$icon"; fi
     shopt -s dotglob nullglob
     entries=("$dir"/*)
     if (( ${#entries[@]} == 1 )) && [[ ${entries[0]} == "$receipt" ]]; then
