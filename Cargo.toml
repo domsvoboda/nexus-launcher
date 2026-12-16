@@ -1,6 +1,6 @@
 [package]
 name = "nexus-launcher"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2021"
 publish = false
 # Private accounts/games are runtime data, never build-script inputs or package files.
