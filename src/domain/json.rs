@@ -140,16 +140,19 @@ impl Fields for Json {
 }
 
 /// `Intl.DisplayNames([language], {type:'language'}).of(language)` equivalent
-/// for the ten shipped catalogs.
+/// for the shipped catalogs.
 pub fn language_display_name(language: &str) -> String {
     match language {
         "de" => "Deutsch",
         "en" => "English",
         "es" => "español",
+        "fi" => "suomi",
         "fr" => "français",
         "it" => "italiano",
+        "nl" => "Nederlands",
         "pl-PL" => "polski (Polska)",
         "pt-BR" => "português (Brasil)",
+        "ru" => "русский",
         "sv" => "svenska",
         "zh-CN" => "中文（简体）",
         "zh-Hant" => "中文（繁體）",

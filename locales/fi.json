@@ -1,0 +1,9 @@
+{
+  "auth.window_title": "Xodus-sisäänkirjautuminen",
+  "auth.browser": "Jatka selaimessa",
+  "auth.change_player_account": "Vaihda palaajatiliä",
+  "auth.sign_out_all": "Uloskirjaudu kaikilta tileiltä",
+  "auth.active_player": "Xbox-pelaaja: {{name}}",
+  "auth.active_signed_out": "Aktiiviset tilit uloskirjattu. Tallennetut kauppatilit säilytetään.",
+  "backend.install_from_archive": "Asenna arkistosta"
+}
