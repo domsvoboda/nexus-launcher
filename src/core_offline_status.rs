@@ -2,7 +2,7 @@
 use crate::{core::{invalid,profile_directory},core_account,core_entitlements};
 use chrono::{DateTime,SecondsFormat,Utc};
 use serde_json::{json,Value};
-use std::{fs,io::{self,Read},os::unix::fs::MetadataExt,path::Path,sync::{Arc,atomic::{AtomicBool,Ordering}},thread::JoinHandle,time::{Duration,Instant}};
+use std::{fs,io::{self,Read},os::unix::{fs::MetadataExt,process::CommandExt},path::Path,sync::{Arc,atomic::{AtomicBool,Ordering}},thread::JoinHandle,time::{Duration,Instant}};
 
 pub(crate) const READ:&str="offline-permissions";
 pub(crate) const SET:&str="set-offline-permissions";
@@ -107,7 +107,34 @@ fn sdk_args(enabled:Option<bool>)->Vec<&'static str> {
     args
 }
 
+fn offline_pc_read_only_capability(help:&[u8])->Option<bool> {
+    let text=std::str::from_utf8(help).ok()?;
+    let mut usage=false;
+    let mut flag=false;
+    let mut capability=false;
+    for line in text.lines().map(|line|line.trim_end_matches('\r')) {
+        usage |= matches!(line,"Usage: xodus-cli offline-pc [OPTIONS]"|"Usage: offline-pc [OPTIONS]");
+        flag |= line.split_whitespace().next()==Some("--read-only");
+        capability |= line=="Nexus capabilities: offline-pc-read-only-v1";
+    }
+    (usage && flag==capability).then_some(capability)
+}
+
+fn supports_read_only(profile:&Path,backend:&fs::File,cancel:&AtomicBool)->io::Result<()> {
+    let mut command=core_account::portable_command(profile,backend);
+    // Keep executing the verified descriptor, but give Clap a stable help name.
+    command.arg0("xodus-cli");
+    let help=core_account::read_bounded_until_cancelled(command.args(["offline-pc","--help"]),16*1024,Duration::from_secs(3),||cancel.load(Ordering::Acquire))
+        .map_err(|error|if error.kind()==io::ErrorKind::Interrupted {interrupted()} else {invalid("The native backend could not be verified")})?;
+    match offline_pc_read_only_capability(&help) {
+        Some(true)=>Ok(()),
+        Some(false)=>Err(invalid("The installed Nexus Backend is too old for read-only offline permission checks. Update Nexus Backend in Settings, then try again.")),
+        None=>Err(invalid("The native backend could not be verified")),
+    }
+}
+
 fn read_sdk(profile:&Path,backend:&fs::File,enabled:Option<bool>,cancel:&AtomicBool,timeout:Duration)->io::Result<Vec<u8>> {
+    supports_read_only(profile,backend,cancel)?;
     let mut command=core_account::portable_command(profile,backend);
     let result=core_account::read_bounded_until_cancelled(command.args(sdk_args(enabled)),LIMIT,timeout,||cancel.load(Ordering::Acquire));
     result.map_err(|error|if error.kind()==io::ErrorKind::Interrupted {interrupted()} else if enabled.is_some() {

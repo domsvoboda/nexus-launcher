@@ -156,3 +156,14 @@ fn offline_designation_rechecks_status_then_retires_before_the_only_mutation() {
     assert!(!cache.has_generation().unwrap(),"Ambiguous results must not restore a cached grant");
     eprintln!("[offline-designation] fresh-status-and-quota-checked=true active-generation-retired-before-sdk=true cancel-or-lost-result-no-retry=true");
 }
+
+#[test]
+fn offline_permission_read_only_requires_the_backend_capability() {
+    const OLD:&[u8]=b"Usage: xodus-cli offline-pc [OPTIONS]\r\n  --license-cache <LICENSE_CACHE>\r\n";
+    const NEW:&[u8]=b"Usage: xodus-cli offline-pc [OPTIONS]\n  --read-only\n  --license-cache <LICENSE_CACHE>\nNexus capabilities: offline-pc-read-only-v1\n";
+    assert_eq!(offline_pc_read_only_capability(OLD),Some(false));
+    assert_eq!(offline_pc_read_only_capability(NEW),Some(true));
+    assert_eq!(offline_pc_read_only_capability(b"Usage: xodus-cli offline-pc [OPTIONS]\n  --read-only\n"),None);
+    assert_eq!(offline_pc_read_only_capability(b"Usage: xodus-cli offline-pc [OPTIONS]\nNexus capabilities: offline-pc-read-only-v1\n"),None);
+    assert_eq!(offline_pc_read_only_capability(b"not a help page"),None);
+}
