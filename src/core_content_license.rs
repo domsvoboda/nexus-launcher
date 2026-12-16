@@ -27,6 +27,7 @@ pub(crate) enum Failure {
     Msixvc2Unsupported,
     DownloadInterrupted,
     DownloadIo,
+    CheckpointRecovery,
 }
 
 impl fmt::Display for Failure {
@@ -47,6 +48,7 @@ impl fmt::Display for Failure {
             Msixvc2Unsupported => "This game uses the new MSIXVC2 package format. This version of Nexus cannot install or update it yet.",
             DownloadInterrupted => "The download was interrupted or the server returned incomplete data. Resume to try again.",
             DownloadIo => "The installer could not read or write download data. Check drive access and free space.",
+            CheckpointRecovery => "The installer could not recover this download's checkpoint. The downloaded files were kept.",
             Timeout => "Microsoft content licensing timed out. Check your connection and try again.",
             Request => "The Microsoft content-license request could not be completed. Check your connection and try again.",
             Size => "The content-license response exceeded the safety limit. Share the backend diagnostic log.",
@@ -92,6 +94,7 @@ fn record(line: &[u8]) -> Option<Option<Failure>> {
             b"msixvc2-unsupported" if code == 0 => Msixvc2Unsupported,
             b"metadata-request" | b"transfer-eof" | b"transfer-range" | b"transfer-encoding" | b"transfer-size" => DownloadInterrupted,
             b"transfer-io" => DownloadIo,
+            b"checkpoint-recovery" if code == 0 => CheckpointRecovery,
             _ => return None,
         }));
     }

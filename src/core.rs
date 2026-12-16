@@ -1245,6 +1245,10 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
         }
         if play.is_none() && !save_import.mutating() && !party.busy() && !update_preview.busy() && game_updates.is_none() && install.is_none() && login.is_none() && vc.is_none() && diagnostic_save.is_none() && !steam.busy() && !components.applying() && !runtime_import.busy() && !content.blocks_transfer_start() {
             if let Some(id) = shutdown_after_install.take() {
+                if !offline_designations.settle_now(profile, &data["auth"]) {
+                    shutdown_after_install = Some(id);
+                    continue;
+                }
                 for response in library_jobs.abandon_replies(){send(response)?;}
                 send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":true,
                     "result":{"stopping":true,"pending":[],"saved":true}}))?;
@@ -2818,6 +2822,10 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
             if let Some(active)=vc.as_ref(){active.cancel();shutdown_after_install=Some(id.to_owned());continue;}
             if party.busy(){party.leave_for_quit();shutdown_after_install=Some(id.to_owned());continue;}
             if diagnostic_save.is_some()||steam.busy()||components.applying()||runtime_import.busy()||content.blocks_transfer_start(){shutdown_after_install=Some(id.to_owned());continue;}
+            if offline_designations.pending() && !offline_designations.settle_now(profile,&data["auth"]) {
+                shutdown_after_install=Some(id.to_owned());
+                continue;
+            }
         }
         if valid_request && method == Some("account-refresh") {
             profiles.refresh();

@@ -581,6 +581,17 @@ mod tests {
     }
 
     #[test]
+    fn install_failure_reports_safe_completion_and_filesystem_categories() {
+        use crate::core_install_state::FinalizationFailure;
+        let message = |error| install_failure(&json!({"phase":"finalizing"}), &error);
+        assert!(message(io::Error::other(FinalizationFailure::CheckpointJournal)).contains("checkpoint could not be verified"));
+        assert!(message(io::Error::other(FinalizationFailure::Folder)).contains("mounted"));
+        assert!(message(io::Error::from_raw_os_error(nix::libc::EROFS)).contains("read-only"));
+        assert!(message(io::Error::from_raw_os_error(nix::libc::ENOSPC)).contains("ran out of space"));
+        assert!(!message(io::Error::other("/private/installation/path")).contains("/private"));
+    }
+
+    #[test]
     fn content_license_stderr_takes_the_real_install_failure_path() {
         use std::os::unix::fs::{DirBuilderExt,MetadataExt};
         let slot=tempfile::Builder::new().prefix("license-install-terminal-").tempdir_in(crate::core::profiles_root()).unwrap();
@@ -606,6 +617,9 @@ mod tests {
         assert!(output(recover(),&format!("{quota}NEXUS_CONTENT_LICENSE_DIAGNOSTIC_V1 content-http 501\n"),1).contains("server error (HTTP 501)"));
         assert!(!output(recover(),&format!("{quota}NEXUS_CONTENT_LICENSE_DIAGNOSTIC_V1 content-parsed 200\n"),1).contains("device limit"));
         assert!(!output(recover(),quota,0).contains("device limit"));
+        let checkpoint = "NEXUS_TRANSFER_DIAGNOSTIC_V1 checkpoint-recovery 0\n";
+        assert!(output(recover(),checkpoint,1).contains("could not recover this download's checkpoint"));
+        assert!(!output(recover(),checkpoint,0).contains("could not recover this download's checkpoint"));
         assert!(crate::core::snapshot(&profile).unwrap()["games"].as_array().unwrap().is_empty());
     }
 
@@ -871,6 +885,15 @@ fn drive_with_limit<'a>(profile: &Path, live: &Mutex<bool>, command: &mut std::p
 /// true means the completed job may be followed by another explicitly selected item.
 fn install_failure(row:&Value,error:&io::Error)->String {
     if let Some(license)=crate::core_content_license::Failure::from_io(error) {return license.to_string();}
+    if let Some(failure)=error.get_ref().and_then(|inner|inner.downcast_ref::<crate::core_install_state::FinalizationFailure>()) {
+        return failure.to_string();
+    }
+    match error.raw_os_error() {
+        Some(nix::libc::ENOSPC | nix::libc::EDQUOT) => return "The filesystem ran out of space or reached its quota.".into(),
+        Some(nix::libc::EROFS) => return "The filesystem became read-only during this operation.".into(),
+        Some(nix::libc::EACCES | nix::libc::EPERM) => return "The launcher was denied access to a file or folder needed for this installation.".into(),
+        _ => (),
+    }
     if row["kind"]=="content" {"The add-on could not complete. The installed base game and all partial files were kept."}
     else {"The installation could not complete. Check the account, Store package and available disk space."}.into()
 }

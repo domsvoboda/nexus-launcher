@@ -1,5 +1,7 @@
-//! Wayland Guide preflight and optional compositor-selected monitor hint.
-//! No window titles, pixels, global input, desktop configuration, or game IPC.
+//! Wayland Guide preflight and optional compositor-selected monitor hint. A
+//! compositor without wlr-layer-shell may still host the Guide on its local
+//! X11 display (XWayland), which is checked as an automatic fallback. No window
+//! titles, pixels, global input, desktop configuration, or game IPC.
 use super::{
     poll, Connection, Dispatch, EventQueue, PollFd, PollFlags, Proxy, QueueHandle, Result,
 };
@@ -61,23 +63,18 @@ impl Probe {
             let x11_session =
                 std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v.eq_ignore_ascii_case("x11"));
             let wayland = (!x11_session).then(socket_path).flatten();
-            let x11 = if wayland.is_none() {
-                super::x11::display_name()
-            } else {
-                None
-            };
+            let x11 = super::x11::display_name();
             if wayland.is_some() || x11.is_some() {
                 self.worker = std::thread::Builder::new()
                     .name("nexus-guide-preflight".into())
-                    .spawn(move || match wayland {
-                        Some(socket) => probe(socket),
-                        None => {
-                            if super::x11::probe(x11.as_deref().unwrap()) {
-                                Capability::X11Ready
-                            } else {
-                                Capability::X11Unavailable
-                            }
-                        }
+                    .spawn(move || {
+                        let wayland = wayland.map(probe);
+                        let x11 = if wayland == Some(Capability::Ready) {
+                            None
+                        } else {
+                            x11.map(|display| super::x11::probe(&display))
+                        };
+                        select_capability(wayland, x11)
                     })
                     .ok();
                 if self.worker.is_none() {
@@ -90,6 +87,17 @@ impl Probe {
             }
         }
         self.status != previous
+    }
+}
+
+fn select_capability(wayland: Option<Capability>, x11: Option<bool>) -> Capability {
+    match (wayland, x11) {
+        (Some(Capability::Ready), _) => Capability::Ready,
+        (Some(status), Some(true)) => Capability::X11Ready,
+        (Some(status), _) => status,
+        (None, Some(true)) => Capability::X11Ready,
+        (None, Some(false)) => Capability::X11Unavailable,
+        (None, None) => Capability::NoWayland,
     }
 }
 
@@ -448,6 +456,31 @@ pub(super) fn active_output_hint() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn guide_display_falls_back_to_local_x11_when_wayland_lacks_layer_shell() {
+        assert_eq!(
+            select_capability(Some(Capability::MissingLayerShell), Some(true)),
+            Capability::X11Ready
+        );
+        assert_eq!(
+            select_capability(Some(Capability::MissingLayerShell), Some(false)),
+            Capability::MissingLayerShell
+        );
+        assert_eq!(
+            select_capability(Some(Capability::MissingLayerShell), None),
+            Capability::MissingLayerShell
+        );
+        assert_eq!(
+            select_capability(Some(Capability::Ready), Some(false)),
+            Capability::Ready
+        );
+        assert_eq!(select_capability(None, Some(true)), Capability::X11Ready);
+        assert_eq!(
+            select_capability(None, Some(false)),
+            Capability::X11Unavailable
+        );
+        assert_eq!(select_capability(None, None), Capability::NoWayland);
+    }
     #[test]
     fn guide_display_selection_only_pins_a_unique_named_or_single_output() {
         let mut names = BTreeMap::from([(1, "DP-1".into()), (2, "HDMI-A-1".into())]);

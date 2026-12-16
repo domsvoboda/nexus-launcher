@@ -1117,7 +1117,7 @@
   "runtime.families_committed_attention": "O runtime foi ativado, mas a conclusão da configuração precisa de atenção. Confira o status dele antes de tentar novamente.",
   "runtime.families_failed": "Não foi possível concluir a operação do runtime. Confira o status dele e tente novamente.",
   "auth.sign_out_unknown_help": "Desconecta as contas ativas. As contas da Loja salvas podem continuar disponíveis. O registro do dispositivo e as permissões off-line são mantidos.",
-  "auth.active_player": "Jogador do Xbox: {{name}}",
+  "auth.active_player": "Jogador: {{name}}",
   "auth.store_signed_out": "Loja desconectada",
   "auth.store_account": "Conta da Loja",
   "auth.sign_out_active_help": "Desconecta as contas ativas da Loja e de jogador. As contas da Loja salvas continuam disponíveis até serem esquecidas. O registro do dispositivo e as permissões off-line são mantidos.",

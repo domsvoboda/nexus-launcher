@@ -98,6 +98,17 @@ impl DesignationChanges {
     pub(crate) fn pending(&self) -> bool {
         self.pending.is_some()
     }
+    /// Apply a remembered result without waiting for the normal retry delay.
+    /// Used when the Core loop is about to exit, after owned operations have
+    /// released the profile lease.
+    pub(crate) fn settle_now(&mut self, profile: &Path, auth: &Value) -> bool {
+        if self.pending.is_none() {
+            return true;
+        }
+        self.retry_at = Some(Instant::now());
+        self.settle(profile, auth);
+        self.pending.is_none()
+    }
     pub(crate) fn settle(&mut self, profile: &Path, auth: &Value) {
         let Some(observed) = self.pending.clone() else { return; };
         if auth["running"] == true {

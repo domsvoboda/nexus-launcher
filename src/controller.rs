@@ -249,6 +249,7 @@ pub struct Controller {
     images: crate::images::Artwork,
     // Live local state that outlives a page switch (source keeps App mounted).
     pub page: String,
+    pub(crate) release_notes: crate::release_notes::History,
     pub(crate) queue_updates: bool,
     pub search: String,
     pub submitted_search: String,
@@ -815,6 +816,7 @@ impl Controller {
             startup_account_until: None,
             images: crate::images::Artwork::new(),
             page: "home".to_string(),
+            release_notes: Default::default(),
             queue_updates: false,
             search: String::new(),
             submitted_search: String::new(),
@@ -3453,7 +3455,7 @@ impl Controller {
             self.paint(ui);
             return;
         }
-        if !matches!(page, "home" | "library" | "store" | "downloads" | "settings") {
+        if !matches!(page, "home" | "library" | "store" | "downloads" | "settings" | "release-notes") {
             return;
         }
         self.social_open = false;
@@ -3529,7 +3531,30 @@ impl Controller {
     pub fn intent(&mut self, ui: &App, wire: &Wire, _profile: &str, connection: &crate::domain::connection::Connection, action: &str, target: &str, value: &str) {
         let ready = matches!(connection, crate::domain::connection::Connection::Ready);
         match action {
-            "navigate" => self.navigate_live(ui, wire, target),
+            "navigate" if target != "release-notes" => self.navigate_live(ui, wire, target),
+            "release-notes-open" if self.page == "settings" && self.dialog.is_none() && self.picker.is_none() => {
+                self.release_notes.compact_detail = false;
+                self.release_notes.refresh(false);
+                self.navigate(ui, "release-notes");
+            }
+            "release-notes-back" if self.page == "release-notes" => self.back_from_release_notes(ui),
+            "release-notes-filter" if self.page == "release-notes" => {
+                self.release_notes.set_filter(target);
+                self.paint(ui);
+            }
+            "release-notes-select" if self.page == "release-notes" => {
+                self.release_notes.select(target);
+                self.paint(ui);
+            }
+            "release-notes-refresh" if self.page == "release-notes" => {
+                self.release_notes.refresh(true);
+                self.paint(ui);
+            }
+            "release-notes-github" if self.page == "release-notes" && ui.get_notes_detail_visible() => {
+                if let Some(release) = self.release_notes.selected() {
+                    self.open_external(ui, wire, &release.public_url(), "The release page could not be opened.");
+                }
+            }
             "detail-cloud-toggle" if self.detail.open&&self.detail.kind=="game" => {
                 if self.detail_cloud.for_game(&self.snapshot,&self.detail.id).is_some(){
                     self.detail.cloud_expanded=!self.detail.cloud_expanded;
@@ -3559,8 +3584,7 @@ impl Controller {
                     else if value == self.lang.t("settings.guide_right") { "right" } else { return; };
                 self.set_guide_side(ui,key);
             }
-            "native-guide-shortcut-record" => self.record_guide_shortcut(ui, ready),
-            "native-guide-shortcut-desktop" => self.edit_guide_shortcut_on_desktop(ready),
+            "native-guide-shortcut-change" => self.change_guide_shortcut(ui, ready),
             "social-toggle" => self.toggle_social(ui, wire, ready),
             "social-close" => {
                 self.expanded_profile = false;
@@ -7844,6 +7868,15 @@ impl Controller {
         None
     }
 
+    fn back_from_release_notes(&mut self, ui: &App) {
+        if ui.get_notes_compact() && ui.get_notes_detail_visible() {
+            self.release_notes.compact_detail = false;
+            self.paint(ui);
+        } else {
+            self.navigate(ui, "settings");
+        }
+    }
+
     /// B: topmost layer first (picker → menu → dialog → detail/search → page).
     fn back(&mut self,ui:&App,_wire:&Wire){
         use slint::ComponentHandle;
@@ -7868,6 +7901,7 @@ impl Controller {
             self.restore_search_origin();
         }
         else if self.detail.open{self.detail.close();}
+        else if self.page == "release-notes" { self.back_from_release_notes(ui); return; }
         else if self.page!="home"{self.page="home".into();}
         self.paint(ui);
     }

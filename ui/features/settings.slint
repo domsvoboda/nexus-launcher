@@ -47,6 +47,8 @@ export component SettingsPage inherits Rectangle {
     in property <string> tray-help;
     in property <string> launcher-title;
     in property <string> launcher-version;
+    in property <string> release-notes-label;
+    callback release-notes-clicked;
     in property <bool> update-all-visible;
     in property <string> update-all-label;
     callback update-all-clicked;
@@ -227,10 +229,7 @@ export component SettingsPage inherits Rectangle {
     in property <string> guide-shortcut-binding;
     in property <string> guide-shortcut-record-label;
     in property <bool> guide-shortcut-record-enabled;
-    in property <bool> guide-shortcut-desktop-visible;
-    in property <string> guide-shortcut-desktop-label;
     callback guide-shortcut-record-clicked;
-    callback guide-shortcut-desktop-clicked;
     in property <string> backend-diagnostics-label;
     in property <bool> backend-diagnostics-visible;
     in property <bool> backend-diagnostics-enabled;
@@ -426,6 +425,7 @@ export component SettingsPage inherits Rectangle {
                     spacing: 10px;
                     SecondaryButton { label: root.backend-check; icon: @image-url("../../assets/icons/refresh-cw.svg"); has-icon: true; enabled: root.launcher-check-enabled; busy: root.launcher-check-busy; focus-id: 6120; clicked => { root.check-updates(); } }
                     if root.update-all-visible: PrimaryButton { label: root.update-all-label; focus-id: 6122; clicked => { root.update-all-clicked(); } }
+                    SecondaryButton { label: root.release-notes-label; focus-id: 6128; clicked => { root.release-notes-clicked(); } }
                 }
                 steam-quit-actions := HorizontalLayout {
                     x: parent.wrap-actions ? 24px : update-actions.x + update-actions.width + 10px;
@@ -542,8 +542,7 @@ export component SettingsPage inherits Rectangle {
                                     spacing: 8px;
                                     Text { text: root.guide-shortcut-status; color: Tokens.muted; font-size: 11px; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; }
                                     if root.guide-enabled: SecondaryButton { label: root.guide-state; control-height: 32px; label-size: 11px; focus-id: 6186; clicked => { root.guide-clicked(); } }
-                                    if root.guide-shortcut-desktop-visible: SecondaryButton { label: root.guide-shortcut-desktop-label; control-height: 32px; label-size: 11px; focus-id: 6189; clicked => { root.guide-shortcut-desktop-clicked(); } }
-                                    SecondaryButton { label: root.guide-shortcut-label; enabled: root.guide-shortcut-enabled; control-height: 32px; label-size: 11px; focus-id: 6187; clicked => { root.guide-shortcut-clicked(); } }
+                                     if root.guide-shortcut-enabled: SecondaryButton { label: root.guide-shortcut-label; control-height: 32px; label-size: 11px; focus-id: 6187; clicked => { root.guide-shortcut-clicked(); } }
                                 }
                         }
                     }

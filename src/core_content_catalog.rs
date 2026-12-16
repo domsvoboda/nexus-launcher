@@ -180,6 +180,42 @@ struct Catalog {
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     bundle_base: Option<String>,
 }
+
+/// A separate, small public lookup for launch. An add-on with no package
+/// cannot be discovered by enumerating installed DLC directories. These are
+/// only receipt-query hints; the runtime must still verify the account rights.
+pub(crate) fn launch_license_hints(base: &str, market: &str) -> Vec<String> {
+    if cfg!(test) || !product_id(base) || !market_code(market) { return Vec::new(); }
+    let mut catalog = Catalog::new(market);
+    catalog.bundle_base = Some(base.into());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    related_license_hints(base, |ids| {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() { return Err(invalid("Content hint lookup timed out")); }
+        catalog.agent = ureq::Agent::config_builder().https_only(true).max_redirects(0)
+            .timeout_global(Some(remaining)).build().into();
+        catalog.load(ids.iter().cloned())?;
+        Ok(ids.iter().filter_map(|id| catalog.products.get(id).cloned()).collect())
+    }).unwrap_or_default()
+}
+
+fn related_license_hints(base: &str, mut load: impl FnMut(&[String]) -> io::Result<Vec<Product>>) -> io::Result<Vec<String>> {
+    const BATCH: usize = 20;
+    let Some(game) = load(&[base.into()])?.into_iter().find(|row| row.id == base && row.kind == "Game") else {
+        return Ok(Vec::new());
+    };
+    let bundles = game.bundles.into_iter().filter(|id| id != base).collect::<Vec<_>>();
+    if bundles.is_empty() || bundles.len() > BATCH { return Ok(Vec::new()); }
+    let children = load(&bundles)?.into_iter()
+        .filter(|row| bundles.contains(&row.id) && row.children.iter().any(|id| id == base))
+        .flat_map(|row| row.children).filter(|id| id != base).collect::<BTreeSet<_>>();
+    if children.is_empty() || children.len() > BATCH { return Ok(Vec::new()); }
+    Ok(load(&children.iter().cloned().collect::<Vec<_>>())?.into_iter()
+        .filter(|row| children.contains(&row.id) && row.kind == "Durable" && row.license_only
+            && row.parents.iter().any(|id| id == base))
+        .map(|row| row.id).collect::<BTreeSet<_>>().into_iter().collect())
+}
+
 impl Catalog {
     fn new(market: &str) -> Self {
         Self {
@@ -876,6 +912,29 @@ mod discovery_tests {
             license_only: false,
         }
     }
+
+    #[test]
+    fn launch_hints_find_everspace_entitlement_only_dlc_without_carrying_over_other_products() {
+        const BASE: &str = "9PFX7F33KVG8";
+        const BUNDLE: &str = "9NWM072LFBN3";
+        const TITANS: &str = "9PLC3RPFTZ1W";
+        const SUPPORTER: &str = "9PL466DV4PNM";
+        const OTHER: &str = "9NRLNQFGDSW6";
+        let mut game = product(BASE, "Game");
+        game.bundles.push(BUNDLE.into());
+        let mut bundle = product(BUNDLE, "Game");
+        bundle.children = [BASE, TITANS, SUPPORTER, OTHER].map(str::to_owned).into();
+        let add_on = |id, parent| {
+            parse(&json!({"ProductId":id,"ProductType":"Durable",
+                "MarketProperties":[{"RelatedProducts":[{"RelationshipType":"addOnParent","RelatedProductId":parent}]}],
+                "DisplaySkuAvailabilities":[{"Sku":{"Properties":{"IsTrial":false,"Packages":[]}}}]})).unwrap()
+        };
+        let rows = [game, bundle, add_on(TITANS, BASE), add_on(SUPPORTER, BASE), add_on(OTHER, "9NBLGGH4SF90")];
+        let load = |ids: &[String]| Ok(rows.iter().filter(|row| ids.contains(&row.id)).cloned().collect());
+        assert_eq!(related_license_hints(BASE, load).unwrap(), [SUPPORTER, TITANS]);
+        assert!(related_license_hints(BASE, |_| Err(invalid("fixture outage"))).is_err());
+    }
+
     fn fixture() -> (ContentDiscovery, LibraryProof) {
         let base = "AAA000000001";
         let addon = "BBB000000002";

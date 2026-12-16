@@ -6,8 +6,7 @@ use std::sync::OnceLock;
 
 use serde_json::Value;
 
-/// `include_str!` of an embedded catalog. `build.rs` writes the directory
-/// listing, so an added upstream catalog is picked up without editing Rust.
+/// `include_str!` of a catalog copied into the build output by `build.rs`.
 macro_rules! catalog {
     ($language:literal) => {
         include_str!(concat!(env!("OUT_DIR"), "/loc/", $language, ".json"))
@@ -18,11 +17,14 @@ pub const LANGUAGES: &[(&str, &str)] = &[
     ("de", catalog!("de")),
     ("en", catalog!("en")),
     ("es", catalog!("es")),
+    ("fi", catalog!("fi")),
     ("fr", catalog!("fr")),
     ("it", catalog!("it")),
     ("ja", catalog!("ja")),
+    ("nl", catalog!("nl")),
     ("pl-PL", catalog!("pl-PL")),
     ("pt-BR", catalog!("pt-BR")),
+    ("ru", catalog!("ru")),
     ("sv", catalog!("sv")),
     ("zh-CN", catalog!("zh-CN")),
     ("zh-Hant", catalog!("zh-Hant")),
@@ -355,6 +357,24 @@ mod tests {
         let japanese = resolve(Some("system"), &["ja-JP".into()]);
         assert_eq!(japanese, "ja");
         assert_eq!(t(&japanese, "ui.home_3a78695", &[]), "ホーム");
+    }
+
+    #[test]
+    fn partial_tolgee_catalogs_are_selectable_and_interpolate() {
+        for (locale, tag, display_name) in [
+            ("fi-FI", "fi", "suomi"),
+            ("nl-NL", "nl", "Nederlands"),
+            ("ru-RU", "ru", "русский"),
+        ] {
+            assert!(interface_languages().contains(&tag));
+            assert_eq!(resolve(Some("system"), &[locale.into()]), tag);
+            assert_eq!(crate::domain::json::language_display_name(tag), display_name);
+            let player = [("name", "Example")];
+            let text = t(tag, "auth.active_player", &player);
+            assert_ne!(text, t("en", "auth.active_player", &player));
+            assert!(text.contains("Example"));
+        }
+        assert_eq!(t("fi", "ui.home_3a78695", &[]), "Home");
     }
 
     #[test]

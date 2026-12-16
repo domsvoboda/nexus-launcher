@@ -1,6 +1,7 @@
 # Linux x86-64 distribution baseline (Debian 12 / glibc 2.36).
 # Pin the platform manifest, not the mutable rust:1.100.0-bookworm tag.
-FROM docker.io/library/rust@sha256:30a9c647e188457aac6e0bd3f9d73ae725dc3f36e57a2808ba3dde653c7c6db8
+# Use the Docker Official Image mirror to avoid Docker Hub pull limits in CI.
+FROM public.ecr.aws/docker/library/rust@sha256:30a9c647e188457aac6e0bd3f9d73ae725dc3f36e57a2808ba3dde653c7c6db8
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 RUN set -eux; \
