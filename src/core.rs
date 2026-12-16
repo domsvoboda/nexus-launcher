@@ -725,7 +725,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
 
         if let Some((request,result))=content.poll(){
             let result=result.and_then(|verified|{
-                if login.is_some() || crate::core_install_queue::waiting::Waiting::account(&data["auth"])!=Some(verified.owner.as_str()) {
+                if login.as_ref().is_some_and(|op| !op.read_only()) || crate::core_install_queue::waiting::Waiting::account(&data["auth"])!=Some(verified.owner.as_str()) {
                     return Err(invalid("The account changed during content discovery. Refresh content."));
                 }
                 let configured = data["settings"]["market"].as_str().unwrap_or("neutral");
@@ -749,7 +749,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
         if let Some(done)=library_jobs.poll() {
             let read_jobs::LibraryDone{id:request,epoch,market,result,profile:scope,account}=done;
             let invalid_scope = scope.as_ref().is_some_and(|scope| !scope.market_current(profile, &market));
-            let outcome=(if epoch!=library_jobs.epoch() || login.is_some() || invalid_scope {
+            let outcome=(if epoch!=library_jobs.epoch() || login.as_ref().is_some_and(|op| !op.read_only()) || invalid_scope {
                 if epoch == library_jobs.epoch() && invalid_scope { library_jobs.clear(); }
                 Err(read_jobs::library_error(crate::core_library::Error::Expired))
             } else {
@@ -766,7 +766,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
         }
         if let Some(read_jobs::LibraryDone { id, epoch, market, result, profile: scope, account }) = library_jobs.poll_access() {
             let invalid_scope = scope.as_ref().is_some_and(|scope| !scope.market_current(profile, &market));
-            let outcome = if epoch != library_jobs.epoch() || login.is_some() || invalid_scope {
+            let outcome = if epoch != library_jobs.epoch() || login.as_ref().is_some_and(|op| !op.read_only()) || invalid_scope {
                 Err(read_jobs::library_error(crate::core_library::Error::Expired))
             } else {
                 result.map_err(read_jobs::library_error).and_then(|result| {
@@ -939,7 +939,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
             if let Some(request)=closing_after_launch.take(){
                 if play.is_none(){
                     if let Some(active)=install.as_ref(){active.drain();shutdown_after_install=Some(request);}
-                    else if party.busy()||steam.busy()||components.busy()||runtime_import.busy()||content.busy()||diagnostic_save.is_some(){shutdown_after_install=Some(request);}
+                    else if party.busy()||steam.busy()||components.applying()||runtime_import.busy()||content.blocks_transfer_start()||diagnostic_save.is_some(){shutdown_after_install=Some(request);}
                     else{
                         // This close succeeds immediately. Give any pending
                         // Library page its terminal reply before the early
@@ -1102,7 +1102,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
             match outcome {
                 Ok(mut result) if download && data["downloads"].as_array().into_iter().flatten().any(|row|row["id"]==result["id"] && row["destination"]==result["path"] && row["kind"]=="install" && row["gameId"].is_null()
                     && matches!(row["status"].as_str(),Some("running"|"queued"|"paused")))=>{
-                    let blocked=play.is_some()||launching.is_some()||cancel_download.is_some()||login.is_some()||vc.is_some()||components.applying()||runtime_import.busy();
+                    let blocked=play.is_some()||launching.is_some()||cancel_download.is_some()||login.as_ref().is_some_and(|op| !op.read_only())||vc.is_some()||components.applying()||runtime_import.busy();
                     if blocked||install.is_some()
                         ||!data["downloads"].as_array().into_iter().flatten().any(|row|row["id"]==result["id"]&&crate::core_queue_history::interrupted_base(row)) {
                         result["dismissReview"]=Value::Null;
@@ -1350,8 +1350,8 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
             offline_accounts.settle(profile);
             offline_designations.settle(profile,&data["auth"]);
             let idle=offline_check.is_none() && !offline_accounts.pending() && play.is_none() && launching.is_none()
-                && install.is_none() && vc.is_none() && !steam.busy() && !components.applying() && !runtime_import.busy()
-                && !content.busy() && !update_preview.busy() && game_updates.is_none();
+                && install.is_none() && vc.is_none() && !components.applying() && !runtime_import.busy()
+                && !content.blocks_transfer_start() && !update_preview.busy() && game_updates.is_none();
             if let Some(owner)=offline_reconnect.take(idle,&data["auth"]) {
                 offline_check=crate::core_offline_status::Check::start(profile,None,owner).ok();
             }
@@ -1406,7 +1406,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 "code":"PROFILE_BUSY","message":"Wait for the game's Store account to be checked.","retryable":true}}))?;
             continue;
         }
-        if login.as_ref().is_some_and(|op|op.local_account_job()) {
+        if login.as_ref().is_some_and(|op|op.local_account_job() && !op.read_only()) {
             if shutdown_request {
                 shutdown_after_install=Some(id.to_owned());
                 continue;
@@ -1431,7 +1431,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 if operation==SAVE_CANCEL && values.is_empty() && save_import.mutating() {
                     save_import.cancel(); return Ok(Some(json!({"cancelling":true})));
                 }
-                if data["settings"]["firstRunCompleted"]!=true || login.is_some() {
+                if data["settings"]["firstRunCompleted"]!=true || login.as_ref().is_some_and(|op| !op.read_only()) {
                     return Err(invalid("Complete first-time setup before importing saved data."));
                 }
                 let dismissed = data["saveImportOfferDismissed"] == true;
@@ -1605,8 +1605,12 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 login=Some(crate::core_login::Login::saved_accounts(profile,id,mode,expected,target.map(str::to_owned))
                     .map_err(|_|("SAVED_ACCOUNTS_UNAVAILABLE","The saved account operation could not be started.",false))?);
                 if reset_store {library_jobs.clear();content.invalidate_store();offline_confirmation.clear();}
-                data["auth"]["running"]=true.into();
-                data["auth"]["action"]=saved::READ.into();
+                // Metadata reads keep the account snapshot usable and do not
+                // invalidate Store roles or trigger an offline status refresh.
+                if mode!=Mode::Read {
+                    data["auth"]["running"]=true.into();
+                    data["auth"]["action"]=saved::READ.into();
+                }
                 Ok(())
             })();
             match result {
@@ -1680,8 +1684,8 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 // installation admission and the update mutator gates stay put.
                 let concurrent = !background && (play.is_some() || install.is_some());
                 if let Err(reason)=crate::core_game_updates::requestable(update_preview.busy(),game_updates.is_some(),
-                    play.is_some()&&!concurrent,launching.is_some(),install.is_some()&&!concurrent,vc.is_some(),login.is_some(),cancel_download.is_some(),
-                    false,false,steam.busy(),components.applying(),runtime_import.busy(),content.busy()){
+                    play.is_some()&&!concurrent,launching.is_some(),install.is_some()&&!concurrent,vc.is_some(),login.as_ref().is_some_and(|op| !op.read_only()),cancel_download.is_some(),
+                    false,false,false,components.applying(),runtime_import.busy(),content.blocks_transfer_start()){
                     return Err(invalid(reason));
                 }
                 let owner=crate::core_install_queue::waiting::Waiting::account(&data["auth"]).ok_or_else(||invalid("Sign in before checking game updates"))?.to_owned();
@@ -1704,7 +1708,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
             })();match outcome{Ok(Some(result))=>send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":true,"result":result}))?,Ok(None)=>{seq+=1;send(json!({"v":wire::VERSION,"kind":"event","seq":seq,"target":"main","name":"snapshot","data":data}))?;},Err(error)=>send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":false,"error":{"code":"UPDATE_CHECK_UNAVAILABLE","message":error.to_string(),"retryable":false}}))?,}continue;
         }
         if method==Some("game-update-preview"){
-            let result=(||->io::Result<()>{let game=args.filter(|a|main_request&&a.len()==1).and_then(|a|a[0].as_str()).filter(|id|!id.is_empty()&&id.len()<=128).ok_or_else(||invalid("Choose one saved game for update preparation"))?;if game_updates.is_some()||play.is_some()||launching.is_some()||install.is_some()||vc.is_some()||login.is_some()||cancel_download.is_some()||runtime_probe.is_some()||vc_probe.busy()||steam.busy()||components.busy()||runtime_import.busy()||content.busy(){return Err(invalid("Finish the active operation before preparing an update"));}update_preview.start(profile,id,&data,game)})();if let Err(error)=result{send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":false,"error":{"code":"UPDATE_PREVIEW_UNAVAILABLE","message":error.to_string(),"retryable":false}}))?;}continue;
+            let result=(||->io::Result<()>{let game=args.filter(|a|main_request&&a.len()==1).and_then(|a|a[0].as_str()).filter(|id|!id.is_empty()&&id.len()<=128).ok_or_else(||invalid("Choose one saved game for update preparation"))?;if game_updates.is_some()||play.is_some()||launching.is_some()||install.is_some()||vc.is_some()||login.as_ref().is_some_and(|op| !op.read_only())||cancel_download.is_some()||components.applying()||runtime_import.busy()||content.blocks_transfer_start(){return Err(invalid("Finish the active operation before preparing an update"));}update_preview.start(profile,id,&data,game)})();if let Err(error)=result{send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":false,"error":{"code":"UPDATE_PREVIEW_UNAVAILABLE","message":error.to_string(),"retryable":false}}))?;}continue;
         }
         if components.applying() && crate::core_vc_runtime::blocks_mutation(method.unwrap_or("")) {
             send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":false,"error":{"code":"COMPONENT_UPDATE_BUSY","message":"Wait for the current component update to finish.","retryable":true}}))?;continue;
@@ -1716,9 +1720,9 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
             let result=(||->io::Result<Option<Value>>{
                 let args=args.filter(|_|main_request).ok_or_else(||invalid("Invalid runtime import request"))?;
                 if method==Some("cancel-runtime-family-import"){let request=args.first().and_then(Value::as_str).filter(|_|args.len()==1).ok_or_else(||invalid("Choose the active import request"))?;return runtime_import.cancel(request).map(Some);}
-                if play.is_some()||launching.is_some()||install.is_some()||vc.is_some()||login.is_some()||cancel_download.is_some()||runtime_probe.is_some()||components.busy(){return Err(invalid("Finish the current launcher operation before changing a runtime"));}
+                if play.is_some()||launching.is_some()||install.is_some()||vc.is_some()||login.as_ref().is_some_and(|op| !op.read_only())||cancel_download.is_some()||runtime_probe.is_some()||components.applying(){return Err(invalid("Finish the current launcher operation before changing a runtime"));}
                 if method==Some("runtime-family-install") {
-                    if args.len()==4 && (save_import.mutating()||game_updates.is_some()||update_preview.busy()||vc_probe.busy()||steam.busy()||content.busy()) {
+                    if args.len()==4 && (save_import.mutating()||game_updates.is_some()||update_preview.busy()||content.blocks_transfer_start()) {
                         return Err(invalid("Finish the active launcher operation before applying component updates"));
                     }
                     let approval=components.approve_install(&snapshot(profile)?,args)?;
@@ -1774,7 +1778,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 let owner=crate::core_offline_status::owner(&data["auth"]).ok_or(("NOT_SIGNED_IN","Sign in with the Store account before checking offline permissions.",false))?;
                 if offline_check.is_some()||login.is_some()||install.is_some()||play.is_some()||launching.is_some()||vc.is_some()
                     ||runtime_import.busy()||components.applying()||offline_accounts.pending()
-                    ||(changing&&(steam.busy()||content.busy()||update_preview.busy()||game_updates.is_some())) {
+                    ||(changing&&(content.blocks_transfer_start()||update_preview.busy()||game_updates.is_some())) {
                     return Err(("OFFLINE_STATUS_BUSY","Finish the active launcher operation, then refresh offline permissions.",true));
                 }
                 let job=if let Some((enabled,token))=desired {
@@ -1809,8 +1813,8 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     "component-updates-plan" if args.is_empty()=>components.start(id,&fresh)?,
                      "component-updates-plan" if matches!(args.as_slice(),[scope] if scope=="backend")=>components.start_backend_plan(id)?,
                      "component-updates-apply"|"component-updates-retry"=>{
-                         if play.is_some()||launching.is_some()||install.is_some()||vc.is_some()||login.is_some()||cancel_download.is_some()
-                             ||save_import.mutating()||game_updates.is_some()||update_preview.busy()||runtime_probe.is_some()||vc_probe.busy()||runtime_import.busy()||steam.busy()||content.busy(){
+                         if play.is_some()||launching.is_some()||install.is_some()||vc.is_some()||login.as_ref().is_some_and(|op| !op.read_only())||cancel_download.is_some()
+                             ||save_import.mutating()||game_updates.is_some()||update_preview.busy()||runtime_import.busy()||content.blocks_transfer_start(){
                             return Err(invalid("Finish the active launcher operation before applying component updates"));
                         }
                         components.start_batch(profile,id,&fresh,args,method==Some("component-updates-retry"))?;
@@ -1907,7 +1911,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     .filter(|id|crate::game_shortcuts::valid_id(id))
                     .filter(|id|data["games"].as_array().into_iter().flatten().any(|row|row["id"]==*id))
                     .ok_or_else(||invalid("Choose a game in the current library"))?;
-                if removal_preview.is_some() || launching.is_some() || play.is_some() || install.is_some() || content.busy() {
+                if removal_preview.is_some() || launching.is_some() || play.is_some() || install.is_some() || content.blocks_transfer_start() {
                     return Err(invalid("Finish the active operation before reviewing the installation folder"));
                 }
                 let (profile,game)=(profile.to_owned(),game.to_owned());
@@ -1929,8 +1933,8 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     .ok_or_else(||invalid("Choose a game in the current library"))?;
                 let review=args[1].as_str().filter(|s|!s.is_empty()&&s.len()<=200&&s.bytes().all(|b|b.is_ascii_digit()||matches!(b,b':'|b'-')))
                     .ok_or_else(||invalid("Reopen the installation review before deleting the installation"))?;
-                if launching.is_some()||play.is_some()||install.is_some()||login.is_some()||vc.is_some()||cancel_download.is_some()
-                    ||game_updates.is_some()||update_preview.busy()||runtime_import.busy()||steam.busy()||content.busy()||components.busy() {
+                if launching.is_some()||play.is_some()||install.is_some()||login.as_ref().is_some_and(|op| !op.read_only())||vc.is_some()||cancel_download.is_some()
+                    ||game_updates.is_some()||update_preview.busy()||runtime_import.busy()||content.blocks_transfer_start()||components.applying() {
                     return Err(invalid("Finish the active launcher operation before deleting the installation"));
                 }
                 if data["downloads"].as_array().into_iter().flatten().any(|row|
@@ -1957,8 +1961,8 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 let raw = args.filter(|a| main_request && a.len() == 2 && a[1] == "library")
                     .and_then(|a| a[0].as_str()).filter(|id| crate::game_shortcuts::valid_id(id))
                     .ok_or_else(|| invalid("Only removing a saved game from the library is supported. No files can be deleted."))?;
-                if launching.is_some() || play.is_some() || install.is_some() || login.is_some() || vc.is_some() || cancel_download.is_some()
-                    || game_updates.is_some() || update_preview.busy() || runtime_import.busy() || steam.busy() || content.busy() {
+                if launching.is_some() || play.is_some() || install.is_some() || login.as_ref().is_some_and(|op| !op.read_only()) || vc.is_some() || cancel_download.is_some()
+                    || game_updates.is_some() || update_preview.busy() || runtime_import.busy() || steam.busy() || content.blocks_transfer_start() {
                     return Err(invalid("Finish the active launcher operation before removing a library entry"));
                 }
                 let cached = data["games"].as_array().into_iter().flatten().find(|row| row["id"] == raw)
@@ -2051,7 +2055,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
             let outcome=(||->io::Result<Value>{
                 let path=args.filter(|a|main_request&&a.len()==1).and_then(|a|a[0].as_str()).filter(|p|p.len()<=4096&&!p.chars().any(char::is_control)).ok_or_else(||invalid("Choose an existing game folder"))?;
                 if operation=="inspect-game"{return crate::core_import::preview(Path::new(path));}
-                if login.is_some()||play.is_some()||paused_handoff.is_some()||parked_update.is_some()||cancel_download.is_some(){
+                if login.as_ref().is_some_and(|op| !op.read_only())||play.is_some()||paused_handoff.is_some()||parked_update.is_some()||cancel_download.is_some(){
                     return Err(invalid("Finish the current operation before importing a game"));
                 }
                 if let Some(active)=&install {
@@ -2076,7 +2080,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
         }
         if method==Some("update-game"){
             let outcome=(||->io::Result<Value>{
-                if login.is_some()||play.is_some()||paused_handoff.is_some()||parked_update.is_some()||cancel_download.is_some(){return Err(invalid("Finish the current operation before changing game preferences"));}
+                if login.as_ref().is_some_and(|op| !op.read_only())||play.is_some()||paused_handoff.is_some()||parked_update.is_some()||cancel_download.is_some(){return Err(invalid("Finish the current operation before changing game preferences"));}
                 let values=args.filter(|a|main_request&&a.len()==2).ok_or_else(||invalid("Invalid game preferences request"))?;
                 let game_id=values[0].as_str().ok_or_else(||invalid("Invalid game identity"))?;
                 if let Some(active)=&install {
@@ -2109,10 +2113,10 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
         if method==Some("update-settings"){
             let outcome=(||->io::Result<Value>{
                 let patch=args.filter(|a|main_request&&a.len()==1).map(|a|&a[0]).ok_or_else(||invalid("Invalid preferences request"))?;
-                if !crate::core_settings::ui::isolated(patch) && (launching.is_some()||login.is_some()||install.is_some()||play.is_some()){
+                if !crate::core_settings::ui::isolated(patch) && (launching.is_some()||login.as_ref().is_some_and(|op| !op.read_only())||install.is_some()||play.is_some()){
                     return Err(invalid("Finish the current operation before saving game and download preferences"));
                 }
-                if patch.get("runtimeRoot").is_some()&&(play.is_some()||launching.is_some()||install.is_some()||login.is_some()||cancel_download.is_some()){return Err(invalid("Finish the active operation before changing its runtime folder"));}
+                if patch.get("runtimeRoot").is_some()&&(play.is_some()||launching.is_some()||install.is_some()||login.as_ref().is_some_and(|op| !op.read_only())||cancel_download.is_some()){return Err(invalid("Finish the active operation before changing its runtime folder"));}
                 crate::core_settings::update(profile,patch)?;
                 Ok(snapshot(profile)?["settings"].clone())
             })();
@@ -2226,7 +2230,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
         }
         if let Some(operation @ ("add-game-library" | "set-default-game-library" | "remove-game-library")) = method {
             let result = (|| -> Result<Value, RpcError> {
-                if login.is_some() || install.is_some() || play.is_some() { return Err(("PROFILE_BUSY", "Finish the active operation before changing libraries.", true)); }
+                if login.as_ref().is_some_and(|op| !op.read_only()) || install.is_some() || play.is_some() { return Err(("PROFILE_BUSY", "Finish the active operation before changing libraries.", true)); }
                 let value = args.filter(|a|main_request && a.len()==1).and_then(|a|a[0].as_str()).ok_or(("BAD_ARGUMENTS", "Choose a valid game library.", false))?;
                 crate::core_game_libraries::change(profile, operation, value).map_err(|_|("LIBRARY_LOCATION_UNAVAILABLE", "The library folder is unavailable, unsafe, overlapping or not writable. No games were moved or deleted.", false))
             })();
@@ -2348,7 +2352,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 let a=args.filter(|v|main_request&&v.len()==3).ok_or_else(||invalid("Invalid download deletion request"))?;
                 let task=a[0].as_str().ok_or_else(||invalid("Invalid download identity"))?;
                 let review=a[2].as_str().ok_or_else(||invalid("Review download deletion again"))?;
-                if play.is_some()||launching.is_some()||cancel_download.is_some()||vc.is_some()||login.is_some()||components.applying()||runtime_import.busy() {
+                if play.is_some()||launching.is_some()||cancel_download.is_some()||vc.is_some()||login.as_ref().is_some_and(|op| !op.read_only())||components.applying()||runtime_import.busy() {
                     return Err(invalid("Finish the current operation before deleting a download"));
                 }
                 let row=data["downloads"].as_array().into_iter().flatten().find(|row|row["id"]==task&&row["kind"]=="install"&&row["gameId"].is_null()
@@ -2415,8 +2419,8 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
         if method == Some("update-installed-game") {
             let result = (|| -> io::Result<Value> {
                 let game = args.filter(|a| main_request && a.len()==1).and_then(|a| a[0].as_str()).ok_or_else(|| invalid("Choose an installed game"))?;
-                if launching.is_some() || login.is_some() || vc.is_some() || content.busy()
-                    || components.applying() || runtime_import.busy() || runtime_probe.is_some() || vc_probe.busy() || cancel_download.is_some() {
+                if launching.is_some() || login.as_ref().is_some_and(|op| !op.read_only()) || vc.is_some() || content.blocks_transfer_start()
+                    || components.applying() || runtime_import.busy() || cancel_download.is_some() {
                     return Err(invalid("Finish the active game or launcher operation before updating"));
                 }
                 let account=crate::core_install_queue::waiting::Waiting::account(&data["auth"])
@@ -2441,8 +2445,8 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 let args=args.filter(|a|main_request&&a.len()==2).ok_or_else(||invalid("Choose an installed game and licensed add-on"))?;
                 let parent=args[0].as_str().ok_or_else(||invalid("Invalid content parent"))?;
                 let product=args[1].as_str().filter(|s|crate::core_entitlements::product_id(s)).ok_or_else(||invalid("Invalid add-on product"))?;
-                if launching.is_some()||login.is_some()||vc.is_some()||cancel_download.is_some()||content.busy()
-                    ||components.applying()||runtime_import.busy()||runtime_probe.is_some()||vc_probe.busy() {
+                if launching.is_some()||login.as_ref().is_some_and(|op| !op.read_only())||vc.is_some()||cancel_download.is_some()||content.busy()
+                    ||components.applying()||runtime_import.busy() {
                     return Err(invalid("Finish the active operation before installing content"));
                 }
                 let account=crate::core_install_queue::waiting::Waiting::account(&data["auth"])
@@ -2475,7 +2479,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 if operation == "start-install" {
                     let configured = data["settings"]["market"].as_str().unwrap_or("neutral");
                     let selection = crate::core_install_queue::Selection::parse(args, configured).ok_or(bad)?;
-                    if login.is_some() || vc.is_some() || components.applying() || runtime_import.busy() {
+                    if login.as_ref().is_some_and(|op| !op.read_only()) || vc.is_some() || components.applying() || runtime_import.busy() {
                         return Err(("INSTALL_BUSY", "Another operation is active.", true));
                     }
                     let account=crate::core_install_queue::waiting::Waiting::account(&data["auth"])
@@ -2497,7 +2501,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     let task = task.as_str().ok_or(bad)?;
                     if operation == "resume-download" && !install.as_ref().is_some_and(|active|active.owns(task)) {
                         let configured=data["settings"]["market"].as_str().unwrap_or("neutral");
-                        if launching.is_some() || login.is_some() || vc.is_some() || components.applying() || runtime_import.busy() {
+                        if launching.is_some() || login.as_ref().is_some_and(|op| !op.read_only()) || vc.is_some() || components.applying() || runtime_import.busy() {
                             return Err(("INSTALL_BUSY", "Finish the active launcher operation before resuming this download.", true));
                         }
                         match waiting.resume(task,configured,&data["auth"]) {
@@ -2561,7 +2565,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
         if method==Some("install-game-vc-runtime"){
             let outcome=(||->io::Result<crate::core_vc_runtime::Operation>{
                 let game_id=args.filter(|a|main_request&&a.len()==1).and_then(|a|a[0].as_str()).ok_or_else(||invalid("Choose a valid installed game"))?;
-                if play.is_some()||launching.is_some()||install.is_some()||login.is_some(){return Err(invalid("Finish the active game, installation or sign-in first"));}
+                if play.is_some()||launching.is_some()||install.is_some()||login.as_ref().is_some_and(|op| !op.read_only()){return Err(invalid("Finish the active game, installation or sign-in first"));}
                 if data["gameOperation"]["cloudSaveWarning"].is_string()&&data["cloudSaveWarningAcknowledged"]!=true{return Err(invalid(crate::core_cloud_diagnostics::REVIEW_BEFORE_SETUP));}
                 let fresh=snapshot(profile)?;let game=fresh["games"].as_array().and_then(|rows|rows.iter().find(|g|g["id"]==game_id)).cloned().ok_or_else(||invalid("Game not found in this profile"))?;
                 Ok(crate::core_vc_runtime::Operation::start(profile,id,game))
@@ -2580,7 +2584,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                         _=>return Err(invalid("Invalid game prerequisite confirmation")),
                     };
                     let steam=values.get(1).filter(|value|!(confirm_battleye_install && value.is_null())).map(crate::steam_context::Steam::from_value).transpose()?;
-                    if play.is_some()||launching.is_some()||login.is_some()||vc.is_some()||cancel_download.is_some(){return Err(invalid("Another game, cancellation or account operation is active"));}
+                    if play.is_some()||launching.is_some()||login.as_ref().is_some_and(|op| !op.read_only())||vc.is_some()||cancel_download.is_some(){return Err(invalid("Another game, cancellation or account operation is active"));}
                      if data["downloads"].as_array().into_iter().flatten().any(|row|row["gameId"]==game_id && row["kind"]=="update"
                          && matches!(row["status"].as_str(),Some("queued"|"running"|"paused"))) {
                          return Err(invalid("Finish or cancel this game's update before playing."));
@@ -2773,7 +2777,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 _=>None,
             };
             let outcome=if let Some(choice)=choice {
-                if login.is_some()||play.is_some()||launching.is_some()||install.is_some()||runtime_import.busy()||components.applying() {
+                if login.as_ref().is_some_and(|op| !op.read_only())||play.is_some()||launching.is_some()||install.is_some()||runtime_import.busy()||components.applying() {
                     Err(("PROFILE_BUSY","Finish the active launcher operation before saving setup".to_owned(),true))
                 } else {finish_setup(profile,choice).map_err(|error|("SETUP_NOT_SAVED",error.to_string(),error.kind()==io::ErrorKind::WouldBlock))}
             } else {Err(("BAD_ARGUMENTS","Choose one absolute games folder.".to_owned(),false))};

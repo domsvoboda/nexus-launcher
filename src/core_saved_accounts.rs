@@ -233,6 +233,9 @@ pub(crate) fn run(
             assert_store,
         );
     }
+    if mode == Mode::Read {
+        lease.unlock().map_err(|_| invalid("The launcher profile lease could not be released."))?;
+    }
     let initial = if existing.is_some() {
         query(profile, &backend, Action::Read)?
     } else {

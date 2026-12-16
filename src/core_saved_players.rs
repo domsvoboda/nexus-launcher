@@ -158,6 +158,9 @@ pub(crate) fn run(profile: &Path, mode: Mode, expected: &Roles, target: Option<&
         core_account::status(profile)
     };
     if Roles::observed(&observe()?).as_ref() != Some(expected) { return Err(changed()); }
+    if mode == Mode::Read {
+        lease.unlock().map_err(|_| changed())?;
+    }
     let mut before = query(profile, &backend, None)?;
     if mode==Mode::Read && before["scope"].is_null() && expected.player().is_none() {before=empty_list(expected);}
     if !matches_roles(&before, expected) { return Err(changed()); }
