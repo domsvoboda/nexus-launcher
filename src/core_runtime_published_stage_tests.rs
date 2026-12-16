@@ -149,6 +149,25 @@ fn published_stage_cancels_during_archive_read_and_cleans_only_its_scratch() {
 }
 
 #[test]
+fn published_stage_holds_no_locks_during_download_but_rejects_a_changed_pointer() {
+    let f = ReleaseFixture::new("first");
+    let approval = f.approval();
+    let pointer = f.root.join("variants/nexus/current.json");
+    let marker = br#"{"fixture":"different selection"}"#;
+    let result = prepare_with(&f.profile, &approval, &work(), |u, n| f.metadata(u, n), |url| {
+        let profile_lock = crate::core::profile_directory(&f.profile, owner().unwrap()).unwrap();
+        profile_lock.try_lock().unwrap();
+        let _runtime_lock = lock_runtime_root(&Dir::capture(&f.root).unwrap()).unwrap();
+        fs::create_dir_all(pointer.parent().unwrap()).unwrap();
+        fs::write(&pointer, marker).unwrap();
+        f.archive(url, f.archive.clone())
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read(&pointer).unwrap(), marker);
+    assert_eq!(f.scratch_count(), 0);
+}
+
+#[test]
 fn published_install_activates_only_its_family_and_retains_the_previous_build() {
     let f=ReleaseFixture::new("first");let next=ReleaseFixture::new("later-fixture");
     let unrelated=f.root.join("variants/nexus-cachyos");fs::create_dir_all(&unrelated).unwrap();
