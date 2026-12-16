@@ -22,7 +22,7 @@ const RECORD_LIMIT: u64 = 16384;
 const NAMED_BASE_SCHEMA: u64 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FinalizationFailure { Backend, Folder, GameFiles, AddonFiles, CheckpointLimit, Receipt }
+pub(crate) enum FinalizationFailure { Backend, Folder, GameFiles, AddonFiles, CheckpointJournal, Receipt }
 
 impl std::fmt::Display for FinalizationFailure {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -31,7 +31,7 @@ impl std::fmt::Display for FinalizationFailure {
             Self::Folder => "The installation folder could not be verified at completion. Check that the selected library is still mounted and accessible.",
             Self::GameFiles => "The download finished, but the installed game's package or executable did not pass verification.",
             Self::AddonFiles => "The add-on downloaded, but its package files or link to the base game did not pass verification.",
-            Self::CheckpointLimit => "The game's install checkpoint is too large to verify. The downloaded files were kept.",
+            Self::CheckpointJournal => "The game's install checkpoint could not be verified. The downloaded files were kept.",
             Self::Receipt => "The package was verified, but the launcher could not save the installation record.",
         })
     }
@@ -294,41 +294,56 @@ fn equivalent_package_path(left: &str, right: &str) -> bool {
     left.bytes().map(separator).eq(right.bytes().map(separator))
 }
 
-/// The native checkpoint journal grows with the package's file count: a
-/// complete Microsoft Flight Simulator 2024 install (28,697 files) writes
-/// about 26 MB. Readers stream it one bounded record at a time.
-pub(crate) const CHECKPOINT_JOURNAL_LIMIT: u64 = 256 * 1024 * 1024;
+const CHECKPOINT_NAME: &str = ".nexus-streaming-v1.jsonl";
+// Match the backend's bound, including JSON escaping for a Linux PATH_MAX
+// output path and the fixed checkpoint fields.
+const MAX_CHECKPOINT_RECORD: usize = 32 * 1024;
+
+fn open_checkpoint(dir: &File, owner: u32) -> io::Result<File> {
+    regular(dir, CHECKPOINT_NAME, owner, u64::MAX)
+}
+
+/// Projection only checks ownership and presence. The backend decides which
+/// records are usable against the verified package before it touches outputs.
+pub(crate) fn has_checkpoint(dir: &File, owner: u32) -> bool {
+    open_checkpoint(dir, owner).is_ok()
+}
 
 // Xodus materializes some executables as encrypted XVC payloads. Use the
 // native extraction checkpoint rather than requiring a plaintext PE header.
 fn verify_encrypted_entry(dir: &File, binary: &mut File, path: &str, owner: u32) -> io::Result<()> {
-    const LIMIT: u64 = CHECKPOINT_JOURNAL_LIMIT;
-    const LINE: usize = 4096;
     let invalid_entry = || invalid("Encrypted game executable has no matching native checkpoint");
+    let invalid_journal = || FinalizationFailure::CheckpointJournal.error();
     game_file(dir, ".xodus-streaming.msixvc", owner, u64::MAX)?;
-    let file = regular(dir, ".nexus-streaming-v1.jsonl", owner, u64::MAX)?;
-    if file.metadata()?.len() > LIMIT { return Err(FinalizationFailure::CheckpointLimit.error()); }
-    let mut journal = io::BufReader::new(file.take(LIMIT + 1));
+    let file = open_checkpoint(dir, owner).map_err(|error| FinalizationFailure::CheckpointJournal.classify(error))?;
+    let stamp = |info: &fs::Metadata| (info.dev(), info.ino(), info.len(), info.mtime(), info.mtime_nsec(), info.ctime(), info.ctime_nsec());
+    let original = stamp(&file.metadata()?);
+    // Bound the read by the opened file's captured length, not by a fixed
+    // number of records. Reject concurrent changes, not legitimate big games.
+    let mut journal = io::BufReader::new((&file).take(original.2));
     let size = binary.metadata()?.len();
     let mut checkpoint = None;
     let (mut line, mut total) = (Vec::new(), 0u64);
     loop {
         line.clear();
-        let read = io::BufRead::read_until(&mut journal.by_ref().take(LINE as u64 + 1), b'\n', &mut line)?;
+        let read = io::BufRead::read_until(&mut journal.by_ref().take(MAX_CHECKPOINT_RECORD as u64 + 1), b'\n', &mut line)
+            .map_err(|error| FinalizationFailure::CheckpointJournal.classify(error))?;
         if read == 0 { break; }
         total += read as u64;
         if line.last() == Some(&b'\n') { line.pop(); }
-        if total > LIMIT { return Err(FinalizationFailure::CheckpointLimit.error()); }
-        if line.len() > LINE { return Err(invalid_entry()); }
-        if line.is_empty() { continue; }
-        let row: Value = serde_json::from_slice(&line).map_err(|_| invalid_entry())?;
-        if row["schema"] != 1 { return Err(invalid_entry()); }
+        if line.len() > MAX_CHECKPOINT_RECORD { return Err(invalid_journal()); }
+        if line.iter().all(u8::is_ascii_whitespace) { continue; }
+        let row: Value = serde_json::from_slice(&line).map_err(|_| invalid_journal())?;
+        if row["schema"] != 1 { return Err(invalid_journal()); }
         // The SDK journal describes the extracted file, not the manifest
         // spelling. Match the opened path exactly except for separators.
         if row["file"].as_str().is_some_and(|name| equivalent_package_path(name, path)) {
             checkpoint = Some(row["checkpoint"].clone());
         }
     }
+    let current = fs::symlink_metadata(beneath(dir).join(CHECKPOINT_NAME))
+        .map_err(|error| FinalizationFailure::CheckpointJournal.classify(error))?;
+    if total != original.2 || stamp(&current) != original { return Err(invalid_journal()); }
     let checkpoint = checkpoint.ok_or_else(invalid_entry)?;
     // Native checkpoints count logical bytes, while encrypted files retain an
     // entire final XTS page. Hash the logical tail, not the padded file tail.
@@ -654,7 +669,7 @@ fn checked_stage(profile: &File, owner: u32, id: &str, row: &Value) -> io::Resul
 
 fn resumable(dir: &File, owner: u32, leaf: &str, row: &Value) -> bool {
     matches!(row["schema"].as_u64(),Some(2|3|4|NAMED_BASE_SCHEMA)) && row["state"] == "prepared"
-        && checked_stage(dir, owner, leaf, row).and_then(|stage| regular(&stage, ".nexus-streaming-v1.jsonl", owner, CHECKPOINT_JOURNAL_LIMIT)).is_ok()
+        && checked_stage(dir, owner, leaf, row).is_ok_and(|stage| has_checkpoint(&stage, owner))
 }
 
 /// Stable version of one receipt instance; a retry's atomic replacement is new.
@@ -1245,10 +1260,53 @@ mod tests {
         assert!(journal.len() > 16 * 1024 * 1024);
         write(".nexus-streaming-v1.jsonl", journal.as_bytes());
         assert_eq!(verified_game(&dir,"AAA000000001",owner).unwrap().1,"Game.exe");
-        // The per-record bound still applies anywhere in a large journal.
-        journal.push_str(&format!("{}\n", "x".repeat(4097)));
+        // Even a syntactically valid line cannot exceed the producer's bound.
+        journal.push_str(filler.trim_end());
+        journal.push_str(&" ".repeat(MAX_CHECKPOINT_RECORD + 1 - filler.trim_end().len()));
+        journal.push('\n');
         write(".nexus-streaming-v1.jsonl", journal.as_bytes());
         assert!(verified_game(&dir,"AAA000000001",owner).is_err());
+    }
+
+    #[test]
+    fn checkpoint_completion_and_recovery_accept_records_after_256_mib() {
+        use std::os::unix::fs::DirBuilderExt;
+        let root = tempfile::tempdir().unwrap();
+        let profile = File::open(root.path()).unwrap();
+        let owner = profile.metadata().unwrap().uid();
+        let path = root.path().join("Games/inert");
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(&path).unwrap();
+        let record = Receipt::begin(&profile, owner, "inert", "AAA000000001", "AAA000000001",
+            "12345678-1234-abcd-9876-123456789abc", "CZ", "Fixture Game").unwrap();
+        let stage = File::open(&path).unwrap();
+        let write = |name, bytes: &[u8]| {
+            OpenOptions::new().write(true).create_new(true).mode(0o600)
+                .open(path.join(name)).unwrap().write_all(bytes).unwrap();
+        };
+        write("MicrosoftGame.config", br#"<Game><Identity Name="Fixture.Game"/><StoreId>AAA000000001</StoreId><ExecutableList><Executable TargetDeviceFamily="PC" Name="Game.exe"/></ExecutableList></Game>"#);
+        write("appxmanifest.xml", b"<Package/>");
+        write(".xodus-streaming.msixvc", b"inert fixture");
+        let payload = vec![37u8; 8192];
+        let logical = 7168;
+        write("Game.exe", &payload);
+        let identity = "a".repeat(64);
+        let mut filler = json!({"schema":1,"identity":identity,"file":"other.bin","checkpoint":{"offset":0,"tailSha256":format!("{:x}",Sha256::digest(b""))}}).to_string().into_bytes();
+        filler.resize(4096, b' ');
+        filler.push(b'\n');
+        let journal_path = path.join(".nexus-streaming-v1.jsonl");
+        let mut journal = io::BufWriter::new(OpenOptions::new().write(true).create_new(true).mode(0o600).open(&journal_path).unwrap());
+        for _ in 0..=(256 * 1024 * 1024 / filler.len()) { journal.write_all(&filler).unwrap(); }
+        let path_from_layout = format!("{}\\asset.bin", ["part0123456789abc"; 210].join("\\"));
+        let long = json!({"schema":1,"identity":identity,"file":path_from_layout,"checkpoint":{"offset":0,"tailSha256":format!("{:x}",Sha256::digest(b""))}}).to_string();
+        assert!(long.len() > 4096);
+        writeln!(journal,"{long}").unwrap();
+        write!(journal,"{}",json!({"schema":1,"identity":identity,"file":"Game.exe","checkpoint":{"offset":logical,"tailSha256":format!("{:x}",Sha256::digest(&payload[..logical]))}})).unwrap();
+        journal.flush().unwrap();
+        drop(journal);
+        assert!(fs::metadata(&journal_path).unwrap().len() > 256 * 1024 * 1024);
+        assert_eq!(projection(root.path(), &profile, owner).unwrap().1[0]["canResumeRecovered"], true);
+        assert_eq!(verified_game(&stage, "AAA000000001", owner).unwrap().1, "Game.exe");
+        drop(record);
     }
 
     #[test]

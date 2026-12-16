@@ -584,7 +584,7 @@ mod tests {
     fn install_failure_reports_safe_completion_and_filesystem_categories() {
         use crate::core_install_state::FinalizationFailure;
         let message = |error| install_failure(&json!({"phase":"finalizing"}), &error);
-        assert!(message(io::Error::other(FinalizationFailure::CheckpointLimit)).contains("checkpoint is too large"));
+        assert!(message(io::Error::other(FinalizationFailure::CheckpointJournal)).contains("checkpoint could not be verified"));
         assert!(message(io::Error::other(FinalizationFailure::Folder)).contains("mounted"));
         assert!(message(io::Error::from_raw_os_error(nix::libc::EROFS)).contains("read-only"));
         assert!(message(io::Error::from_raw_os_error(nix::libc::ENOSPC)).contains("ran out of space"));
@@ -617,6 +617,9 @@ mod tests {
         assert!(output(recover(),&format!("{quota}NEXUS_CONTENT_LICENSE_DIAGNOSTIC_V1 content-http 501\n"),1).contains("server error (HTTP 501)"));
         assert!(!output(recover(),&format!("{quota}NEXUS_CONTENT_LICENSE_DIAGNOSTIC_V1 content-parsed 200\n"),1).contains("device limit"));
         assert!(!output(recover(),quota,0).contains("device limit"));
+        let checkpoint = "NEXUS_TRANSFER_DIAGNOSTIC_V1 checkpoint-recovery 0\n";
+        assert!(output(recover(),checkpoint,1).contains("could not recover this download's checkpoint"));
+        assert!(!output(recover(),checkpoint,0).contains("could not recover this download's checkpoint"));
         assert!(crate::core::snapshot(&profile).unwrap()["games"].as_array().unwrap().is_empty());
     }
 
