@@ -116,6 +116,7 @@ mod core_runtime_release;
 mod core_runtime_archive;
 mod core_runtime_import;
 mod core_components;
+mod release_notes;
 mod core_backend_release;
 mod core_managed_backend;
 mod core_launcher_release;

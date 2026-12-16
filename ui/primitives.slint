@@ -86,7 +86,7 @@ export global Focus {
 
 // One exact scroll owner; no simulated wheel and no fall-through to a page
 // behind a dialog. Scroll widgets still handle mouse/touch normally.
-export enum PadScrollLayer { page, dialog, picker, content, achievements, notifications, game-settings, install, people, inbox, chat, profile, party }
+export enum PadScrollLayer { page, dialog, picker, content, achievements, notifications, game-settings, install, people, inbox, chat, profile, party, notes-list, notes-detail }
 export global PadScroll {
     in-out property <PadScrollLayer> layer: PadScrollLayer.page;
     in-out property <length> distance: 0px;
@@ -372,6 +372,36 @@ export component IconButton inherits Rectangle {
     public function activate() {
         root.clicked();
     }
+}
+
+export component PageBackLink inherits Rectangle {
+    in property <string> label;
+    in property <bool> pad: false;
+    in property <int> focus-id;
+    callback clicked;
+    width: caption.preferred-width + 28px + (root.pad ? 28px : 0px);
+    height: 30px;
+    background: transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    Image { x: 0px; y: 6px; width: 18px; height: 18px; source: @image-url("../assets/icons/arrow-left.svg"); }
+    caption := Text { x: 27px; height: parent.height; vertical-alignment: center; text: root.label; color: Tokens.text; font-size: 13px; }
+    if root.pad: Text { x: parent.width - 20px; width: 20px; height: parent.height; text: "B"; color: Tokens.muted; vertical-alignment: center; }
+    Ring { id: root.focus-id; }
+    TouchArea { clicked => { Focus.request(root.focus-id, Kind.Button); root.clicked(); } }
+}
+
+export component FlatRefreshButton inherits IconButton {
+    in property <string> label;
+    in property <bool> busy: false;
+    icon-size: Tokens.compact-button-height;
+    enabled: !root.busy;
+    accessible-role: button;
+    accessible-label: root.label;
+    background: root.hovered && root.enabled ? #ffffff18 : transparent;
+    opacity: 1.0;
+    if root.busy: Spinner { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; spinner-size: 18px; }
+    if !root.busy: Image { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: 18px; height: 18px; source: @image-url("../assets/icons/refresh-cw.svg"); }
 }
 
 // The 28x28 "..." card affordance (12px real glyph from the asset set).

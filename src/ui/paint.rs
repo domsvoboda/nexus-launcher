@@ -142,6 +142,7 @@ pub fn paint(ctrl: &mut Controller, ui: &App) {
     ctrl.pad_mode=ui.get_pad();
     ui.global::<crate::generated::Focus>().set_pad(ctrl.pad_mode);
     ui.set_page(ctrl.page.clone().into());
+    if ctrl.page == "release-notes" { super::release_notes::paint(ctrl, ui); }
     ui.set_social_open(ctrl.social_open);
     ui.set_expanded_profile(ctrl.social_open && ctrl.expanded_profile && ctrl.social.tab == "profile");
     ui.set_notifications_open(ctrl.notifications_open);
@@ -185,7 +186,7 @@ pub fn paint(ctrl: &mut Controller, ui: &App) {
     let bottom = vec![NavRow {
         key: "settings".into(),
         label: t.t("ui.settings_74a883a").into(),
-        active: ctrl.page == "settings",
+        active: matches!(ctrl.page.as_str(), "settings" | "release-notes"),
         focus_id: 1104,
     }];
     ui.set_nav(sync_model(ui.get_nav(), nav));
@@ -1833,6 +1834,7 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     }).collect();
     ui.set_settings_controller_defaults(sync_model(ui.get_settings_controller_defaults(), controller_rows));
     ui.set_settings_launcher_version(env!("CARGO_PKG_VERSION").into());
+    ui.set_settings_release_notes_label(t.text_cs("What's new", "Co je nového").into());
     let overline = t.t("auth.store_account");
     ui.set_settings_account_overline(overline.into());
     let account_name = if auth.player.is_some() { auth.username.as_deref() }

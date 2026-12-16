@@ -2,3 +2,4 @@
 
 pub mod models;
 pub mod paint;
+pub(crate) mod release_notes;

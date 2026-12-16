@@ -15,6 +15,7 @@ import { ContextMenu, DialogShell, SelectPicker, Tooltip } from "features/overla
 import { QueuePage } from "features/queue.slint";
 import { GameSettingsDialog, LaunchToolFields, ControllerModeFieldData } from "features/game-settings.slint";
 import { SettingsPage } from "features/settings.slint";
+import { ReleaseNotesPage, NotesView } from "features/release-notes.slint";
 import { QueuePreviewRow, DownloadRow, GameUpdateRow, FactRow, GalleryThumb, AchievementRow, RuntimeFamilyRow, LibraryLocationRow, ToggleRow } from "models.slint";
 import { GameDetailPage, GalleryLightbox, AchievementsDialog } from "features/detail.slint";
 import { FirstRunWizard } from "features/wizard.slint";
@@ -29,6 +30,7 @@ import { NavRow, RecentRow, Notice, GameCard } from "models.slint";
 
 export { Tokens }
 export { Focus, LaunchToolFields, ControllerModeFieldData }
+export { NotesView, NotesRow, NotesFilter, NotesBlock } from "features/release-notes.slint";
 
 // Static icon textures available to every page (compiled, not filesystem
 // loaded at runtime).
@@ -256,6 +258,11 @@ export component App inherits Window {
     in property <string> settings-tray-label;
     in property <string> settings-tray-help;
     in property <string> settings-launcher-version;
+    in property <string> settings-release-notes-label;
+    in property <NotesView> release-notes;
+    out property <bool> notes-compact: root.width <= 1280px || root.width - (root.narrow-sidebar ? 82px : 242px) < 910px;
+    out property <bool> notes-detail-visible: (!root.notes-compact || root.release-notes.compact-detail) && root.release-notes.selected != "";
+    out property <bool> notes-list-visible: !root.notes-compact || !root.notes-detail-visible;
     in property <bool> settings-update-all-visible;
     in property <string> settings-update-all-label;
     in property <bool> settings-launcher-check-enabled: false;
@@ -1258,6 +1265,16 @@ export component App inherits Window {
                     gallery-kind(kind) => { root.intent("detail-gallery-open", "0", ""); }
                 }
 
+                if root.page == "release-notes" && !root.detail-open: ReleaseNotesPage {
+                    width: parent.width; height: parent.height;
+                    data: root.release-notes;
+                    compact: root.notes-compact;
+                    pad: root.pad;
+                    list-visible: root.notes-list-visible;
+                    detail-visible: root.notes-detail-visible;
+                    action(kind, key) => { root.intent(kind, key, ""); }
+                }
+
                 if root.page=="settings"&&!root.detail-open: SettingsPage {
                     pad: root.pad;
                     language-options: root.settings-language-options;
@@ -1288,6 +1305,8 @@ export component App inherits Window {
                     tray-help: root.settings-tray-help;
                      launcher-title: "Nexus Launcher";
                     launcher-version: root.settings-launcher-version;
+                    release-notes-label: root.settings-release-notes-label;
+                    release-notes-clicked => { root.intent("release-notes-open", "", ""); }
                     launcher-check-enabled: root.settings-launcher-check-enabled;
                     update-all-visible: root.settings-update-all-visible;
                     update-all-label: root.settings-update-all-label;

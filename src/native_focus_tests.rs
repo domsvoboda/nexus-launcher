@@ -5270,3 +5270,120 @@ fn compiled_steam_keyboard_probe_requires_focused_main_search_input() {
     assert!(offer.get().is_none(),"focus moved to noneditable navigation");
     eprintln!("[steam-keyboard-slnt] real-main-search-field=true window-local-geometry=true pointer-only-no-request=true no-offer-after-blur=true");
 }
+
+#[test]
+fn release_notes_compiled_settings_route_filters_reader_and_pad_back() {
+    use crate::{domain::connection::Connection, generated::Focus, input::PadAction, release_notes::Source};
+    use serde_json::json;
+    use slint::{LogicalPosition, Model, platform::WindowEvent};
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform { window: window.clone(), clock: clock.clone() })).unwrap();
+    let ui = crate::generated::App::new().unwrap();
+    let (wire, frames) = crate::wire::Wire::capturing_for_tests();
+    let wire = Rc::new(wire);
+    let mut ctrl = Controller::new(crate::i18n::Lang::new("en"));
+    ctrl.page = "settings".into();
+    ctrl.apply_snapshot(&ui, &json!({"settings":{"firstRunCompleted":true},"nativeBackendVersion":"0.2.21","games":[]}));
+    let body = format!("This update fixes startup and uninstall on Linux and lets Nexus update itself from Settings.\n\n## Installation and startup\n\n- Fixed startup on some Ubuntu and Kubuntu setups.\n- Fixed uninstall from group-writable user folders.\n\n## Saved data import\n\n- Added manual save import under Settings → Advanced.\n- Existing saves are not overwritten.\n\n## Game prerequisites\n\n- Accept an updated Elytra installer when required by a game update.\n\n## Updating\n\n- From 0.6.1 onward, Nexus can update the AppImage from Settings.\n- To move from 0.6.0 to 0.6.1, choose Upgrade in the installer.\n- When moving from the Electron launcher, install the native AppImage separately.{}",
+        (0..35).map(|i|format!("\n\nTest of long notes, paragraph {}.", i + 1)).collect::<String>());
+    let row = |tag: &str, date: &str, body: &str| json!({"tag_name":tag,"draft":false,"prerelease":false,"published_at":date,"body":body});
+    let fixture = |c: &mut Controller, source, entries| c.release_notes.fixture(source, &serde_json::to_vec(&entries).unwrap());
+    fixture(&mut ctrl, Source::Launcher, json!([
+        row("native-v0.6.1","2026-12-14T18:53:02Z",&body),
+        row("native-v0.6.0","2026-12-13T22:46:48Z","Previous launcher notes.")
+    ]));
+    fixture(&mut ctrl, Source::Backend, json!([row("nexus-backend-v0.2.21","2026-12-09T19:43:29Z","Backend release notes.")]));
+    fixture(&mut ctrl, Source::Standard, json!([row("runtime-11.0-experimental-g58bca8b0","2026-12-09T19:43:43Z","Standard release notes.")]));
+    fixture(&mut ctrl, Source::Cachy, json!([row("runtime-cachyos-11.0-experimental-g18668278","2026-12-09T19:43:52Z","CachyOS release notes.")]));
+    let ctrl = Rc::new(RefCell::new(ctrl));
+    let (c, w, weak) = (ctrl.clone(), wire.clone(), ui.as_weak());
+    let refresh_count = Rc::new(Cell::new(0));
+    let count = refresh_count.clone();
+    ui.on_intent(move |action, target, value| {
+        if action == "release-notes-refresh" { count.set(count.get() + 1); }
+        else { c.borrow_mut().intent(&weak.unwrap(), &w, "fixture", &Connection::Ready, &action, &target, &value); }
+    });
+    let hits = Rc::new(RefCell::new(std::collections::BTreeMap::new()));
+    let out = hits.clone();
+    ui.global::<Focus>().on_publish(move |_, id, _, x, y, w, h, enabled| {
+        if enabled { out.borrow_mut().insert(id, crate::input::Rect::new(x, y, w, h)); }
+        else { out.borrow_mut().remove(&id); }
+    });
+    let click = |id| {
+        let rect = *hits.borrow().get(&id).unwrap_or_else(|| panic!("missing focus geometry {id}"));
+        crate::app::activate_scene_control(&ui, id, rect);
+    };
+    window.set_size(PhysicalSize::new(1440, 900));
+    ui.show().unwrap();
+    let draw = |width: usize, pixels: &mut [Rgb8Pixel]| {
+        for _ in 0..6 {
+            clock.set(clock.get() + Duration::from_millis(35));
+            slint::platform::update_timers_and_animations();
+            window.draw_if_needed(|renderer| { renderer.render(pixels, width); });
+        }
+    };
+    let mut desktop = vec![Rgb8Pixel::default(); 1440 * 900];
+    ctrl.borrow_mut().paint(&ui);
+    draw(1440, &mut desktop);
+    click(6128);
+    draw(1440, &mut desktop);
+    assert_eq!(ui.get_page(), "release-notes");
+    assert!(!ui.get_notes_compact() && ui.get_notes_list_visible() && ui.get_notes_detail_visible());
+    assert_eq!(ui.get_release_notes().rows.row_count(), 5);
+    assert_eq!(ui.get_release_notes().entry_title, "Nexus Launcher 0.6.1");
+    assert!(ui.get_release_notes().rows.iter().any(|entry| entry.title == "Standard Runtime" && entry.version == "11.0-experimental-g58bca8b0"));
+    let (back, refresh) = (hits.borrow()[&6350], hits.borrow()[&6351]);
+    assert_eq!(back.bottom - back.top, 30.0);
+    assert_eq!((refresh.right - refresh.left, refresh.bottom - refresh.top), (38.0, 38.0));
+    click(6351);
+    assert_eq!(refresh_count.get(), 1);
+    let mut notes = ui.get_release_notes();
+    notes.busy = true;
+    ui.set_release_notes(notes);
+    draw(1440, &mut desktop);
+    assert!(!hits.borrow().contains_key(&6351), "the refresh spinner is not an active button");
+    crate::app::activate_scene_control(&ui, 6351, refresh);
+    assert_eq!(refresh_count.get(), 1);
+    click(6350);
+    assert_eq!(ui.get_page(), "settings");
+    draw(1440, &mut desktop);
+    click(6128);
+    draw(1440, &mut desktop);
+    if let Some(path) = std::env::var_os("NEXUS_NOTES_SCREENSHOT") {
+        let rgb: Vec<u8> = desktop.iter().flat_map(|pixel| [pixel.r, pixel.g, pixel.b]).collect();
+        image::save_buffer(path, &rgb, 1440, 900, image::ColorType::Rgb8).unwrap();
+    }
+    let at = LogicalPosition::new(1000., 540.);
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: at });
+    draw(1440, &mut desktop);
+    let before = desktop.clone();
+    ui.window().dispatch_event(WindowEvent::PointerScrolled { position: at, delta_x: 0., delta_y: -360. });
+    draw(1440, &mut desktop);
+    let changed = |x: usize, y: usize| before[y * 1440 + x] != desktop[y * 1440 + x];
+    assert!((580..1360).any(|x| (400..810).any(|y| changed(x,y))), "scroll moves the notes pane");
+    assert!(!(295..525).any(|x| (400..810).any(|y| changed(x,y))), "the release list stays put");
+    click(6362);
+    draw(1440, &mut desktop);
+    assert_eq!(ui.get_release_notes().rows.row_count(), 1);
+    assert_eq!(ui.get_release_notes().entry_title, "Nexus Backend 0.2.21");
+    assert_eq!(ui.get_release_notes().badge, "Installed");
+
+    window.set_size(PhysicalSize::new(1280, 800));
+    ui.set_pad(true);
+    let mut handheld = vec![Rgb8Pixel::default(); 1280 * 800];
+    draw(1280, &mut handheld);
+    assert!(ui.get_notes_compact() && ui.get_notes_list_visible() && !ui.get_notes_detail_visible());
+    click(6400);
+    draw(1280, &mut handheld);
+    assert!(!ui.get_notes_list_visible() && ui.get_notes_detail_visible());
+    ctrl.borrow_mut().prepare_input_frame(&ui);
+    assert!(ctrl.borrow().scroll_pad_view(&ui, 320.));
+    assert_eq!(ui.global::<crate::generated::PadScroll>().get_layer(), crate::generated::PadScrollLayer::NotesDetail);
+    ctrl.borrow_mut().pad_action(&ui, &wire, PadAction::Back);
+    assert_eq!(ui.get_page(), "release-notes");
+    assert!(ui.get_notes_list_visible());
+    ctrl.borrow_mut().pad_action(&ui, &wire, PadAction::Back);
+    assert_eq!(ui.get_page(), "settings");
+    assert!(frames.try_recv().is_err(), "reading notes never starts a component operation");
+}

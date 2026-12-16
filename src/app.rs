@@ -1220,6 +1220,10 @@ impl Host {
     }
 
     fn tick(&self, ui: &App) {
+        {
+            let mut controller = self.controller.borrow_mut();
+            if controller.release_notes.poll() && controller.page == "release-notes" { controller.paint(ui); }
+        }
         if std::mem::take(&mut self.controller.borrow_mut().component_restart_requested) && self.component_restart_allowed
             && self.has_child.get() && !self.close_requested.get() {
             self.component_restart.set(true);
