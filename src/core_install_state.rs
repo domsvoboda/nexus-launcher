@@ -530,7 +530,7 @@ impl<'a> Receipt<'a> {
             }
             None
         } else if self.row["kind"]=="content" {
-            verify_content(self.profile,self.owner,&stage,&self.row).map_err(|e|FinalizationFailure::AddonFiles.classify(e))?;
+            verify_content(self.profile,self.owner,&stage,&self.row,true).map_err(|e|FinalizationFailure::AddonFiles.classify(e))?;
             None
         } else {
             let (_,executable)=verified_game(&stage,base,self.owner).map_err(|e|FinalizationFailure::GameFiles.classify(e))?;
@@ -574,12 +574,22 @@ pub(crate) fn parent_game(profile:&File,owner:u32,leaf:&str)->io::Result<(Value,
     let base=row["base"].as_str().filter(|s|product_id(s)).ok_or_else(||invalid("Invalid parent game"))?;
     let dir=checked_stage(profile,owner,leaf,&row)?;verified_game(&dir,base,owner)?;Ok((row,dir))
 }
-fn verify_content(profile:&File,owner:u32,stage:&File,row:&Value)->io::Result<Value> {
+fn verify_content(profile:&File,owner:u32,stage:&File,row:&Value,finishing:bool)->io::Result<Value> {
     if row["schema"]!=4||row["kind"]!="content"{return Err(invalid("Invalid managed content receipt"));}
     let parent=row["parentInstall"].as_str().ok_or_else(||invalid("Missing content parent"))?;
     let (base,parent_dir)=parent_game(profile,owner,parent)?;
     if base["base"]!=row["base"]{return Err(invalid("Content parent identity changed"));}
-    crate::core_content_files::verify(&parent_dir,stage,owner,row["base"].as_str().ok_or_else(||invalid("Invalid base"))?,row["offer"].as_str().ok_or_else(||invalid("Invalid add-on"))?,row["family"].as_str().ok_or_else(||invalid("Invalid content family"))?)
+    let base_id=row["base"].as_str().ok_or_else(||invalid("Invalid base"))?;
+    let addon_id=row["offer"].as_str().ok_or_else(||invalid("Invalid add-on"))?;
+    let family=row["family"].as_str().ok_or_else(||invalid("Invalid content family"))?;
+    if finishing {
+        // As with imported DLC, some package layouts keep the only game
+        // configuration under SRC. Verify all identities and payload first,
+        // then give the runtime the same XML at the completed package root.
+        crate::core_content_files::verify_staged(&parent_dir,stage,owner,base_id,addon_id,family)?;
+        crate::core_content_files::materialize_configuration(stage,owner)?;
+    }
+    crate::core_content_files::verify(&parent_dir,stage,owner,base_id,addon_id,family)
 }
 fn content_entries(profile:&Path,dir:&File,owner:u32,parent:&str)->io::Result<Vec<(PathBuf,String)>> {
     parent_game(dir,owner,parent)?;let mut roots=Vec::new();
@@ -588,7 +598,7 @@ fn content_entries(profile:&Path,dir:&File,owner:u32,parent:&str)->io::Result<Ve
         let Some((name,leaf))=name.to_str().and_then(|s|Some((s,s.strip_prefix(PREFIX)?.strip_suffix(".json")?))).filter(|(_,s)|valid_leaf(s))else{continue};
         let row=read_json(dir,name,owner)?;
         if row["kind"]!="content"||row["parentInstall"]!=parent||row["state"]!="complete"{continue;}
-        let stage=checked_stage(dir,owner,leaf,&row)?;verify_content(dir,owner,&stage,&row)?;
+        let stage=checked_stage(dir,owner,leaf,&row)?;verify_content(dir,owner,&stage,&row,false)?;
         let root=crate::core_game_libraries::recorded(profile,dir,owner,&row["library"])?;
         let path=root.path.join(leaf);let _=path.to_str().filter(|s|s.len()+2<260&&!s.contains(';')&&!s.chars().any(char::is_control)).ok_or_else(||invalid("Content path exceeds runtime limits"))?;
         let product=row["offer"].as_str().filter(|p|product_id(p)).ok_or_else(||invalid("Invalid installed add-on product"))?;roots.push((path,product.to_owned()));
@@ -766,7 +776,7 @@ pub(crate) fn projection(profile: &Path, dir: &File, owner: u32) -> io::Result<(
         let bytes=row["bytes"].as_u64().filter(|n| *n > 0 || (matches!(schema,Some(2|3|4|NAMED_BASE_SCHEMA)) && row["recovered"] == true));
         if schema==Some(4) && row["kind"]!="content"{return Err(invalid("Invalid content receipt kind"));}
         if schema==Some(4) && row["state"]=="complete" && bytes.is_some(){
-            completed=checked_stage(dir,owner,leaf,&row).and_then(|stage|verify_content(dir,owner,&stage,&row)).is_ok();
+            completed=checked_stage(dir,owner,leaf,&row).and_then(|stage|verify_content(dir,owner,&stage,&row,false)).is_ok();
         }
         if row["installFormat"] == "MSIXVC2" {
             if schema == Some(NAMED_BASE_SCHEMA) && row["state"] == "complete" && bytes.is_some()
@@ -1104,6 +1114,15 @@ mod tests {
 
     #[test]
     fn content_feature_publishes_only_parent_bound_complete_payloads() {
+        check_content_publication(false);
+    }
+
+    #[test]
+    fn content_feature_materializes_verified_src_configuration_before_completion() {
+        check_content_publication(true);
+    }
+
+    fn check_content_publication(source_only: bool) {
         use std::os::unix::fs::DirBuilderExt;
         let profile=tempfile::tempdir().unwrap();let library=tempfile::tempdir().unwrap();
         let lease=File::open(profile.path()).unwrap();let owner=lease.metadata().unwrap().uid();
@@ -1142,12 +1161,15 @@ mod tests {
         assert_eq!(persisted["status"], "paused");
         assert_eq!(persisted["canResumeRecovered"], true);
         let addon_xml=format!("<Game><Identity Name=\"Fixture.Addon\" Publisher=\"CN=Fixture\" Version=\"1.0.0.0\"/><StoreId>{addon_id}</StoreId><AllowedProducts><AllowedProduct>{base_id}</AllowedProduct></AllowedProducts><DesktopRegistration><MainPackageDependency Name=\"Fixture.Base\"/></DesktopRegistration></Game>");
-        fs::write(addon.join("MicrosoftGame.config"),&addon_xml).unwrap();
+        let source = if source_only { "SRC" } else { "." };
+        fs::create_dir_all(addon.join(source)).unwrap();
+        fs::write(addon.join(source).join("MicrosoftGame.config"),&addon_xml).unwrap();
         fs::write(addon.join("appxmanifest.xml"),"<Package><Identity Name=\"Fixture.Addon\" Publisher=\"CN=Fixture\" Version=\"1.0.0.0\"/><Dependencies><MainPackageDependency Name=\"Fixture.Base\"/></Dependencies></Package>").unwrap();
-        fs::write(addon.join(format!("layout_{cid}.xml")),"<Package><FileGroup SourcePath=\".\" DestinationPath=\".\" Include=\"MicrosoftGame.config\"/><FileGroup SourcePath=\"Data\" Include=\"*.pak\"/></Package>").unwrap();
+        fs::write(addon.join(format!("layout_{cid}.xml")),format!("<Package><FileGroup SourcePath=\"{source}\" Include=\"MicrosoftGame.config\"/><FileGroup SourcePath=\"Data\" Include=\"*.pak\"/></Package>")).unwrap();
         fs::create_dir(addon.join("Data")).unwrap();fs::write(addon.join("Data/content.pak"),b"fixture payload").unwrap();
         let metadata=json!({"productId":addon_id,"contentId":cid,"parentProductId":base_id,"packageFamilyName":"Fixture.Addon_publisher","title":"Fixture add-on","installable":true});
         Receipt::begin_content(&lease,owner,"addon-fixture","base-fixture",&metadata,"CZ",root.binding().unwrap()).unwrap().finish(done).unwrap();
+        assert_eq!(fs::read(addon.join("MicrosoftGame.config")).unwrap(),addon_xml.as_bytes());
         let (games,downloads)=projection(profile.path(),&lease,owner).unwrap();assert_eq!(games.len(),1);assert_eq!(downloads.len(),3);assert!(downloads.iter().any(|r|r["productId"]==addon_id&&r["kind"]=="content"&&r["status"]=="completed"));
         let (roots,physical)=content_roots(profile.path(),&lease,owner,"base-fixture").unwrap();assert_eq!(roots.len(),1);assert!(roots[0].starts_with("Z:"));assert!(physical[0].is_dir());
         let (launch_roots,launch_paths,launch_products)=content_launch(profile.path(),&lease,owner,"base-fixture").unwrap();
