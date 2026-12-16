@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Setup Guide
+    url: https://github.com/domsvoboda/nexus-launcher/wiki/Getting-started
+    about: Check installation instructions and requirements before reporting a problem.
+  - name: Compatibility List
+    url: https://github.com/domsvoboda/nexus-launcher/wiki/Compatibility
+    about: See existing game test results and tested setups.
