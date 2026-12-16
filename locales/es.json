@@ -1096,7 +1096,7 @@
   "cloud.warning_title": "Guardado en la nube necesita tu atención",
   "cloud.view_game": "Ver juego",
   "auth.change_player_account": "Cambiar cuenta de usuario",
-  "auth.sign_out_unknown_help": "Cierra las sesiones activas y elimina el registro de dispositivos. Sesiones de la tienda pueden quedar abiertas",
+  "auth.sign_out_unknown_help": "Cierra las sesiones activas. Las sesiones de la tienda pueden quedar abiertas. El registro del dispositivo y los permisos sin conexión se conservan.",
   "auth.sign_out_all": "Cerrar todas las sesiones",
   "auth.hide_management": "Ocultar administración de cuenta.",
   "backend.install_from_archive": "Instalar desde archivo",

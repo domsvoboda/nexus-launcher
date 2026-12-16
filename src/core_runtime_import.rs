@@ -711,7 +711,7 @@ fn runtime_lock(root:&Dir,shared:bool)->io::Result<File> {
         .custom_flags(FLAGS)
         .open(root.base().join(".nexus-runtime.lock"))?;
     let m = lock.metadata()?;
-    if !m.is_file() || m.uid() != owner()? || m.nlink() != 1 || m.mode() & 0o077 != 0 {
+    if !m.is_file() || m.uid() != owner()? || m.nlink() != 1 || m.mode() & 0o022 != 0 {
         return Err(invalid("Unsafe runtime mutation lock"));
     }
     (if shared {lock.try_lock_shared()} else {lock.try_lock()})

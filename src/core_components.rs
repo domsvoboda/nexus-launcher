@@ -495,6 +495,8 @@ struct RuntimeUpdateReview {
 #[derive(Default)]
 pub(crate) struct Planner {
     job: Option<Job>,
+    manual_jobs: Vec<Job>,
+    batch_overridden: std::collections::BTreeSet<&'static str>,
     last: Option<(Option<PathBuf>, Value)>,
     reviews: std::collections::BTreeMap<&'static str, Value>,
     policies: std::collections::BTreeMap<&'static str, (Review,Option<String>)>,
@@ -506,17 +508,18 @@ pub(crate) struct Planner {
 }
 impl Planner {
     pub fn busy(&self) -> bool {
-        self.job.is_some() || self.applying()
+        self.job.is_some() || !self.manual_jobs.is_empty() || self.applying()
     }
     pub fn applying(&self)->bool {self.batch.running() || self.backend_batch.running()}
     pub fn cancel_owned(&self) {
         self.batch.cancel();self.backend_batch.cancel();
-        if let Some(job) = &self.job {
+        for job in self.job.iter().chain(&self.manual_jobs) {
             job.cancel.store(true, Ordering::Release);
         }
     }
     pub fn drop_discovery(&mut self) {
         if self.job.as_ref().is_some_and(|job|matches!(job.kind,CheckKind::Batch|CheckKind::BackendPlan)) {self.job.take();}
+        self.manual_jobs.clear();
     }
     pub fn status(&self, snapshot: &Value) -> Value {
         let root = crate::core_runtime::configured_root(snapshot).ok();
@@ -550,6 +553,7 @@ impl Planner {
             .name("nexus-component-check".into())
             .spawn(move || discover(&snapshot, &signal))?;
         self.clear_batch_plan();
+        self.batch_overridden.clear();
         self.job = Some(Job {
             request: request.into(),
             root,
@@ -559,8 +563,18 @@ impl Planner {
         });
         Ok(())
     }
+    fn manual_check_available(&self, kind: &CheckKind) -> bool {
+        !self.applying() && self.job.as_ref().is_none_or(|job| matches!(job.kind, CheckKind::Batch))
+            && !self.manual_jobs.iter().any(|job| match (&job.kind, kind) {
+                (CheckKind::BackendPlan, CheckKind::BackendPlan) => true,
+                (CheckKind::Runtime(left), CheckKind::Runtime(right)) => left.family == right.family,
+                _ => false,
+            })
+    }
     pub fn start_backend_plan(&mut self,request:&str)->io::Result<()> {
-        if self.busy(){return Err(invalid("A component update check is already running"));}
+        if !self.manual_check_available(&CheckKind::BackendPlan) {
+            return Err(invalid("A backend release check or component operation is already running"));
+        }
         let cancel=Arc::new(AtomicBool::new(false));let signal=cancel.clone();
         let worker=std::thread::Builder::new().name("nexus-backend-update-check".into()).spawn(move|| {
             use std::os::unix::fs::MetadataExt;
@@ -568,7 +582,8 @@ impl Planner {
             backend_only_plan(current,&signal,|url,limit|fetch(url,limit,&signal))
         })?;
         self.backend_plan=None;self.backend_batch.reset(Vec::new());
-        self.job=Some(Job{request:request.into(),root:None,kind:CheckKind::BackendPlan,cancel,worker:Some(worker)});
+        if self.job.is_some() { self.batch_overridden.insert("backend"); }
+        self.manual_jobs.push(Job{request:request.into(),root:None,kind:CheckKind::BackendPlan,cancel,worker:Some(worker)});
         Ok(())
     }
 
@@ -605,8 +620,10 @@ impl Planner {
         Ok(())
     }
     pub fn start_review(&mut self,request:&str,snapshot:&Value,args:&[Value])->io::Result<()> {
-        if self.busy() {return Err(invalid("A component update check is already running"));}
         let policy=Review::parse(args)?;
+        if !self.manual_check_available(&CheckKind::Runtime(policy)) {
+            return Err(invalid("A release check for this runtime or a component operation is already running"));
+        }
         let root=crate::core_runtime::configured_root(snapshot).ok();
         let captured=root.clone();let cancel=Arc::new(AtomicBool::new(false));let signal=cancel.clone();
         let worker=std::thread::Builder::new().name("nexus-runtime-release-check".into()).spawn(move||{
@@ -615,7 +632,8 @@ impl Planner {
             checked_runtime_review(policy,captured.as_deref(),backend.as_deref(),&signal,|url,max|fetch(url,max,&signal))
         })?;
         self.reviews.remove(policy.family);self.policies.remove(policy.family);self.runtime_updates.remove(policy.family);
-        self.job=Some(Job{request:request.into(),root,kind:CheckKind::Runtime(policy),cancel,worker:Some(worker)});
+        if self.job.is_some() { self.batch_overridden.insert(policy.family); }
+        self.manual_jobs.push(Job{request:request.into(),root,kind:CheckKind::Runtime(policy),cancel,worker:Some(worker)});
         Ok(())
     }
     pub fn reviews(&self)->Value {
@@ -699,6 +717,7 @@ impl Planner {
     fn record_initial_runtime_reviews(&mut self,root:Option<&Path>,plan:&mut Value) {
         let Some(Value::Object(mut reviews))=plan.as_object_mut().and_then(|plan|plan.remove("initialRuntimeReviews")) else {return;};
         for (family,_) in RUNTIME_FAMILIES {
+            if self.batch_overridden.contains(family) { continue; }
             if let Some(mut review)=reviews.remove(family) {
                 self.record_review(Review{family,allow_prerelease:false},root,&mut review);
             }
@@ -707,9 +726,10 @@ impl Planner {
     }
     fn record_runtime_updates(&mut self, root:Option<&Path>,plan: &Value, targets: &[ApprovedRelease]) {
         // Keep the exact channel and installed-pointer binding discovered for each family.
-        self.runtime_updates.clear();
+        self.runtime_updates.retain(|family, _| self.batch_overridden.contains(family));
         let (Some(root),Some(items)) = (root,plan["items"].as_array()) else { return; };
         for (family,_) in RUNTIME_FAMILIES {
+            if self.batch_overridden.contains(family) { continue; }
             let id=format!("runtime-{family}");
             let Some(row)=items.iter().find(|row|row["id"]==id && row["component"]=="runtime"
                 && row["currentVersion"].is_string() && matches!(row["state"].as_str(),Some("deferred"|"unchanged"))) else {continue;};
@@ -724,6 +744,7 @@ impl Planner {
             self.reviews.insert(family,view);
         }
         for approval in targets.iter().filter(|target| target.requires_installed_build()) {
+            if self.batch_overridden.contains(approval.family) { continue; }
             let id = format!("runtime-{}", approval.family);
             let Some(row) = items.iter().find(|row| row["id"] == id && row["state"] == "ready") else { continue; };
             let mut view = installed_review_view(approval.family, approval.root(), row, Some(approval));
@@ -779,16 +800,16 @@ impl Planner {
         Some(result)
     }
     pub fn ready(&self) -> bool {
-        self.job
-            .as_ref()
-            .and_then(|j| j.worker.as_ref())
-            .is_some_and(|w| w.is_finished())
+        self.job.as_ref().and_then(|j| j.worker.as_ref()).is_some_and(|w| w.is_finished())
+            || self.manual_jobs.iter().any(|j| j.worker.as_ref().is_some_and(|w| w.is_finished()))
     }
     pub fn poll(&mut self, current: &Value) -> Option<(String, io::Result<Value>)> {
         if !self.ready() {
             return None;
         }
-        let mut job = self.job.take().unwrap();
+        let mut job = if let Some(index)=self.manual_jobs.iter().position(|j| j.worker.as_ref().is_some_and(|w| w.is_finished())) {
+            self.manual_jobs.remove(index)
+        } else { self.job.take().unwrap() };
         let mut result = job
             .worker
             .take()
@@ -818,7 +839,7 @@ impl Planner {
                     self.record_runtime_updates(job.root.as_deref(),&plan, &targets);
                     // A failed/unavailable Backend discovery in the batch
                     // cannot erase a separate, still-live manual review.
-                    if let Some(backend)=backend_from_batch(&plan) {
+                    if let Some(backend)=backend_from_batch(&plan).filter(|_| !self.batch_overridden.contains("backend")) {
                         self.backend_plan=Some((std::time::Instant::now(),backend));
                         self.backend_batch.reset(Vec::new());
                     }

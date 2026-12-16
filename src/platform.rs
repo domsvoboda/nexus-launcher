@@ -213,15 +213,21 @@ fn run_opener(target: &str) -> Result<Value, Value> {
     }
 }
 
-fn opener_command(target: &str, mut desktop_env: impl FnMut(&str) -> Option<String>) -> std::process::Command {
-    let mut command = std::process::Command::new("/usr/bin/xdg-open");
-    command.arg(target).env_clear().env("PATH", "/usr/bin:/bin").env("HOME", desktop_env("HOME").unwrap_or_default());
+fn desktop_command(program: &str, mut desktop_env: impl FnMut(&str) -> Option<String>) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command.env_clear().env("PATH", "/usr/bin:/bin").env("HOME", desktop_env("HOME").unwrap_or_default());
     // Keep application discovery (including exported Snap launchers), desktop
     // handler selection and session portals without inheriting the full environment.
     for key in ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "DISPLAY", "WAYLAND_DISPLAY",
-        "XDG_DATA_DIRS", "XDG_CURRENT_DESKTOP", "DBUS_SESSION_BUS_ADDRESS"] {
+        "XDG_DATA_DIRS", "XDG_CURRENT_DESKTOP", "KDE_SESSION_VERSION", "DBUS_SESSION_BUS_ADDRESS"] {
         if let Some(value) = desktop_env(key) { command.env(key, value); }
     }
+    command
+}
+
+fn opener_command(target: &str, desktop_env: impl FnMut(&str) -> Option<String>) -> std::process::Command {
+    let mut command = desktop_command("/usr/bin/xdg-open", desktop_env);
+    command.arg(target);
     command
 }
 
@@ -244,6 +250,20 @@ fn system_opener_keeps_desktop_handler_context_and_fixed_path() {
         ("XDG_CURRENT_DESKTOP","ubuntu:GNOME"),("DBUS_SESSION_BUS_ADDRESS","unix:path=/run/user/1000/bus"),
         ("WAYLAND_DISPLAY","wayland-0"),("XDG_RUNTIME_DIR","/run/user/1000"),
     ]));
+}
+
+#[test]
+fn system_opener_keeps_plasma_six_handler_selection() {
+    let command = opener_command("https://apps.microsoft.com/detail/fixture", |key| match key {
+        "XDG_CURRENT_DESKTOP" => Some("KDE".into()),
+        "KDE_SESSION_VERSION" => Some("6".into()),
+        "KDE_FULL_SESSION" => Some("true".into()),
+        _ => None,
+    });
+    let env = command.get_envs().collect::<std::collections::BTreeMap<_, _>>();
+    use std::ffi::OsStr;
+    assert_eq!(env.get(OsStr::new("KDE_SESSION_VERSION")), Some(&Some(OsStr::new("6"))));
+    assert!(!env.contains_key(OsStr::new("KDE_FULL_SESSION")));
 }
 
 thread_local! {

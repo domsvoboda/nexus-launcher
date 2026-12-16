@@ -30,7 +30,7 @@ fn load(dir: &File, owner: u32) -> io::Result<Hidden> {
     if !m.is_file()
         || m.uid() != owner
         || m.nlink() != 1
-        || m.mode() & 0o077 != 0
+        || m.mode() & 0o022 != 0
         || m.len() > LIMIT
     {
         return Err(invalid("Unsafe library visibility record"));

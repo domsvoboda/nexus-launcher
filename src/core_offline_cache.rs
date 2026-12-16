@@ -147,6 +147,34 @@ impl<'a> Cache<'a> {
         }
         Ok(())
     }
+    pub(crate) fn active_marker(&self) -> io::Result<Option<ActiveMarker>> {
+        let Some(root) = self.root()? else { return Ok(None); };
+        Ok(read(&root, self.uid)?.map(|active| ActiveMarker {
+            owner: active.owner,
+            generation: active.generation,
+        }))
+    }
+    /// Apply a designation result only if the active generation is still the
+    /// one observed before the unlocked backend read. A delayed result must
+    /// not retire a replacement generation created for the same account.
+    pub(crate) fn observe_designation_since(
+        &self,
+        store_account: &str,
+        enabled: bool,
+        observed: &Option<ActiveMarker>,
+    ) -> io::Result<()> {
+        let owner = owner_key(store_account)?;
+        let Some(root) = self.root()? else { return Ok(()); };
+        let active = read(&root, self.uid)?;
+        let current = active.as_ref().map(|active| ActiveMarker {
+            owner: active.owner.clone(),
+            generation: active.generation.clone(),
+        });
+        if current == *observed && active.is_some_and(|active| !enabled || active.owner != owner) {
+            write(&root, None)?;
+        }
+        Ok(())
+    }
     /// The caller supplies a verified Store account, or a verified sign-out.
     pub(crate) fn observe_account(&self, store: Option<&str>) -> io::Result<()> {
         let Some(root) = self.root()? else { return Ok(()); };
@@ -223,6 +251,12 @@ impl<'a> Cache<'a> {
         }
         Ok(Generation { path, active, identity:(meta.dev(),meta.ino()) })
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ActiveMarker {
+    owner: String,
+    generation: String,
 }
 
 pub(crate) struct Generation {

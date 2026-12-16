@@ -9,18 +9,14 @@ use std::{
     path::Path,
 };
 pub(crate) fn projection(id: &str, path: &Path, dir: &File) -> io::Result<Value> {
-    project(id, path, dir, 0o022)
-}
-fn game_projection(id: &str, path: &Path, dir: &File) -> io::Result<Value> {
-    project(id, path, dir, crate::core::GAME_DATA_FORBIDDEN)
-}
-fn project(id: &str, path: &Path, dir: &File, forbidden: u32) -> io::Result<Value> {
     if path.canonicalize()?.as_path() != path {
         return Err(invalid("The installation folder spelling changed"));
     }
     let info = dir.metadata()?;
     let owner = fs::metadata("/proc/self")?.uid();
-    if !info.is_dir() || info.uid() != owner || info.mode() & forbidden != 0 {
+    // This is a read-only OpenDirectory handoff with an inode check, not
+    // authorization to execute or modify the contents of the folder.
+    if !info.is_dir() || info.uid() != owner {
         return Err(invalid("The installation folder is unsafe"));
     }
     Ok(
@@ -58,13 +54,13 @@ pub(crate) fn game(profile: &Path, game: &Value) -> io::Result<Value> {
         }
         // Browsing damaged or incomplete files is useful and does not execute
         // them. Require the captured directory, not a ready executable.
-        game_projection(id, path, &dir)
+        projection(id, path, &dir)
     } else {
         let (actual, dir) = crate::core_install_state::folder(profile, id)?;
         if actual != path {
             return Err(invalid("The saved installation location changed"));
         }
-        game_projection(id, &actual, &dir)
+        projection(id, &actual, &dir)
     }
 }
 

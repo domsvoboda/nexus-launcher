@@ -25,7 +25,17 @@ impl Controller{
               if ui.get_settings_saved_player_use_allowed(){ids.insert(18400+i as i32);}
               if ui.get_settings_saved_player_forget_allowed(){ids.insert(18500+i as i32);}
           }}
-     },_=>(),
+      },
+      "release-notes" => {
+          let notes = ui.get_release_notes();
+          ids.insert(6350);
+          if ui.get_notes_detail_visible() && !notes.selected.is_empty() { ids.insert(6352); }
+          if ui.get_notes_list_visible() {
+              if !notes.busy { ids.insert(6351); }
+              ids.extend(notes.filters.iter().map(|row| row.focus_id));
+              ids.extend(notes.rows.iter().map(|row| row.focus_id));
+          }
+      },_=>(),
   }ids.remove(&0);ids
  }
   fn collect_pad_layout(&self,ui:&App)->Layout {
@@ -75,7 +85,12 @@ impl Controller{
             }}
             layout.set(3200,Region::Footer);layout.set(3300,Region::Footer);
         }
-        "settings"=>for id in &self.focus_view_ids { if layout.region(*id)==Region::Body{layout.set(*id,Region::Settings);} },
+         "settings"=>for id in &self.focus_view_ids { if layout.region(*id)==Region::Body{layout.set(*id,Region::Settings);} },
+         "release-notes"=>{
+             layout.preferred_body=6350;
+             for id in 6350..6360 {layout.set(id,Region::Header);}
+             for id in 6360..6365 {layout.set(id,Region::Filters);}
+         }
         "downloads"=>{for id in [5097,5098,5099]{layout.set(id,Region::Header);}}
         _=>{}
     }
@@ -116,7 +131,10 @@ impl Controller{
   if self.social_open{return format!("social:{}:{}:{}:{}:{}",ui.get_social_tab(),ui.get_social_profile_target(),ui.get_social_in_detail(),ui.get_social_choosing_chat(),self.social.selected.as_deref().unwrap_or("")) + ":" + ui.get_people_list_key().as_str();}
   if ui.get_search_open(){return "search".into();}
   if ui.get_first_run(){return "wizard".into();}
-   if self.detail.open && self.detail.kind=="catalog" {return format!("page:{}:catalog:{}",self.page,self.detail.product_id);}
+    if self.detail.open && self.detail.kind=="catalog" {return format!("page:{}:catalog:{}",self.page,self.detail.product_id);}
+   if self.page == "release-notes" && ui.get_notes_compact() && ui.get_notes_detail_visible() {
+       return "page:release-notes:detail".into();
+   }
   format!("page:{}:{}",self.page,if self.detail.open{self.detail.id.as_str()}else{""})
  }
  pub(super) fn input_allows(&self,id:i32)->bool{
@@ -297,7 +315,9 @@ impl Controller{
   use crate::generated::{PadScroll,PadScrollLayer::*};
   if !distance.is_finite()||distance==0.||ui.get_booting()||self.text_entry_active(ui)||self.current_input_scope(ui)!=self.focus_scope{return false;}
   let scope=self.focus_scope.as_str();
-  let layer=if scope.starts_with("page:"){Page}
+   let layer=if scope.starts_with("page:release-notes:") {
+       if ui.get_notes_detail_visible() { NotesDetail } else { NotesList }
+   } else if scope.starts_with("page:"){Page}
   else if scope.starts_with("picker:"){Picker}
   else if scope=="game-settings"{GameSettings}
   else if scope.starts_with("dialog:")&&ui.get_install_content_open(){Install}

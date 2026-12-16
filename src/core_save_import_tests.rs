@@ -93,6 +93,44 @@ impl Fixture {
 }
 
 #[test]
+fn automatic_offer_reads_non_writable_state_in_an_owned_group_writable_legacy_profile() {
+    let fx = Fixture::new(&["A game with existing saves"]);
+    let legacy = fx.previous_file().parent().unwrap().to_owned();
+    let state_path = fx.previous_file();
+    let original = fs::read(&state_path).unwrap();
+    fs::set_permissions(&legacy, fs::Permissions::from_mode(0o775)).unwrap();
+    let discover = || scan(fx.locations.clone(), &json!({"games":[],"settings":{}}), true);
+
+    assert!(crate::core_import::legacy_profile(&fx.locations.config).is_err());
+    for mode in [0o664, 0o666] {
+        fs::set_permissions(&state_path, fs::Permissions::from_mode(mode)).unwrap();
+        assert!(discover().is_err());
+    }
+    fs::set_permissions(&state_path, fs::Permissions::from_mode(0o644)).unwrap();
+    let plan = discover().unwrap();
+    assert_eq!(plan.view()["gameCount"], 1);
+    assert!(!fx.locations.dest.exists());
+
+    // A replacement directory with identical JSON does not inherit approval.
+    let moved = legacy.with_file_name("saved-legacy");
+    fs::rename(&legacy, &moved).unwrap();
+    fs::create_dir(&legacy).unwrap();
+    fs::set_permissions(&legacy, fs::Permissions::from_mode(0o775)).unwrap();
+    fs::write(&state_path, &original).unwrap();
+    fs::set_permissions(&state_path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_ne!(discover().unwrap().review, plan.review);
+    assert!(fx.run(&plan, &AtomicBool::new(false)).is_err());
+    assert!(!fx.locations.dest.exists());
+
+    let fresh = discover().unwrap();
+    assert_eq!(fx.run(&fresh, &AtomicBool::new(false)).unwrap()["imported"], 1);
+    assert_eq!(fs::read(&state_path).unwrap(), original);
+    assert_eq!(fs::read(moved.join("launcher-state.json")).unwrap(), original);
+    assert_eq!(fs::read(fx.old_prefix(0).join(SLOT)).unwrap(), b"Save sentinel 0");
+    assert_eq!(legacy.metadata().unwrap().mode() & 0o777, 0o775);
+}
+
+#[test]
 fn legacy_group_writable_registry_hives_are_copied_privately_without_touching_originals() {
     let fx = Fixture::new(&["Final Fantasy VI"]);
     let original = fx.old_prefix(0);
@@ -576,7 +614,7 @@ fn appimage_copies_without_any_runtime_and_activates_only_its_verified_pending_p
     let launch = crate::core_runtime::capture(&root, Some(&prefix_root), &game).unwrap();
     assert_eq!(launch.runtime.root.join("files"), active_files);
     assert!(!live.exists(), "capture only verifies; it never activates");
-    assert!(crate::core_vc_runtime::encrypted_prerequisite(game_folder).unwrap());
+    assert!(crate::core_vc_runtime::x64_prerequisite(game_folder).unwrap());
     assert!(crate::core_vc_runtime::installed(&named).unwrap().is_none());
     // A transfer loan cannot install VC++; admitting this exact fixture proves
     // the staged registry already satisfies the prerequisite without activation.

@@ -24,7 +24,7 @@ fn local(dir: &File, owner: u32) -> io::Result<Option<String>> {
         Err(e) => return Err(e),
     };
     let info = file.metadata()?;
-    if !info.is_file() || info.uid() != owner || info.mode() & 0o077 != 0 || info.nlink() != 1 || info.len() > 7 {
+    if !info.is_file() || info.uid() != owner || info.mode() & 0o022 != 0 || info.nlink() != 1 || info.len() > 7 {
         return Err(invalid("Unsafe Store market preference"));
     }
     let mut raw = String::new(); file.take(8).read_to_string(&mut raw)?;

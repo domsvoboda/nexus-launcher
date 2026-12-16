@@ -1,0 +1,189 @@
+import { ScrollView } from "std-widgets.slint";
+import { Focus, Kind, Ring, SecondaryButton, PageBackLink, FlatRefreshButton, PadScrollHook, PadScrollLayer } from "../primitives.slint";
+import { Tokens } from "../tokens.slint";
+
+export struct NotesFilter { key: string, label: string, focus-id: int, active: bool }
+export struct NotesRow { key: string, title: string, version: string, detail: string, focus-id: int }
+export struct NotesBlock { text: string, heading: bool, code: bool }
+export struct NotesView {
+    title: string, subtitle: string, releases-label: string, settings-label: string,
+    refresh-label: string, github-label: string, missing: string, truncated: string,
+    empty: string, warning: string, busy: bool,
+    rows: [NotesRow], filters: [NotesFilter], blocks: [NotesBlock],
+    selected: string, compact-detail: bool, entry-title: string, entry-component: string,
+    entry-date: string, badge: string, highlight-badge: bool,
+}
+
+component NotesButton inherits Rectangle {
+    in property <string> label;
+    in property <int> focus-id;
+    in property <bool> active;
+    callback clicked;
+    preferred-width: caption.preferred-width + 28px;
+    min-width: 24px;
+    height: 36px;
+    background: hit.has-hover ? Tokens.secondary-hover : root.active ? #424852 : Tokens.secondary-background;
+    border-radius: 6px; border-width: 1px; border-color: Tokens.control-border;
+    caption := Text { x: 8px; width: parent.width - 16px; height: parent.height; text: root.label;
+        horizontal-alignment: center; vertical-alignment: center; overflow: elide; color: Tokens.text; font-size: 13px;
+        font-weight: root.active ? 650 : 500; }
+    Ring { id: root.focus-id; }
+    hit := TouchArea { clicked => { Focus.request(root.focus-id, Kind.Tab); root.clicked(); } }
+}
+
+component NotesItem inherits Rectangle {
+    in property <NotesRow> entry;
+    in property <bool> selected;
+    callback opened;
+    height: 62px;
+    border-radius: 5px;
+    background: row-hit.has-hover ? Tokens.nav-hover : root.selected ? Tokens.nav-active : transparent;
+    Rectangle { width: 3px; x: 0px; y: 5px; height: parent.height - 10px; border-radius: 1px;
+        background: root.selected ? #8abf75 : transparent; }
+    Text { x: 12px; y: 9px; width: parent.width - 24px; text: root.entry.title; color: Tokens.text;
+        font-size: 14px; font-weight: 650; overflow: elide; }
+    if root.entry.version != "": Text { x: 12px; y: 27px; width: parent.width - 24px;
+        text: root.entry.version; color: Tokens.text; font-size: 12px; overflow: elide; }
+    Text { x: 12px; y: 43px; width: parent.width - 24px; text: root.entry.detail; color: Tokens.muted;
+        font-size: 12px; overflow: elide; }
+    Ring { id: root.entry.focus-id; inset: true; }
+    row-hit := TouchArea { clicked => { Focus.request(root.entry.focus-id, Kind.Button); root.opened(); } }
+}
+
+component NotesList inherits Rectangle {
+    in property <NotesView> data;
+    callback selected(string);
+    background: Tokens.surface;
+    border-radius: 7px; border-width: 1px; border-color: Tokens.line;
+    Text { x: 16px; y: 15px; text: root.data.releases-label; color: Tokens.text; font-size: 16px; font-weight: 650; }
+    if root.data.rows.length == 0: Text {
+        x: 16px; y: 50px; width: parent.width - 32px; text: root.data.empty;
+        color: Tokens.muted; font-size: 14px; wrap: word-wrap;
+    }
+    list := ScrollView {
+        x: 6px; y: 43px; width: parent.width - 12px; height: max(0px, parent.height - self.y - 6px);
+        content-width: self.visible-width;
+        content-height: items.preferred-height;
+        PadScrollHook { layer: PadScrollLayer.notes-list; advance(delta) => {
+            list.content-y = max(min(0px, list.visible-height - list.content-height), min(0px, list.content-y - delta));
+        } }
+        private property <int> focused-id: Focus.focused;
+        changed focused-id => {
+            if focused-id >= 6400 && focused-id < 6400 + root.data.rows.length {
+                let top = (focused-id - 6400) * 64px;
+                if top + self.content-y < 0px { self.content-y = -top; }
+                if top + self.content-y + 62px > self.visible-height {
+                    self.content-y = self.visible-height - top - 62px;
+                }
+            }
+        }
+        items := VerticalLayout {
+            width: list.visible-width; height: self.preferred-height; spacing: 2px;
+            for entry in root.data.rows: NotesItem {
+                entry: entry; selected: entry.key == root.data.selected;
+                opened => { root.selected(entry.key); }
+            }
+        }
+    }
+}
+
+component NotesReader inherits Rectangle {
+    in property <NotesView> data;
+    callback github;
+    private property <string> release-key: root.data.selected;
+    changed release-key => { reader.content-y = 0px; }
+    background: Tokens.surface;
+    border-radius: 7px; border-width: 1px; border-color: Tokens.line;
+    reader := ScrollView {
+        x: 3px; y: 3px; width: parent.width - 6px; height: parent.height - 6px;
+        content-width: self.visible-width;
+        content-height: article.preferred-height;
+        PadScrollHook { layer: PadScrollLayer.notes-detail; advance(delta) => {
+            reader.content-y = max(min(0px, reader.visible-height - reader.content-height), min(0px, reader.content-y - delta));
+        } }
+        article := VerticalLayout {
+            width: reader.visible-width; height: self.preferred-height;
+            padding: 18px; spacing: 10px;
+            Text { text: root.data.entry-component; color: Tokens.muted; font-size: 13px; }
+            Text { text: root.data.entry-title; color: Tokens.text; font-weight: 700; font-size: 26px; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: root.data.entry-date; color: Tokens.muted; font-size: 13px; vertical-alignment: center; }
+                if root.data.badge != "": Rectangle {
+                    background: root.data.highlight-badge ? #2b3d30 : Tokens.secondary-background;
+                    border-radius: 5px; width: badge-text.preferred-width + 16px; height: 26px;
+                    badge-text := Text { text: root.data.badge; color: root.data.highlight-badge ? #b7dca8 : Tokens.text;
+                        font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                SecondaryButton { label: root.data.github-label + " ↗"; focus-id: 6352; control-height: 32px; label-size: 12px; clicked => { root.github(); } }
+            }
+            Rectangle { height: 1px; background: Tokens.line; }
+            if root.data.blocks.length == 0: Text { text: root.data.missing; color: Tokens.muted; font-size: 14px; wrap: word-wrap; }
+            for block in root.data.blocks: Text {
+                text: block.text; color: Tokens.text; wrap: block.code ? char-wrap : word-wrap;
+                font-family: block.code ? Tokens.mono-family : Tokens.font-family;
+                font-size: block.heading ? 18px : 15px; font-weight: block.heading ? 700 : 400;
+            }
+            if root.data.truncated != "": Text { text: root.data.truncated; color: Tokens.muted; font-size: 13px; wrap: word-wrap; }
+        }
+    }
+}
+
+export component ReleaseNotesPage inherits Rectangle {
+    in property <NotesView> data;
+    in property <bool> compact;
+    in property <bool> pad;
+    in property <bool> list-visible;
+    in property <bool> detail-visible;
+    callback action(string, string);
+    VerticalLayout {
+        padding-left: root.compact ? 18px : 38px; padding-right: root.compact ? 18px : 38px;
+        padding-top: 16px; padding-bottom: root.pad ? 16px : 56px; spacing: 12px;
+        HorizontalLayout {
+            spacing: 8px; height: Tokens.compact-button-height;
+            PageBackLink {
+                label: root.list-visible ? root.data.settings-label : root.data.releases-label;
+                pad: root.pad; focus-id: 6350; clicked => { root.action("release-notes-back", ""); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if root.list-visible: FlatRefreshButton {
+                label: root.data.refresh-label; focus-id: 6351; busy: root.data.busy;
+                clicked => { root.action("release-notes-refresh", ""); }
+            }
+        }
+        if root.list-visible: Text { text: root.data.title; color: Tokens.text; font-size: 32px; font-weight: 700; }
+        if root.list-visible: Text { text: root.data.subtitle; color: Tokens.muted; font-size: 15px; wrap: word-wrap; }
+        if root.list-visible: HorizontalLayout {
+            spacing: 8px; alignment: start;
+            for filter[i] in root.data.filters: NotesButton {
+                visible: root.width >= 630px || i < 3;
+                label: filter.label; focus-id: filter.focus-id; active: filter.active;
+                clicked => { root.action("release-notes-filter", filter.key); }
+            }
+        }
+        if root.list-visible && root.width < 630px: HorizontalLayout {
+            spacing: 8px; alignment: start;
+            for filter[i] in root.data.filters: NotesButton {
+                visible: i >= 3;
+                label: filter.label; focus-id: filter.focus-id; active: filter.active;
+                clicked => { root.action("release-notes-filter", filter.key); }
+            }
+        }
+        if root.list-visible && root.data.warning != "": Text {
+            text: root.data.warning; color: #e5bf7c; font-size: 13px; wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 14px; min-height: 0px; vertical-stretch: 1;
+            if root.list-visible: NotesList {
+                width: root.compact || !root.detail-visible ? parent.width : 265px;
+                data: root.data;
+                selected(key) => { root.action("release-notes-select", key); }
+            }
+            if root.detail-visible: NotesReader {
+                horizontal-stretch: 1; min-width: 0px; data: root.data;
+                github => { root.action("release-notes-github", ""); }
+            }
+        }
+    }
+}

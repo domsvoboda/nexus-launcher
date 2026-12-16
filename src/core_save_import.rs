@@ -3,7 +3,7 @@
 //! the native profile changes only after the copies have been verified.
 use crate::{
     core::{beneath, descend, directory, invalid, profile_directory, read_state},
-    core_import::{carry_preferences, inspect, legacy_profile, legacy_state, save},
+    core_import::{carry_preferences, inspect, legacy_save_profile, legacy_state, save},
     core_prefix::{self, Identity},
 };
 use serde_json::{json, Value};
@@ -258,6 +258,7 @@ pub(crate) struct Plan {
     rows: Vec<Row>,
     skipped: usize,
     review: String,
+    source_profile: Option<(u64, u64)>,
 }
 impl Plan {
     pub(crate) fn view(&self) -> Value {
@@ -439,16 +440,19 @@ fn scan(locations: Locations, snapshot: &Value, automatic: bool) -> io::Result<P
         rows: Vec::new(),
         skipped: 0,
         review: String::new(),
+        source_profile: None,
     };
     if automatic && snapshot["saveImportOfferDismissed"] == true {
         return Ok(plan);
     }
-    let Some(profile) = legacy_profile(&plan.locations.config)? else {
+    let Some(profile) = legacy_save_profile(&plan.locations.config)? else {
         return Ok(plan);
     };
     let Some(previous) = legacy_state(&profile)? else {
         return Ok(plan);
     };
+    let source = profile.metadata()?;
+    plan.source_profile = Some((source.dev(), source.ino()));
     let Some(old_root) = path_setting(&previous["settings"]["runtimeRoot"]) else {
         return Ok(plan);
     };
@@ -506,7 +510,8 @@ fn scan(locations: Locations, snapshot: &Value, automatic: bool) -> io::Result<P
         Sha256::digest(serde_json::to_vec(&json!([
             review,
             plan.locations.dest,
-            plan.skipped
+            plan.skipped,
+            plan.source_profile
         ]))?)
     );
     Ok(plan)
@@ -1797,10 +1802,28 @@ fn bind(state: &mut Value, row: &Row, dest: &Path) -> io::Result<()> {
     preferences["runtimePrefixDataRoot"] = json!(dest);
     Ok(())
 }
+fn reviewed_source(plan: &Plan) -> io::Result<File> {
+    let old = legacy_save_profile(&plan.locations.config)?.ok_or_else(denied)?;
+    let metadata = old.metadata()?;
+    if plan.source_profile != Some((metadata.dev(), metadata.ino())) {
+        return Err(denied());
+    }
+    Ok(old)
+}
+
+fn closed_reviewed_source(plan: &Plan, old: &File, uid: u32) -> io::Result<()> {
+    // Discovery is read-only, but applying must not rely on a SingletonLock
+    // entry that another user can replace in a shared legacy profile.
+    crate::core::check_game_data_container(
+        &plan.locations.config.join("xodus-nexus"), &old.metadata()?, uid,
+    ).map_err(|_| invalid("The previous launcher folder is writable by other users. Make it private before copying saves. The original data was not changed."))?;
+    closed(old)
+}
+
 fn apply(plan: &Plan, state: &mut Value, lease: &File, cancel: &AtomicBool) -> io::Result<Value> {
     let uid = owner()?;
-    let old = legacy_profile(&plan.locations.config)?.ok_or_else(denied)?;
-    closed(&old)?;
+    let old = reviewed_source(plan)?;
+    closed_reviewed_source(plan, &old, uid)?;
     // Reserve the eventual named binding without creating a usable Wine prefix.
     for row in &plan.rows {
         cancelled(cancel)?;
@@ -1815,7 +1838,7 @@ fn apply(plan: &Plan, state: &mut Value, lease: &File, cancel: &AtomicBool) -> i
     let mut staged = Vec::new();
     for row in &plan.rows {
         cancelled(cancel)?;
-        closed(&old)?;
+        closed_reviewed_source(plan, &old, uid)?;
         let from = legacy_container(&row.compat, uid)?;
         from.try_lock()
             .map_err(|_| invalid("Close the other launcher or game before importing its saves."))?;
@@ -1863,7 +1886,7 @@ fn apply(plan: &Plan, state: &mut Value, lease: &File, cancel: &AtomicBool) -> i
         staged.push((row, temp, from, _proton_lock, pfx, inventory, root_stamp));
     }
     cancelled(cancel)?;
-    closed(&old)?;
+    closed_reviewed_source(plan, &old, uid)?;
     for (row, _, _, _, pfx, expected, root) in &staged {
         let mut current = BTreeMap::new();
         let path = row.compat.join("pfx");
@@ -1889,7 +1912,7 @@ fn apply(plan: &Plan, state: &mut Value, lease: &File, cancel: &AtomicBool) -> i
         }
     }
     cancelled(cancel)?;
-    closed(&old)?;
+    closed_reviewed_source(plan, &reviewed_source(plan)?, uid)?;
     for (row, temp, ..) in &staged {
         no_replace(
             &compat,
@@ -1923,12 +1946,27 @@ pub(crate) fn dismiss(profile: &Path) -> io::Result<Value> {
 }
 
 pub(crate) enum Outcome {
-    Preview(Plan),
+    Preview(Plan, bool),
     Applied(Value),
 }
+
+struct Reviewed {
+    plan: Plan,
+    automatic: bool,
+    token: String,
+}
+
+impl Reviewed {
+    fn new(plan: Plan, automatic: bool, request: &str) -> Self {
+        let mode = if automatic { "automatic" } else { "manual" };
+        let token = format!("{mode}:{request}:{}", plan.review);
+        Self { plan, automatic, token }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Service {
-    pub reviewed: Option<Plan>,
+    reviewed: Option<Reviewed>,
     job: Option<(
         String,
         bool,
@@ -1945,6 +1983,23 @@ impl Drop for Service {
     }
 }
 impl Service {
+    pub fn review_mode(&self, args: &[Value]) -> io::Result<bool> {
+        let [Value::String(token)] = args else { return Err(denied()); };
+        self.reviewed.as_ref().filter(|reviewed| reviewed.token == *token).map(|reviewed| reviewed.automatic)
+            .ok_or_else(|| invalid("Review the saved-data locations again before importing."))
+    }
+
+    pub fn clear_review(&mut self) {
+        self.reviewed = None;
+    }
+
+    fn take_review(&mut self, token: &str) -> io::Result<Plan> {
+        if self.reviewed.as_ref().is_some_and(|reviewed| reviewed.token == token) {
+            return self.reviewed.take().map(|reviewed| reviewed.plan).ok_or_else(denied);
+        }
+        Err(invalid("Review the saved-data locations again before importing."))
+    }
+
     pub fn mutating(&self) -> bool {
         self.job.as_ref().is_some_and(|job| job.1)
     }
@@ -1970,13 +2025,7 @@ impl Service {
             let [Value::String(token)] = args else {
                 return Err(denied());
             };
-            let reviewed = self
-                .reviewed
-                .take()
-                .filter(|p| !p.rows.is_empty() && p.review == *token)
-                .ok_or_else(|| {
-                    invalid("Review the saved-data locations again before importing.")
-                })?;
+            let reviewed = self.take_review(token)?;
             let cancel = cancel.clone();
             std::thread::spawn(move || {
                 let uid = owner()?;
@@ -2006,7 +2055,7 @@ impl Service {
                     &crate::core::snapshot_including_hidden(&profile)?,
                     automatic,
                 )
-                .map(Outcome::Preview)
+                .map(|plan| Outcome::Preview(plan, automatic))
             })
         };
         self.job = Some((id.into(), mutating, cancel, worker));
@@ -2022,9 +2071,13 @@ impl Service {
             .unwrap_or_else(|_| Err(denied()))
             .map(|outcome| match outcome {
                 Outcome::Applied(result) => result,
-                Outcome::Preview(plan) => {
-                    let result = plan.view();
-                    self.reviewed = Some(plan);
+                Outcome::Preview(plan, automatic) => {
+                    let mut result = plan.view();
+                    if !plan.rows.is_empty() {
+                        let reviewed = Reviewed::new(plan, automatic, &id);
+                        result["review"] = reviewed.token.clone().into();
+                        self.reviewed = Some(reviewed);
+                    }
                     result
                 }
             });
@@ -2046,3 +2099,26 @@ pub(crate) fn screenshot_preview() -> io::Result<Value> {
 #[cfg(test)]
 #[path = "core_save_import_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod request_review_tests {
+    use super::*;
+
+    #[test]
+    fn saved_data_review_token_is_bound_to_mode_and_preview_request() {
+        let plan = || Plan {
+            locations: Locations { home: "/fixture".into(), config: "/fixture/config".into(), dest: "/fixture/nexus".into() },
+            rows: vec![], skipped: 0, review: "same-fingerprint".into(), source_profile: None,
+        };
+        let old_token = Reviewed::new(plan(), true, "request-1").token;
+        let manual = Reviewed::new(plan(), false, "request-2");
+        let token = manual.token.clone();
+        let mut service = Service::default();
+        service.reviewed = Some(manual);
+        assert!(service.review_mode(&[json!(&old_token)]).is_err());
+        assert!(service.take_review(&old_token).is_err());
+        assert!(!service.review_mode(&[json!(&token)]).unwrap());
+        assert_eq!(service.take_review(&token).unwrap().review, "same-fingerprint");
+        assert!(service.take_review(&token).is_err());
+    }
+}

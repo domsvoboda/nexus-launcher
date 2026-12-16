@@ -57,7 +57,7 @@ fn read_record(dir: &File, owner: u32) -> io::Result<Limit> {
     let meta = file.metadata()?;
     if !meta.is_file()
         || meta.uid() != owner
-        || meta.mode() & 0o077 != 0
+        || meta.mode() & 0o022 != 0
         || meta.nlink() != 1
         || meta.len() > 32
     {

@@ -1,0 +1,41 @@
+name: Account & Store
+description: Report a sign-in, purchase, library access, download, or game installation problem.
+title: "[Bug] "
+body:
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Which step failed?
+      options:
+        - Signing in
+        - Browsing the Store
+        - Accessing a game in the library
+        - Downloading, installing, or updating a game
+        - Other or not sure
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Include the exact error code or message and the game and edition, if relevant. If access is missing, say whether it is a purchase or a subscription benefit.
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: Launcher version and Linux setup
+      description: Include your Nexus version and Linux distribution or SteamOS version.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Backend diagnostic log
+      description: >-
+        Reproduce the issue, then use Open diagnostic log in the Nexus Backend section of Settings.
+        Paste the relevant lines or attach a reviewed copy. If the log cannot be opened, explain why and attach the report from
+        Settings → Advanced → Diagnostic report → Export report instead. Remove emails, account IDs, sign-in or device codes,
+        tokens, and purchase details before sharing. A screenshot alone is not enough.
+    validations:
+      required: true

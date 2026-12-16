@@ -9,6 +9,20 @@ fn auth(store: Option<&str>, player: Option<&str>) -> Value {
 }
 
 #[test]
+fn logout_uses_the_atomic_account_command_or_only_legacy_role_commands() {
+    let both = Roles::observed(&auth(Some("store"), Some("player"))).unwrap();
+    let store = Roles::observed(&auth(Some("store"), None)).unwrap();
+    let player = Roles::observed(&auth(None, Some("player"))).unwrap();
+    let old = "Options:\n      --device  Remove device license\n      --player  Sign out the player\n";
+    let new = format!("{old}      --accounts  Keep device registration\n");
+    assert_eq!(Mode::Device.sdk_actions(&both, &new).unwrap(), vec![&["logout", "--accounts"][..]]);
+    assert_eq!(Mode::Device.sdk_actions(&both, old).unwrap(), vec![&["logout", "--player"][..], &["logout"][..]]);
+    assert_eq!(Mode::Device.sdk_actions(&store, old).unwrap(), vec![&["logout"][..]]);
+    assert_eq!(Mode::Device.sdk_actions(&player, old).unwrap(), vec![&["logout", "--player"][..]]);
+    assert!(Mode::Device.sdk_actions(&both, "      --device  Remove device license").is_err());
+}
+
+#[test]
 fn logout_validates_exact_store_and_player_before_any_change() {
     let expected = Roles::request(&[json!("inert store"), json!("inert player")]).unwrap();
     let never = || panic!("No file or SDK action may follow a stale scope");
@@ -90,7 +104,7 @@ fn logout_retires_an_inert_cache_before_the_exact_sdk_action_and_verifies_both_r
                     "-I",
                     "-B",
                     "-c",
-                    "import sys; assert sys.argv[1:] == ['logout', '--device']",
+                    "import sys; assert sys.argv[1:] == ['logout', '--accounts']",
                 ])
                 .args(Mode::Device.sdk_args())
                 .stdout(Stdio::piped());

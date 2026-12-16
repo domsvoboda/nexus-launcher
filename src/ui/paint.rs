@@ -142,6 +142,7 @@ pub fn paint(ctrl: &mut Controller, ui: &App) {
     ctrl.pad_mode=ui.get_pad();
     ui.global::<crate::generated::Focus>().set_pad(ctrl.pad_mode);
     ui.set_page(ctrl.page.clone().into());
+    if ctrl.page == "release-notes" { super::release_notes::paint(ctrl, ui); }
     ui.set_social_open(ctrl.social_open);
     ui.set_expanded_profile(ctrl.social_open && ctrl.expanded_profile && ctrl.social.tab == "profile");
     ui.set_notifications_open(ctrl.notifications_open);
@@ -185,7 +186,7 @@ pub fn paint(ctrl: &mut Controller, ui: &App) {
     let bottom = vec![NavRow {
         key: "settings".into(),
         label: t.t("ui.settings_74a883a").into(),
-        active: ctrl.page == "settings",
+        active: matches!(ctrl.page.as_str(), "settings" | "release-notes"),
         focus_id: 1104,
     }];
     ui.set_nav(sync_model(ui.get_nav(), nav));
@@ -1833,6 +1834,7 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     }).collect();
     ui.set_settings_controller_defaults(sync_model(ui.get_settings_controller_defaults(), controller_rows));
     ui.set_settings_launcher_version(env!("CARGO_PKG_VERSION").into());
+    ui.set_settings_release_notes_label(t.text_cs("What's new", "Co je nového").into());
     let overline = t.t("auth.store_account");
     ui.set_settings_account_overline(overline.into());
     let account_name = if auth.player.is_some() { auth.username.as_deref() }
@@ -1933,7 +1935,7 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     ui.set_settings_backend_block(backend.block_reason().map(|reason| t.text(reason)).unwrap_or_default().into());
     let component_updates=ctrl.implemented("component-updates-plan");
     ui.set_settings_backend_check(t.t("ui.check_for_updates_f26f327").into());
-    ui.set_settings_backend_check_enabled(if component_updates {ctrl.can_check_component_updates()} else {ctrl.can_check_backend_packages()});
+    ui.set_settings_backend_check_enabled(if component_updates {ctrl.can_check_backend_release()} else {ctrl.can_check_backend_packages()});
     ui.set_settings_backend_check_busy(ctrl.backend_release_check_pending());
     ui.set_settings_backend_update_visible(ctrl.pending_backend_update().is_some());
     ui.set_settings_backend_update_enabled(ctrl.backend_update_enabled());
@@ -2015,6 +2017,14 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     ui.set_settings_runtime_families(sync_control_rows(ui.get_settings_runtime_families(),families,|a,b|
         a.id == b.id && a.install_label == b.install_label));
     ui.set_settings_storage_title(t.text_cs("Advanced", "Pokročilé").into());
+    ui.set_settings_save_import_visible(ctrl.implemented(crate::core_save_import::PREVIEW)
+        && ctrl.implemented(crate::core_save_import::APPLY));
+    ui.set_settings_save_import_enabled(ctrl.can_review_save_import() && !ui.get_booting());
+    ui.set_settings_save_import_label(t.text_cs("Import saved data", "Importovat uložená data").into());
+    ui.set_settings_save_import_help(t.text_cs(
+        "Check for saves from the previous Electron launcher before copying anything.",
+        "Najde uložená data z předchozího launcheru v Electronu. Než se cokoli zkopíruje, zobrazí se náhled.",
+    ).into());
     ui.set_settings_install_root_label(t.t("ui.default_game_location_5e830cb").into());
     ui.set_settings_market_label(t.text_cs("Store region", "Region obchodu").into());
     ui.set_settings_market_help(t.text_cs("Controls which Microsoft Store catalog Nexus uses. Keep neutral unless you need a specific region, such as US or GB (UK).", "Určuje katalog Microsoft Store. Nech neutral, pokud nepotřebuješ konkrétní region, třeba US nebo GB (Spojené království).").into());
@@ -2041,7 +2051,7 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
         let status = match &shortcut.status {
             Status::Waiting => t.text("Approve the shortcut in your desktop settings."),
             Status::Active(key) => format!("{}: {key}", t.text("Global shortcut")),
-            Status::Unassigned => t.text("No key was assigned. Use Change in desktop."),
+            Status::Unassigned => t.text_cs("No shortcut is assigned.", "Zkratka není nastavená."),
             Status::Failed if shortcut.opted_in() => t.text("Shortcut could not be restored. Turn it off and back on to retry."),
             Status::Failed => t.text("The desktop did not enable the shortcut. Check permissions and retry."),
             Status::Stopping => t.text("Closing the desktop shortcut session…"),
@@ -2056,24 +2066,26 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
             },
         };
         let save = available && shortcut.draft.is_some() && shortcut.can_record() && !shortcut.recording;
-        let status = if save { t.text("Save to request the recorded shortcut.") } else { status };
+        let status = if save { t.text_cs("Save to apply the recorded shortcut.", "Uložením použiješ nahranou zkratku.") } else { status };
         ui.set_settings_guide_shortcut_status(if shortcut.preference_problem || shortcut.side_save_failed { format!("{status} {}", t.text("Preference could not be saved.")) } else { status }.into());
-        ui.set_settings_guide_shortcut_label(t.t("settings.guide_save").into());
+        ui.set_settings_guide_shortcut_label(t.text_cs("Save shortcut", "Uložit zkratku").into());
         ui.set_settings_guide_shortcut_enabled(save);
         ui.set_settings_guide_on(shortcut.enabled());
         ui.set_settings_guide_switch_enabled(available && shortcut.status != Status::Stopping && !shortcut.recording);
         ui.set_settings_guide_recording(shortcut.recording);
         ui.set_settings_guide_controls_label(t.t("settings.guide_controls").into());
         ui.set_settings_guide_keyboard_label(t.t("settings.guide_shortcut").into());
-        ui.set_settings_guide_keyboard_help(t.t("settings.guide_shortcut_help").into());
+        ui.set_settings_guide_keyboard_help(if shortcut.desktop_editor {
+            t.text_cs("Your desktop manages this shortcut. Confirm the change in its settings.", "Zkratku spravuje pracovní prostředí. Změnu potvrď v jeho nastavení.")
+        } else {
+            t.text_cs("Press a new key combination, then save it here.", "Stiskni novou kombinaci kláves a ulož ji tady.")
+        }.into());
         ui.set_settings_guide_side_label(t.t("settings.guide_side").into());
         ui.set_settings_guide_side_value(t.t(if shortcut.side == crate::native_overlay::Side::Right { "settings.guide_right" } else { "settings.guide_left" }).into());
         ui.set_settings_guide_side_enabled(available && !shortcut.recording);
-        ui.set_settings_guide_shortcut_binding(if shortcut.recording { t.text("Press a shortcut, or Esc to cancel") } else { shortcut.binding().to_owned() }.into());
-        ui.set_settings_guide_shortcut_record(t.text(if shortcut.recording { "Cancel" } else { "Record" }).into());
-        ui.set_settings_guide_shortcut_record_enabled(available && shortcut.can_record());
-        ui.set_settings_guide_shortcut_desktop_visible(available && !shortcut.recording && matches!(shortcut.status, Status::Active(_) | Status::Unassigned));
-        ui.set_settings_guide_shortcut_desktop_label(t.text("Change in desktop").into());
+        ui.set_settings_guide_shortcut_binding(if shortcut.recording { t.text("Press a shortcut, or Esc to cancel") } else if shortcut.binding().is_empty() { t.text_cs("Not assigned", "Nenastavená") } else { shortcut.binding().to_owned() }.into());
+        ui.set_settings_guide_shortcut_record(if shortcut.recording { t.text_cs("Cancel", "Zrušit") } else { t.text_cs("Change shortcut", "Změnit zkratku") }.into());
+        ui.set_settings_guide_shortcut_record_enabled(available && (shortcut.can_record() || shortcut.can_edit_on_desktop()));
     }
     ui.set_settings_verbose_label(t.t("ui.verbose_game_logs_58e750b").into());
     ui.set_settings_verbose_help(t.text("Applies to the next game launch. The launcher keeps only summarized diagnostics.").into());

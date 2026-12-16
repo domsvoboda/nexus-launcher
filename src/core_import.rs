@@ -250,11 +250,21 @@ fn previous_preferences(game: &mut Value) -> io::Result<()> {
 }
 
 pub(crate) fn legacy_profile(config: &Path) -> io::Result<Option<File>> {
+    open_legacy_profile(config, 0o022)
+}
+
+pub(crate) fn legacy_save_profile(config: &Path) -> io::Result<Option<File>> {
+    // Electron created its profile using the user's umask. Only the read-only
+    // save source may use this policy; applying still checks the exact source.
+    open_legacy_profile(config, 0o002)
+}
+
+fn open_legacy_profile(config: &Path, forbidden: u32) -> io::Result<Option<File>> {
     let owner = fs::metadata("/proc/self")?.uid();
     let path = config.join("xodus-nexus");
     let result = crate::core::descend(directory(Path::new("/"))?, path.strip_prefix("/").map_err(|_| invalid("Invalid previous profile location"))?, None);
     match result {
-        Ok(dir) if dir.metadata()?.uid() == owner && dir.metadata()?.mode() & 0o022 == 0 => Ok(Some(dir)),
+        Ok(dir) if dir.metadata()?.uid() == owner && dir.metadata()?.mode() & forbidden == 0 => Ok(Some(dir)),
         Ok(_) => Err(invalid("Previous Nexus preferences could not be safely read.")),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(err),
@@ -272,9 +282,11 @@ pub(crate) fn legacy_state(profile: &File) -> io::Result<Option<Value>> {
         Err(error) => return Err(error),
     };
     let info = file.metadata()?;
+    let shared_source = profile.metadata()?.mode() & 0o020 != 0;
     if !info.is_file()
         || info.uid() != fs::metadata("/proc/self")?.uid()
         || info.mode() & 0o022 != 0
+        || shared_source && info.nlink() != 1
         || info.len() > 16 * 1024 * 1024
     {
         return Err(invalid("Previous Nexus preferences could not be safely read. Existing prefixes and saves were preserved."));
@@ -582,7 +594,8 @@ mod executable_lookup_tests {
         let dir = directory(&path).unwrap();
         let uid = dir.metadata().unwrap().uid();
         assert_eq!(crate::core_install_state::verified_game(&dir, "AAA000000001", uid).unwrap().1, "Binaries/Win64/Shipping.exe");
-        assert!(crate::core_folders::projection("protected", &path, &dir).is_err());
+        let opened = crate::core_folders::projection("owned", &path, &dir).unwrap();
+        assert_eq!(opened["inode"], dir.metadata().unwrap().ino().to_string());
         assert_eq!(dir.metadata().unwrap().mode() & 0o777, 0o775);
         assert_eq!(fs::metadata(&exe).unwrap().mode() & 0o777, 0o664);
 

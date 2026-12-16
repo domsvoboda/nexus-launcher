@@ -25,9 +25,9 @@ use std::{
     thread::JoinHandle,
     time::{Duration, Instant},
 };
-pub(crate) const VERSION: &str = "14.44.35211.0";
-const SHA: &str = "cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b";
-const URL: &str = "https://download.visualstudio.microsoft.com/download/pr/bd1c8d9d-ba95-4eee-bc6e-df1fcc876373/CC0FF0EB1DC3F5188AE6300FAEF32BF5BEEBA4BDD6E8E445A9184072096B713B/VC_redist.x64.exe";
+pub(crate) const VERSION: &str = "14.52.37025.0";
+const SHA: &str = "7aca0477c32519e54d888102ecf02495c8c05f83d61858a73bf75958ddc29835";
+const URL: &str = "https://download.visualstudio.microsoft.com/download/pr/c5d455ba-0384-409f-a5c4-c8faba4b0205/7ACA0477C32519E54D888102ECF02495C8C05F83D61858A73BF75958DDC29835/VC_redist.x64.exe";
 const MAX_INSTALLER: u64 = 64 * 1024 * 1024;
 const SECTION: &str = "Software\\\\Microsoft\\\\VisualStudio\\\\14.0\\\\VC\\\\Runtimes\\\\x64";
 fn check(cancel: &AtomicBool) -> io::Result<()> {
@@ -163,19 +163,43 @@ fn installed_for_context(context: &crate::core_runtime::Context) -> io::Result<O
     }
     installed(&context.paths.compatibility)
 }
-pub(crate) fn encrypted_prerequisite(game: &Path) -> io::Result<bool> {
+pub(crate) fn x64_prerequisite(game: &Path) -> io::Result<bool> {
     let root = directory(game)?;
     let Some(xml) = crate::core_import::xml(&root, "MicrosoftGame.config")? else {
         return Ok(false);
     };
     let doc = roxmltree::Document::parse(&xml)
         .map_err(|_| invalid("The game dependency manifest is invalid"))?;
-    if !doc.descendants().any(|n| {
-        n.is_element()
-            && n.tag_name().name() == "KnownDependency"
+    let is_vc14 = |n: roxmltree::Node<'_, '_>| {
+        n.has_tag_name("KnownDependency")
             && n.attribute("Name")
                 .is_some_and(|v| v.eq_ignore_ascii_case("VC14"))
-    }) {
+    };
+    let mut registrations = doc.root_element().children().filter(|n| n.has_tag_name("DesktopRegistration"));
+    if let Some(desktop) = registrations.next() {
+        if registrations.next().is_some() {
+            return Ok(false);
+        }
+        let mut architectures = desktop.children().filter(|n| n.has_tag_name("ProcessorArchitecture"));
+        if let Some(architecture) = architectures.next() {
+            let mut contents = architecture.children().filter(|n| !n.is_comment());
+            let x64 = contents.next().filter(|n| n.is_text()).and_then(|n| n.text())
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("x64"));
+            if architectures.next().is_some()
+                || !x64 || contents.next().is_some()
+            {
+                return Ok(false);
+            }
+            if desktop.children().filter(|n| n.has_tag_name("DependencyList"))
+                .flat_map(|list| list.children()).any(is_vc14)
+            {
+                return Ok(true);
+            }
+        }
+    }
+    // Older packages may not declare a desktop architecture. Keep the existing
+    // evidence path for a declared VC14 dependency with an encrypted x64 redist.
+    if !doc.descendants().any(is_vc14) {
         return Ok(false);
     }
     let file = open_windows_package_path(&root, "Engine/Extras/Redist/en-us/vc_redist.x64.exe",
@@ -203,7 +227,7 @@ fn automatic_install_needed(required: bool, installed: Option<&str>, borrowed_do
 /// Determine whether this is a game with a known x64 prerequisite. Validate the
 /// existing (possibly staged) prefix before bootstrap, without preparing it.
 pub(crate) fn automatic_prerequisite(game:&Path, context:&crate::core_runtime::Context, borrowed_download:bool) -> io::Result<bool> {
-    let required = encrypted_prerequisite(game)?;
+    let required = x64_prerequisite(game)?;
     if required {
         automatic_install_needed(true, installed_for_context(context)?.as_deref(), borrowed_download)?;
     }
@@ -255,9 +279,9 @@ fn cloud_status(runtime:&crate::core_runtime::Resolved,service:impl FnOnce()->bo
 }
 fn runtime_options(context:&crate::core_runtime::Context, path:&Path, shared_play:bool) -> io::Result<Value> {
     let current=installed_for_context(context)?;
-    let required=automatic_install_needed(encrypted_prerequisite(path)?,current.as_deref(),false)?;
+    let required=automatic_install_needed(x64_prerequisite(path)?,current.as_deref(),false)?;
     Ok(json!({"vcStatus":if current.as_deref().is_some_and(|v|at_least(v,VERSION)){"ready"}else{"needs-runtime"},"vcInstall":true,"vcVersion":current,"vcRequiredVersion":VERSION,"vcBlocksPlay":required&&!shared_play,"vcAutoInstall":required&&shared_play,
-         "vcReason":if required&&!shared_play{Some("The package prerequisite is encrypted. Install / update VC++ in this game's existing Proton prefix before playing.")}else{None},
+         "vcReason":if required&&!shared_play{Some("Install / update the required Microsoft VC++ x64 runtime in this game's existing Proton prefix before playing.")}else{None},
          "cloudSaves":false,"cloudReason":"Manual cloud-save preview is not available."}))
 }
 // Reserve the operation before its first asynchronous step. These commands may

@@ -2,7 +2,7 @@
 use crate::{core::{invalid,profile_directory},core_account,core_entitlements};
 use chrono::{DateTime,SecondsFormat,Utc};
 use serde_json::{json,Value};
-use std::{fs,io::{self,Read},os::unix::fs::MetadataExt,path::Path,sync::{Arc,atomic::{AtomicBool,Ordering}},thread::JoinHandle,time::{Duration,Instant}};
+use std::{fs,io::{self,Read},os::unix::{fs::MetadataExt,process::CommandExt},path::Path,sync::{Arc,atomic::{AtomicBool,Ordering}},thread::JoinHandle,time::{Duration,Instant}};
 
 pub(crate) const READ:&str="offline-permissions";
 pub(crate) const SET:&str="set-offline-permissions";
@@ -39,30 +39,43 @@ fn query(cancel:&AtomicBool,assert_owner:impl Fn()->io::Result<()>,read:impl FnO
     parse(&bytes,Utc::now())
 }
 
-fn run(profile:&Path,account:&str,cancel:&AtomicBool,background:bool)->io::Result<Value> {
+fn run(profile:&Path,account:&str,cancel:&AtomicBool,background:bool)->io::Result<(Value,Option<crate::core_offline_cache::ActiveMarker>)> {
     check(cancel)?;
     let uid=fs::metadata("/proc/self")?.uid();
     let lease=profile_directory(profile,uid).map_err(|_|invalid("Sign in before checking offline permissions"))?;
-    lease.try_lock().map_err(|_|io::Error::new(io::ErrorKind::WouldBlock,"Finish the active launcher operation, then refresh offline permissions"))?;
-    if background && (!crate::core_offline_cache::Cache::under_lease(profile,&lease)?.has_generation()?
+    // A status read never takes the profile lease. The cache observation is
+    // applied later, under the lease, by the Core loop when the profile is idle.
+    let cache=crate::core_offline_cache::Cache::under_lease(profile,&lease)?;
+    if background && (!cache.has_generation()?
         || core_account::provider_status(profile)["availability"]!="ready") {
-        return Ok(Value::Null);
+        return Ok((Value::Null,None));
     }
+    let observed=cache.active_marker()?;
     check(cancel)?;
     let backend=core_account::cli(uid).map_err(|_|invalid("The native backend could not be verified"))?;
-    let mut status=read_under_lease(profile,&lease,account,&backend,cancel,
-        Duration::from_secs(if background {8} else {45}))?;
-    if background {return Ok(status); }
+    let mut status=read_with_lease(profile,&lease,account,&backend,cancel,
+        Duration::from_secs(if background {8} else {45}),false)?;
+    if background {return Ok((status,observed)); }
     status["launchSupported"]=compatible_runtime(profile).into();
-    Ok(status)
+    Ok((status,observed))
 }
 
 pub(crate) fn read_under_lease(profile:&Path,lease:&std::fs::File,account:&str,backend:&std::fs::File,
         cancel:&AtomicBool,timeout:Duration)->io::Result<Value> {
+    read_with_lease(profile,lease,account,backend,cancel,timeout,true)
+}
+
+/// A status read holds no profile lock and does not write the cache. The
+/// account scope is asserted before and after the SDK answers. A permission
+/// change keeps the lease and updates the cache here.
+fn read_with_lease(profile:&Path,lease:&std::fs::File,account:&str,backend:&std::fs::File,
+        cancel:&AtomicBool,timeout:Duration,hold:bool)->io::Result<Value> {
     let scope=scope(profile,lease,account)?;
     let status=query(cancel,&scope,||read_sdk(profile,backend,None,cancel,timeout))?;
-    check(cancel)?;
-    crate::core_offline_cache::Cache::under_lease(profile,lease)?.observe_designation(account,status["enabled"]==true)?;
+    if hold {
+        check(cancel)?;
+        crate::core_offline_cache::Cache::under_lease(profile,lease)?.observe_designation(account,status["enabled"]==true)?;
+    }
     Ok(status)
 }
 
@@ -90,10 +103,38 @@ fn scope<'a>(profile:&'a Path,lease:&'a fs::File,account:&'a str)->io::Result<im
 fn sdk_args(enabled:Option<bool>)->Vec<&'static str> {
     let mut args=vec!["offline-pc"];
     if let Some(enabled)=enabled {args.extend(["--set",if enabled {"true"} else {"false"},"--confirm"]);}
+    else {args.push("--read-only");}
     args
 }
 
+fn offline_pc_read_only_capability(help:&[u8])->Option<bool> {
+    let text=std::str::from_utf8(help).ok()?;
+    let mut usage=false;
+    let mut flag=false;
+    let mut capability=false;
+    for line in text.lines().map(|line|line.trim_end_matches('\r')) {
+        usage |= matches!(line,"Usage: xodus-cli offline-pc [OPTIONS]"|"Usage: offline-pc [OPTIONS]");
+        flag |= line.split_whitespace().next()==Some("--read-only");
+        capability |= line=="Nexus capabilities: offline-pc-read-only-v1";
+    }
+    (usage && flag==capability).then_some(capability)
+}
+
+fn supports_read_only(profile:&Path,backend:&fs::File,cancel:&AtomicBool)->io::Result<()> {
+    let mut command=core_account::portable_command(profile,backend);
+    // Keep executing the verified descriptor, but give Clap a stable help name.
+    command.arg0("xodus-cli");
+    let help=core_account::read_bounded_until_cancelled(command.args(["offline-pc","--help"]),16*1024,Duration::from_secs(3),||cancel.load(Ordering::Acquire))
+        .map_err(|error|if error.kind()==io::ErrorKind::Interrupted {interrupted()} else {invalid("The native backend could not be verified")})?;
+    match offline_pc_read_only_capability(&help) {
+        Some(true)=>Ok(()),
+        Some(false)=>Err(invalid("The installed Nexus Backend is too old for read-only offline permission checks. Update Nexus Backend in Settings, then try again.")),
+        None=>Err(invalid("The native backend could not be verified")),
+    }
+}
+
 fn read_sdk(profile:&Path,backend:&fs::File,enabled:Option<bool>,cancel:&AtomicBool,timeout:Duration)->io::Result<Vec<u8>> {
+    supports_read_only(profile,backend,cancel)?;
     let mut command=core_account::portable_command(profile,backend);
     let result=core_account::read_bounded_until_cancelled(command.args(sdk_args(enabled)),LIMIT,timeout,||cancel.load(Ordering::Acquire));
     result.map_err(|error|if error.kind()==io::ErrorKind::Interrupted {interrupted()} else if enabled.is_some() {
@@ -164,8 +205,17 @@ pub(crate) struct Check {
     account:String,
     change:Option<bool>,
     cancel:Arc<AtomicBool>,
+    observation:Arc<std::sync::Mutex<Option<ObservedDesignation>>>,
     worker:Option<JoinHandle<io::Result<Value>>>,
 }
+
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub(crate) struct ObservedDesignation {
+    pub(crate) account:String,
+    pub(crate) enabled:bool,
+    pub(crate) cache:Option<crate::core_offline_cache::ActiveMarker>,
+}
+
 impl Check {
     pub(crate) fn start(profile:&Path,request:Option<&str>,account:&str)->io::Result<Self> {
         Self::start_with(profile,request,account,None)
@@ -177,21 +227,32 @@ impl Check {
         let profile=profile.to_owned();let expected=account.to_owned();
         let cancel=Arc::new(AtomicBool::new(false));let signal=cancel.clone();
         let background=request.is_none();
+        let observation=Arc::new(std::sync::Mutex::new(None));
+        let observed=observation.clone();
         let worker=std::thread::Builder::new().name("nexus-offline-status".into()).spawn(move||match desired {
             Some(enabled)=>change(&profile,&expected,enabled,&signal),
-            None=>run(&profile,&expected,&signal,background),
+            None=>{
+                let result=run(&profile,&expected,&signal,background);
+                if let Ok((status,marker))=&result {
+                    if let Some(enabled)=status["enabled"].as_bool() {
+                        if let Ok(mut slot)=observed.lock() {*slot=Some(ObservedDesignation{account:expected.clone(),enabled,cache:marker.clone()});}
+                    }
+                }
+                result.map(|(status,_)|status)
+            }
         })?;
-        Ok(Self{request:request.map(str::to_owned),account:account.into(),change:desired,cancel,worker:Some(worker)})
+        Ok(Self{request:request.map(str::to_owned),account:account.into(),change:desired,cancel,observation,worker:Some(worker)})
     }
     pub(crate) fn ready(&self)->bool {self.worker.as_ref().is_some_and(|work|work.is_finished())}
     pub(crate) fn cancel(&self) {self.cancel.store(true,Ordering::Release);}
     pub(crate) fn current(&self,auth:&Value)->bool {owner(auth)==Some(self.account.as_str())}
     pub(crate) fn changing(&self)->bool {self.change.is_some()}
     pub(crate) fn background(&self)->bool {self.request.is_none()}
-    pub(crate) fn finish(mut self,auth:&Value)->(Option<String>,io::Result<Value>) {
+    pub(crate) fn finish(mut self,auth:&Value)->(Option<String>,io::Result<Value>,Option<ObservedDesignation>) {
         let result=self.worker.take().unwrap().join().unwrap_or_else(|_|Err(invalid("Offline-permission check could not be completed")));
         let result=if self.current(auth) {result} else {Err(invalid("The Store account changed. Check offline permissions again."))};
-        (std::mem::take(&mut self.request),result)
+        let observed=if result.is_ok() {self.observation.lock().ok().and_then(|mut slot|slot.take())} else {None};
+        (std::mem::take(&mut self.request),result,observed)
     }
 }
 impl Drop for Check {

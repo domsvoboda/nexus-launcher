@@ -24,7 +24,7 @@ pub(crate) fn configured(dir: Option<&File>, owner: u32, settings: &Value) -> io
             .open(beneath(dir).join(FILE)) {
             Ok(file) => {
                 let info = file.metadata()?;
-                if !info.is_file() || info.uid() != owner || info.mode() & 0o077 != 0
+                if !info.is_file() || info.uid() != owner || info.mode() & 0o022 != 0
                     || info.nlink() != 1 || info.len() > RECORD_LIMIT {
                     return Err(invalid("Unsafe download speed limit record"));
                 }

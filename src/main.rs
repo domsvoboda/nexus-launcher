@@ -116,6 +116,7 @@ mod core_runtime_release;
 mod core_runtime_archive;
 mod core_runtime_import;
 mod core_components;
+mod release_notes;
 mod core_backend_release;
 mod core_managed_backend;
 mod core_launcher_release;
@@ -151,6 +152,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(platform::browser_chooser::entry());
     }
     app_paths::initialize(false)?;
+    core_launcher_release::initialize_image(mode.as_deref() == Some(std::ffi::OsStr::new("--rust-core")));
     if mode.as_deref() == Some(std::ffi::OsStr::new("--rust-core")) {
         let profile = args.next().ok_or("Rust Core requires an isolated profile")?;
         if args.next().is_some() { return Err("Unexpected Rust Core argument".into()); }

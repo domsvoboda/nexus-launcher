@@ -1,5 +1,5 @@
 //! Small disposable UI cache. Not a source of entitlement or launch state.
-use crate::core::{beneath, descend, profile_directory};
+use crate::core::{beneath, descend_game_data, profile_directory, GAME_DATA_FORBIDDEN};
 use sha2::{Digest, Sha256};
 use std::{fs::{self, File, OpenOptions}, io::{self, Read, Write}, os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt}, path::Path, time::{Duration,SystemTime}};
 
@@ -11,9 +11,7 @@ fn directory(profile:&Path, create:bool)->io::Result<File> {
             Ok(())=>(), Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>(), Err(e)=>return Err(e),
         }
     }
-    let dir=descend(root,Path::new("surface-cache-v1"),Some(uid))?;
-    if dir.metadata()?.mode()&0o077!=0 {return Err(io::Error::other("Cache must be private"));}
-    Ok(dir)
+    descend_game_data(root,Path::new("surface-cache-v1"),uid)
 }
 
 // Fixed slots bound both the directory size and bytes on disk. The exact key
@@ -43,7 +41,7 @@ pub(crate) fn read(profile:&Path, kind:&str,key:&str,slots:u8,max:usize,ttl:Dura
             Err(_)=>continue,
         };
         let Ok(meta)=file.metadata() else {continue;};
-        if !meta.is_file() || meta.nlink()!=1 || meta.uid()!=uid || meta.mode()&0o077!=0
+        if !meta.is_file() || meta.nlink()!=1 || meta.uid()!=uid || meta.mode()&GAME_DATA_FORBIDDEN!=0
             || meta.len()<32 || meta.len()>32+max as u64 {continue;}
         let mut stamp=[0;32];
         if file.read_exact(&mut stamp).is_err() {continue;}
@@ -98,6 +96,23 @@ fn fast_surface_cache_reopens_exact_scope_and_refuses_collisions() {
     assert!(get("player-one",100,Duration::ZERO).is_none());
     write(&profile,"history","player-two",1,b"other account").unwrap();
     assert!(get("player-one",100,Duration::from_secs(60)).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn ordinary_cache_modes_are_accepted_without_following_symlinks() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_root, profile) = test_profile();
+    write(&profile, "history", "key", 1, b"card").unwrap();
+    let dir = profile.join("surface-cache-v1");
+    let entry = dir.join("history-00");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o775)).unwrap();
+    fs::set_permissions(&entry, fs::Permissions::from_mode(0o664)).unwrap();
+    let get = || read(&profile, "history", "key", 1, 100, Duration::from_secs(60));
+    assert_eq!(get().as_deref(), Some(&b"card"[..]));
+    fs::rename(&entry, dir.join("another")).unwrap();
+    std::os::unix::fs::symlink(dir.join("another"), &entry).unwrap();
+    assert!(get().is_none());
 }
 
 #[cfg(test)]

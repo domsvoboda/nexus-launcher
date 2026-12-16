@@ -885,10 +885,19 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("[nexus] The launcher update could not be installed: {error}");
                 // Reopen the current executable; the pending update can be
                 // reviewed again and the previous file was not discarded.
-                current
+                current.clone()
             }
         };
+        let restart_image = crate::app_paths::APPIMAGE && binary != current;
         let mut restart=std::process::Command::new(binary);
+        if restart_image {
+            // Let the new outer AppImage runtime set its own mount environment.
+            if std::env::var_os("APPDIR").as_deref().map(Path::new).and_then(Path::file_name)
+                .is_some_and(|name| name.as_encoded_bytes().starts_with(b"appimage_extracted_")) {
+                restart.arg("--appimage-extract-and-run");
+            }
+            for key in ["APPIMAGE", "APPDIR", "ARGV0", "OWD", "TARGET_APPIMAGE"] { restart.env_remove(key); }
+        }
         // The new UI reads its saved setting again, even if the running UI
         // had a different override and the user has restored System default.
         if scale_override.is_some() {
@@ -1211,6 +1220,10 @@ impl Host {
     }
 
     fn tick(&self, ui: &App) {
+        {
+            let mut controller = self.controller.borrow_mut();
+            if controller.release_notes.poll() && controller.page == "release-notes" { controller.paint(ui); }
+        }
         if std::mem::take(&mut self.controller.borrow_mut().component_restart_requested) && self.component_restart_allowed
             && self.has_child.get() && !self.close_requested.get() {
             self.component_restart.set(true);

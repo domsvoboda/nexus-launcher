@@ -1,0 +1,40 @@
+name: Launcher Bug
+description: Report a launcher install, update, startup, UI, or controller problem.
+title: "[Bug] "
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where did it happen?
+      options:
+        - Installing or updating Nexus
+        - Opening Nexus
+        - Using the launcher
+        - Other or not sure
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Explain what you did, what you expected, and what happened instead. Include the exact error if one appeared.
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: Launcher version and Linux setup
+      description: Include your Nexus version, Linux distribution or SteamOS version, and how you installed Nexus, if known.
+      placeholder: "Nexus 0.6.1, Ubuntu 24.04, AppImage"
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostic report or startup log
+      description: >-
+        Reproduce the issue, then go to Settings → Advanced → Diagnostic report → Export report.
+        Attach the report here. If Nexus cannot open, paste the relevant terminal output instead.
+        Review the report or output for private information before sharing it.
+    validations:
+      required: true

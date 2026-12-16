@@ -421,9 +421,9 @@ impl Controller {
             return;
         }
         let description = self.lang.text("Open or close Nexus Overlay");
-        if self.guide_shortcut.draft.is_some() && (apply || !self.guide_shortcut.enabled()) {
+        if apply {
             self.guide_shortcut.apply_recorded(description);
-        } else if !apply {
+        } else {
             self.guide_shortcut.toggle(description);
         }
         self.paint(ui);
@@ -470,26 +470,19 @@ impl Controller {
         self.guide_shortcut.set_side(side);
         self.paint(ui);
     }
-    pub(super) fn record_guide_shortcut(&mut self, ui: &App, ready: bool) {
+    pub(super) fn change_guide_shortcut(&mut self, ui: &App, ready: bool) {
         if ready
             && self.page == "settings"
             && self.dialog.is_none()
             && self.picker.is_none()
             && self.guide_shortcut_available()
-            && self.guide_shortcut.can_record()
         {
-            self.guide_shortcut.recording = !self.guide_shortcut.recording;
-            self.paint(ui);
-        }
-    }
-    pub(super) fn edit_guide_shortcut_on_desktop(&self, ready: bool) {
-        if ready
-            && self.page == "settings"
-            && self.dialog.is_none()
-            && self.picker.is_none()
-            && !self.guide_shortcut.recording
-        {
-            self.guide_shortcut.configure_desktop();
+            if self.guide_shortcut.can_edit_on_desktop() {
+                self.guide_shortcut.configure_desktop();
+            } else if self.guide_shortcut.can_record() {
+                self.guide_shortcut.recording = !self.guide_shortcut.recording;
+                self.paint(ui);
+            }
         }
     }
     pub(crate) fn finish_guide_recording(&mut self, ui: &App, binding: Option<String>) {
@@ -497,7 +490,7 @@ impl Controller {
             return;
         }
         self.guide_shortcut.recording = false;
-        if let Some(binding) = binding {
+        if let Some(binding) = binding.filter(|_| self.guide_shortcut.can_record()) {
             self.guide_shortcut.draft = Some(binding);
         }
         self.paint(ui);
@@ -505,6 +498,7 @@ impl Controller {
     pub(crate) fn advance_guide_shortcut(&mut self, ui: &App, connected: bool) {
         let display_changed = connected && self.guide_display.poll();
         let before = self.guide_shortcut.status.clone();
+        let before_editor = self.guide_shortcut.desktop_editor;
         let before_persistence = self.guide_shortcut.preference_problem;
         let available = connected && self.guide_shortcut_available();
         if self.guide_shortcut.recording
@@ -523,6 +517,7 @@ impl Controller {
         }
         if display_changed
             || self.guide_shortcut.status != before
+            || self.guide_shortcut.desktop_editor != before_editor
             || self.guide_shortcut.preference_problem != before_persistence
         {
             self.paint(ui);

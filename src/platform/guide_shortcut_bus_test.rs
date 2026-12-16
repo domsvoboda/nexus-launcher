@@ -201,7 +201,8 @@ fn overlay_hotkey_private_bus_binds_and_delivers_only_the_owned_activation() {
                     "Fixture overlay",
                     "ALT+h",
                     &mail,
-                    &configure
+                    &configure,
+                    false
                 ),
                 drive
             );

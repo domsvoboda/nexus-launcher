@@ -54,9 +54,9 @@ fn registry_and_version_do_not_claim_readiness_from_unrelated_or_invalid_values(
         Some(VERSION)
     );
     assert!(at_least(VERSION, VERSION));
-    assert!(at_least("14.45.0", VERSION));
-    assert!(!at_least("14.42.34433.0", VERSION));
-    assert!(at_least("14.44.35211", VERSION));
+    assert!(at_least("14.53.0", VERSION));
+    assert!(!at_least("14.44.35211.0", VERSION));
+    assert!(at_least("14.52.37025", VERSION));
     for value in [
         "",
         "v14.44.35211.0",
@@ -217,7 +217,7 @@ fn cancelled_before_spawn_and_unsafe_registry_never_modify_save_files() {
     f.preserved();
 }
 #[test]
-fn only_declared_encrypted_package_prerequisites_block_play() {
+fn legacy_package_detection_requires_declared_vc14_and_encrypted_x64_installer() {
     let root = tempfile::Builder::new()
         .prefix("vc-package-check-")
         .tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("private"))
@@ -227,18 +227,48 @@ fn only_declared_encrypted_package_prerequisites_block_play() {
         .path()
         .join("engine/Extras/REDIST/en-US/VC_redist.x64.exe");
     fs::write(&installer, b"encrypted").unwrap();
-    assert!(!encrypted_prerequisite(root.path()).unwrap());
+    assert!(!x64_prerequisite(root.path()).unwrap());
     fs::write(
         root.path().join("MicrosoftGame.config"),
         "<Game><KnownDependency Name=\"VC14\" /></Game>",
     )
     .unwrap();
     fs::create_dir(root.path().join("Engine")).unwrap(); // Exact spelling alone does not make a complete path.
-    assert!(encrypted_prerequisite(root.path()).unwrap());
+    assert!(x64_prerequisite(root.path()).unwrap());
     fs::write(&installer, b"MZoriginal plaintext package installer").unwrap();
-    assert!(!encrypted_prerequisite(root.path()).unwrap());
+    assert!(!x64_prerequisite(root.path()).unwrap());
     fs::write(installer.with_file_name("VC_REDIST.X64.EXE"), b"encrypted").unwrap();
-    assert!(encrypted_prerequisite(root.path()).is_err());
+    assert!(x64_prerequisite(root.path()).is_err());
+}
+#[test]
+fn x64_manifest_dependency_needs_no_bundled_installer() {
+    let root = tempfile::tempdir().unwrap();
+    let manifest = root.path().join("MicrosoftGame.config");
+    let write = |architecture: &str, dependency: &str| {
+        fs::write(&manifest, format!("<Game><DesktopRegistration>{architecture}<DependencyList>{dependency}</DependencyList></DesktopRegistration></Game>")).unwrap();
+    };
+    let x64 = "<ProcessorArchitecture> x64 </ProcessorArchitecture>";
+    let vc14 = r#"<KnownDependency Name="VC14" />"#;
+    write(x64, vc14);
+    assert!(x64_prerequisite(root.path()).unwrap());
+    write(x64, r#"<KnownDependency Name="DirectX" />"#);
+    assert!(!x64_prerequisite(root.path()).unwrap());
+    write("", vc14);
+    assert!(!x64_prerequisite(root.path()).unwrap());
+
+    fs::create_dir_all(root.path().join("Engine/Extras/Redist/en-us")).unwrap();
+    let installer = root.path().join("Engine/Extras/Redist/en-us/vc_redist.x64.exe");
+    for bundled in [false, true] {
+        if bundled {
+            fs::write(&installer, b"encrypted").unwrap();
+        }
+        for architecture in ["x86", "arm64", "neutral", "x64<Other/>arm64", "x64<!-- split -->arm64"] {
+            write(&format!("<ProcessorArchitecture>{architecture}</ProcessorArchitecture>"), vc14);
+            assert!(!x64_prerequisite(root.path()).unwrap(), "{architecture}, bundled: {bundled}");
+        }
+        write(&format!("{x64}<ProcessorArchitecture>x86</ProcessorArchitecture>"), vc14);
+        assert!(!x64_prerequisite(root.path()).unwrap());
+    }
 }
 #[test]
 fn automatic_vc_gate_skips_unproven_and_ready_games_and_refuses_borrowed_download() {
@@ -246,7 +276,7 @@ fn automatic_vc_gate_skips_unproven_and_ready_games_and_refuses_borrowed_downloa
     assert!(!automatic_install_needed(false,None,true).unwrap());
     assert!(!automatic_install_needed(true,Some(VERSION),true).unwrap());
     assert!(!automatic_install_needed(true,Some("15.0.0.0"),false).unwrap());
-    for version in [None, Some("14.42.34433.0")] {
+    for version in [None, Some("14.44.35211.0")] {
         assert!(automatic_install_needed(true,version,false).unwrap());
         assert!(automatic_install_needed(true,version,true).is_err());
     }

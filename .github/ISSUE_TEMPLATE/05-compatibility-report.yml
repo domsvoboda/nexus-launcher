@@ -1,0 +1,40 @@
+name: Compatibility Report
+description: Share a game test result, whether it works, partly works, or does not work.
+title: "[Compatibility] "
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Check the [compatibility list](https://github.com/domsvoboda/nexus-launcher/wiki/Compatibility)
+        first. Use Game Issue instead if you are primarily asking for a specific bug to be fixed.
+  - type: input
+    id: game
+    attributes:
+      label: Game and edition
+      description: Include the game version if you know it.
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result on your setup
+      options:
+        - Works in the modes tested
+        - Partly works
+        - Does not work
+    validations:
+      required: true
+  - type: textarea
+    id: tested
+    attributes:
+      label: What did you test?
+      description: Say how far you got and what actually worked or failed. Distinguish reaching the menu, playing offline, and completing a real online session. Mark untested modes as untested.
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Test setup
+      description: Include the Nexus version, runtime name and version, Linux distribution or SteamOS version, and GPU or Steam Deck model. Note any non-default settings you used.
+    validations:
+      required: true

@@ -31,7 +31,7 @@ fn existing(dir: &File, owner: u32) -> io::Result<Option<File>> {
         Err(e) => return Err(e),
     };
     let m = file.metadata()?;
-    if !m.is_file() || m.uid() != owner || m.mode() & 0o077 != 0 || m.nlink() != 1 || m.len() > LIMIT {
+    if !m.is_file() || m.uid() != owner || m.mode() & 0o022 != 0 || m.nlink() != 1 || m.len() > LIMIT {
         return Err(invalid("Unsafe Library preference"));
     }
     Ok(Some(file))

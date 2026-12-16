@@ -21,6 +21,33 @@ const PREFIX: &str = "rust-install-";
 const RECORD_LIMIT: u64 = 16384;
 const NAMED_BASE_SCHEMA: u64 = 5;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FinalizationFailure { Backend, Folder, GameFiles, AddonFiles, CheckpointJournal, Receipt }
+
+impl std::fmt::Display for FinalizationFailure {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(match self {
+            Self::Backend => "Nexus Backend stopped during finalization before confirming the transfer. The launcher did not mark it installed.",
+            Self::Folder => "The installation folder could not be verified at completion. Check that the selected library is still mounted and accessible.",
+            Self::GameFiles => "The download finished, but the installed game's package or executable did not pass verification.",
+            Self::AddonFiles => "The add-on downloaded, but its package files or link to the base game did not pass verification.",
+            Self::CheckpointJournal => "The game's install checkpoint could not be verified. The downloaded files were kept.",
+            Self::Receipt => "The package was verified, but the launcher could not save the installation record.",
+        })
+    }
+}
+impl std::error::Error for FinalizationFailure {}
+
+impl FinalizationFailure {
+    pub(crate) fn error(self) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, self) }
+    fn classify(self, error: io::Error) -> io::Error {
+        // Keep actionable OS errors, but never expose paths or arbitrary text
+        // from the backend, package or filesystem in the diagnostic report.
+        if matches!(error.raw_os_error(), Some(nix::libc::ENOSPC | nix::libc::EDQUOT | nix::libc::EROFS | nix::libc::EACCES | nix::libc::EPERM))
+            || error.get_ref().is_some_and(|inner| inner.is::<Self>()) { error } else { self.error() }
+    }
+}
+
 fn valid_leaf(leaf: &str) -> bool {
     !leaf.is_empty() && leaf.len() <= 64 && leaf.bytes().all(|ch| ch.is_ascii_alphanumeric() || ch == b'-')
 }
@@ -135,6 +162,10 @@ fn regular_manifest(dir: &File, names: &[&str], owner: u32, limit: u64) -> io::R
 }
 
 pub(crate) fn verified_game(dir: &File, base: &str, owner: u32) -> io::Result<(String,String)> {
+    verified_game_metadata(dir, base, owner).map(|(name, executable, _)| (name, executable))
+}
+
+fn verified_game_metadata(dir: &File, base: &str, owner: u32) -> io::Result<(String, String, Option<String>)> {
     let mut config = String::new();
     regular_manifest(dir,&["MicrosoftGame.config"],owner,128*1024)?.take(128*1024+1).read_to_string(&mut config)?;
     if config.len() > 128*1024 { return Err(invalid("Game definition is too large")); }
@@ -143,9 +174,12 @@ pub(crate) fn verified_game(dir: &File, base: &str, owner: u32) -> io::Result<(S
     if game.tag_name().name() != "Game" { return Err(invalid("Invalid game definition")); }
     let mut ids = game.children().filter(|node|node.has_tag_name("StoreId"));
     if ids.next().and_then(|node|node.text()).map(str::trim) != Some(base) || ids.next().is_some() { return Err(invalid("Installed Store ID does not match the selected base game")); }
-    let name = game.children().find(|node|node.has_tag_name("Identity")).and_then(|node|node.attribute("Name"))
+    let identity = game.children().find(|node| node.has_tag_name("Identity"));
+    let name = identity.and_then(|node| node.attribute("Name"))
         .filter(|name| !name.is_empty() && name.len() <= 200 && name.bytes().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch,b'.'|b'-')))
         .ok_or_else(|| invalid("Invalid game package name"))?;
+    let installed_version = identity.and_then(|node| node.attribute("Version"))
+        .filter(|value| crate::core_game_updates::version(value).is_some());
     let entries = game.children().filter(|node|node.has_tag_name("ExecutableList"))
         .flat_map(|node| node.children()).filter(|node|node.has_tag_name("Executable"));
     let mut appx = regular_manifest(dir,&["appxmanifest.xml", "AppxManifest.xml"],owner,1024*1024)?;
@@ -165,7 +199,7 @@ pub(crate) fn verified_game(dir: &File, base: &str, owner: u32) -> io::Result<(S
     let mut header = [0;2];
     binary.read_exact(&mut header)?;
     if &header != b"MZ" { verify_encrypted_entry(dir, &mut binary, &path, owner)?; }
-    Ok((name.into(),path))
+    Ok((name.into(), path, installed_version.map(str::to_owned)))
 }
 
 const APPX_NS: &str = "http://schemas.microsoft.com/appx/manifest/foundation/windows10";
@@ -260,27 +294,56 @@ fn equivalent_package_path(left: &str, right: &str) -> bool {
     left.bytes().map(separator).eq(right.bytes().map(separator))
 }
 
+const CHECKPOINT_NAME: &str = ".nexus-streaming-v1.jsonl";
+// Match the backend's bound, including JSON escaping for a Linux PATH_MAX
+// output path and the fixed checkpoint fields.
+const MAX_CHECKPOINT_RECORD: usize = 32 * 1024;
+
+fn open_checkpoint(dir: &File, owner: u32) -> io::Result<File> {
+    regular(dir, CHECKPOINT_NAME, owner, u64::MAX)
+}
+
+/// Projection only checks ownership and presence. The backend decides which
+/// records are usable against the verified package before it touches outputs.
+pub(crate) fn has_checkpoint(dir: &File, owner: u32) -> bool {
+    open_checkpoint(dir, owner).is_ok()
+}
+
 // Xodus materializes some executables as encrypted XVC payloads. Use the
 // native extraction checkpoint rather than requiring a plaintext PE header.
 fn verify_encrypted_entry(dir: &File, binary: &mut File, path: &str, owner: u32) -> io::Result<()> {
-    const LIMIT: u64 = 16 * 1024 * 1024;
     let invalid_entry = || invalid("Encrypted game executable has no matching native checkpoint");
+    let invalid_journal = || FinalizationFailure::CheckpointJournal.error();
     game_file(dir, ".xodus-streaming.msixvc", owner, u64::MAX)?;
-    let mut journal = Vec::new();
-    regular(dir, ".nexus-streaming-v1.jsonl", owner, LIMIT)?.take(LIMIT + 1).read_to_end(&mut journal)?;
-    if journal.len() as u64 > LIMIT { return Err(invalid_entry()); }
+    let file = open_checkpoint(dir, owner).map_err(|error| FinalizationFailure::CheckpointJournal.classify(error))?;
+    let stamp = |info: &fs::Metadata| (info.dev(), info.ino(), info.len(), info.mtime(), info.mtime_nsec(), info.ctime(), info.ctime_nsec());
+    let original = stamp(&file.metadata()?);
+    // Bound the read by the opened file's captured length, not by a fixed
+    // number of records. Reject concurrent changes, not legitimate big games.
+    let mut journal = io::BufReader::new((&file).take(original.2));
     let size = binary.metadata()?.len();
     let mut checkpoint = None;
-    for line in journal.split(|ch| *ch == b'\n').filter(|line| !line.is_empty()) {
-        if line.len() > 4096 { return Err(invalid_entry()); }
-        let row: Value = serde_json::from_slice(line).map_err(|_| invalid_entry())?;
-        if row["schema"] != 1 { return Err(invalid_entry()); }
+    let (mut line, mut total) = (Vec::new(), 0u64);
+    loop {
+        line.clear();
+        let read = io::BufRead::read_until(&mut journal.by_ref().take(MAX_CHECKPOINT_RECORD as u64 + 1), b'\n', &mut line)
+            .map_err(|error| FinalizationFailure::CheckpointJournal.classify(error))?;
+        if read == 0 { break; }
+        total += read as u64;
+        if line.last() == Some(&b'\n') { line.pop(); }
+        if line.len() > MAX_CHECKPOINT_RECORD { return Err(invalid_journal()); }
+        if line.iter().all(u8::is_ascii_whitespace) { continue; }
+        let row: Value = serde_json::from_slice(&line).map_err(|_| invalid_journal())?;
+        if row["schema"] != 1 { return Err(invalid_journal()); }
         // The SDK journal describes the extracted file, not the manifest
         // spelling. Match the opened path exactly except for separators.
         if row["file"].as_str().is_some_and(|name| equivalent_package_path(name, path)) {
             checkpoint = Some(row["checkpoint"].clone());
         }
     }
+    let current = fs::symlink_metadata(beneath(dir).join(CHECKPOINT_NAME))
+        .map_err(|error| FinalizationFailure::CheckpointJournal.classify(error))?;
+    if total != original.2 || stamp(&current) != original { return Err(invalid_journal()); }
     let checkpoint = checkpoint.ok_or_else(invalid_entry)?;
     // Native checkpoints count logical bytes, while encrypted files retain an
     // entire final XTS page. Hash the logical tail, not the padded file tail.
@@ -464,7 +527,7 @@ impl<'a> Receipt<'a> {
         let bytes = final_frame["completedBytes"].as_u64().filter(|bytes| *bytes > 0
             || (self.recovered && final_frame["totalBytes"].as_u64() == Some(0)))
             .ok_or_else(||invalid("No completed bytes"))?;
-        let stage=checked_stage(self.profile,self.owner,&self.leaf,&self.row)?;
+        let stage=checked_stage(self.profile,self.owner,&self.leaf,&self.row).map_err(|e|FinalizationFailure::Folder.classify(e))?;
         let base = self.row["base"].as_str().ok_or_else(||invalid("Invalid base ID"))?;
         let proof = if final_frame["installFormat"] == "MSIXVC2" {
             if !self.uses_named_destination() || !self.fresh_evidence || self.recovered
@@ -474,7 +537,7 @@ impl<'a> Receipt<'a> {
                 return Err(invalid("MSIXVC2 requires a fresh standalone installation without launch"));
             }
             let content = self.row["content"].as_str().ok_or_else(|| invalid("Invalid content ID"))?;
-            let digest = msixvc2_receipt::verified(&stage, self.owner, base, content)?;
+            let digest = msixvc2_receipt::verified(&stage, self.owner, base, content).map_err(|e|FinalizationFailure::GameFiles.classify(e))?;
             self.row["installFormat"] = "MSIXVC2".into();
             self.row["msixvc2ReceiptSha256"] = digest.into();
             if let Some(logical) = final_frame["declaredLogicalBytes"].as_u64().filter(|n| *n <= (1_u64 << 53) - 1) {
@@ -482,10 +545,10 @@ impl<'a> Receipt<'a> {
             }
             None
         } else if self.row["kind"]=="content" {
-            verify_content(self.profile,self.owner,&stage,&self.row)?;
+            verify_content(self.profile,self.owner,&stage,&self.row,true).map_err(|e|FinalizationFailure::AddonFiles.classify(e))?;
             None
         } else {
-            let (_,executable)=verified_game(&stage,base,self.owner)?;
+            let (_,executable)=verified_game(&stage,base,self.owner).map_err(|e|FinalizationFailure::GameFiles.classify(e))?;
             // Optional read-only evidence never makes a verified successful
             // install fail and is never retroactively attached to old data.
             self.fresh_evidence.then(||evidence::capture(&stage,self.owner,&executable).ok()).flatten()
@@ -493,7 +556,7 @@ impl<'a> Receipt<'a> {
         self.row["state"]="complete".into(); self.row["bytes"]=bytes.into();
         self.row["recovered"] = self.recovered.into();
         if let Some(proof)=proof {attach_install_payload(&mut self.row, proof);}
-        save(self.profile,&self.leaf,&self.row,false)?;
+        save(self.profile,&self.leaf,&self.row,false).map_err(|e|FinalizationFailure::Receipt.classify(e))?;
         Ok(bytes)
     }
 }
@@ -526,12 +589,22 @@ pub(crate) fn parent_game(profile:&File,owner:u32,leaf:&str)->io::Result<(Value,
     let base=row["base"].as_str().filter(|s|product_id(s)).ok_or_else(||invalid("Invalid parent game"))?;
     let dir=checked_stage(profile,owner,leaf,&row)?;verified_game(&dir,base,owner)?;Ok((row,dir))
 }
-fn verify_content(profile:&File,owner:u32,stage:&File,row:&Value)->io::Result<Value> {
+fn verify_content(profile:&File,owner:u32,stage:&File,row:&Value,finishing:bool)->io::Result<Value> {
     if row["schema"]!=4||row["kind"]!="content"{return Err(invalid("Invalid managed content receipt"));}
     let parent=row["parentInstall"].as_str().ok_or_else(||invalid("Missing content parent"))?;
     let (base,parent_dir)=parent_game(profile,owner,parent)?;
     if base["base"]!=row["base"]{return Err(invalid("Content parent identity changed"));}
-    crate::core_content_files::verify(&parent_dir,stage,owner,row["base"].as_str().ok_or_else(||invalid("Invalid base"))?,row["offer"].as_str().ok_or_else(||invalid("Invalid add-on"))?,row["family"].as_str().ok_or_else(||invalid("Invalid content family"))?)
+    let base_id=row["base"].as_str().ok_or_else(||invalid("Invalid base"))?;
+    let addon_id=row["offer"].as_str().ok_or_else(||invalid("Invalid add-on"))?;
+    let family=row["family"].as_str().ok_or_else(||invalid("Invalid content family"))?;
+    if finishing {
+        // As with imported DLC, some package layouts keep the only game
+        // configuration under SRC. Verify all identities and payload first,
+        // then give the runtime the same XML at the completed package root.
+        crate::core_content_files::verify_staged(&parent_dir,stage,owner,base_id,addon_id,family)?;
+        crate::core_content_files::materialize_configuration(stage,owner)?;
+    }
+    crate::core_content_files::verify(&parent_dir,stage,owner,base_id,addon_id,family)
 }
 fn content_entries(profile:&Path,dir:&File,owner:u32,parent:&str)->io::Result<Vec<(PathBuf,String)>> {
     parent_game(dir,owner,parent)?;let mut roots=Vec::new();
@@ -540,7 +613,7 @@ fn content_entries(profile:&Path,dir:&File,owner:u32,parent:&str)->io::Result<Ve
         let Some((name,leaf))=name.to_str().and_then(|s|Some((s,s.strip_prefix(PREFIX)?.strip_suffix(".json")?))).filter(|(_,s)|valid_leaf(s))else{continue};
         let row=read_json(dir,name,owner)?;
         if row["kind"]!="content"||row["parentInstall"]!=parent||row["state"]!="complete"{continue;}
-        let stage=checked_stage(dir,owner,leaf,&row)?;verify_content(dir,owner,&stage,&row)?;
+        let stage=checked_stage(dir,owner,leaf,&row)?;verify_content(dir,owner,&stage,&row,false)?;
         let root=crate::core_game_libraries::recorded(profile,dir,owner,&row["library"])?;
         let path=root.path.join(leaf);let _=path.to_str().filter(|s|s.len()+2<260&&!s.contains(';')&&!s.chars().any(char::is_control)).ok_or_else(||invalid("Content path exceeds runtime limits"))?;
         let product=row["offer"].as_str().filter(|p|product_id(p)).ok_or_else(||invalid("Invalid installed add-on product"))?;roots.push((path,product.to_owned()));
@@ -553,6 +626,14 @@ pub(crate) fn content_roots(profile:&Path,dir:&File,owner:u32,parent:&str)->io::
     Ok(content_entries(profile,dir,owner,parent)?.into_iter().map(|(path,_)|(format!("Z:{}",path.to_str().unwrap().replace('/',"\\")),path)).unzip())
 }
 pub(crate) fn content_products(profile:&Path,dir:&File,owner:u32,parent:&str)->io::Result<Vec<String>>{Ok(content_entries(profile,dir,owner,parent)?.into_iter().map(|(_,id)|id).collect())}
+/// Validated installed add-on roots and their Store product hints for one launch.
+pub(crate) fn content_launch(profile:&Path,dir:&File,owner:u32,parent:&str)->io::Result<(Vec<String>,Vec<PathBuf>,Vec<String>)>{
+    let entries=content_entries(profile,dir,owner,parent)?;
+    let roots=entries.iter().map(|(path,_)|format!("Z:{}",path.to_str().unwrap().replace('/',"\\"))).collect();
+    let paths=entries.iter().map(|(path,_)|path.clone()).collect();
+    let products=entries.into_iter().map(|(_,id)|id).collect();
+    Ok((roots,paths,products))
+}
 
 fn checked_stage(profile: &File, owner: u32, id: &str, row: &Value) -> io::Result<File> {
     let leaf = stage_leaf(id, row)?;
@@ -588,7 +669,7 @@ fn checked_stage(profile: &File, owner: u32, id: &str, row: &Value) -> io::Resul
 
 fn resumable(dir: &File, owner: u32, leaf: &str, row: &Value) -> bool {
     matches!(row["schema"].as_u64(),Some(2|3|4|NAMED_BASE_SCHEMA)) && row["state"] == "prepared"
-        && checked_stage(dir, owner, leaf, row).and_then(|stage| regular(&stage, ".nexus-streaming-v1.jsonl", owner, 16 * 1024 * 1024)).is_ok()
+        && checked_stage(dir, owner, leaf, row).is_ok_and(|stage| has_checkpoint(&stage, owner))
 }
 
 /// Stable version of one receipt instance; a retry's atomic replacement is new.
@@ -710,7 +791,7 @@ pub(crate) fn projection(profile: &Path, dir: &File, owner: u32) -> io::Result<(
         let bytes=row["bytes"].as_u64().filter(|n| *n > 0 || (matches!(schema,Some(2|3|4|NAMED_BASE_SCHEMA)) && row["recovered"] == true));
         if schema==Some(4) && row["kind"]!="content"{return Err(invalid("Invalid content receipt kind"));}
         if schema==Some(4) && row["state"]=="complete" && bytes.is_some(){
-            completed=checked_stage(dir,owner,leaf,&row).and_then(|stage|verify_content(dir,owner,&stage,&row)).is_ok();
+            completed=checked_stage(dir,owner,leaf,&row).and_then(|stage|verify_content(dir,owner,&stage,&row,false)).is_ok();
         }
         if row["installFormat"] == "MSIXVC2" {
             if schema == Some(NAMED_BASE_SCHEMA) && row["state"] == "complete" && bytes.is_some()
@@ -730,7 +811,7 @@ pub(crate) fn projection(profile: &Path, dir: &File, owner: u32) -> io::Result<(
                 games.push(game);
             }
         } else if schema!=Some(4) && row["state"]=="complete" && bytes.is_some() {
-            if let Ok((package,executable))=checked_stage(dir,owner,leaf,&row).and_then(|stage|verified_game(&stage,base,owner)) {
+            if let Ok((package,executable,installed_version))=checked_stage(dir,owner,leaf,&row).and_then(|stage|verified_game_metadata(&stage,base,owner)) {
                 completed=true;
                 let addons=crate::core_content_install::Addon::parse(&row["selectedAddons"]).ok_or_else(||invalid("Invalid saved add-on selection"))?;
                 for (index, addon) in addons.iter().enumerate() {
@@ -744,6 +825,7 @@ pub(crate) fn projection(profile: &Path, dir: &File, owner: u32) -> io::Result<(
                 let interrupted = fs::symlink_metadata(destination.join(".nexus-update-incomplete-v1")).is_ok();
                 let mut game=json!({"id":leaf,"title":title,"path":destination,"storeId":base,"library":row["library"],
                     "offerProductId":offer,"packageName":package,"executable":executable,"installState":if interrupted {"incomplete"} else {"ready"},"updateIncomplete":interrupted});
+                if let Some(version) = installed_version { game["installedVersion"] = version.into(); }
                 if let Some(account)=crate::core_saved_accounts::license_account(&row["licenseAccount"]) {game["licenseAccount"]=account.into();}
                 games.push(game);
             }
@@ -782,16 +864,17 @@ mod tests {
         let base = "AAA000000001";
         let content = "12345678-1234-abcd-9876-123456789abc";
         let done = br#"NEXUS_PROGRESS {"schema":1,"event":"progress","sequence":1,"phase":"complete","completedBytes":10,"totalBytes":10}"#;
-        for (leaf, config, appx, declared, actual) in [
-            ("flight", "MicrosoftGame.Config", "APPXMANIFEST.XML", "FlightSimulator.exe", "FlightSimulator.exe"),
-            ("dungeon", "MicrosoftGame.config", "appxmanifest.xml", "blooddungeon.exe", "BloodDungeon.exe"),
+        for (leaf, config, appx, declared, actual, version) in [
+            ("flight", "MicrosoftGame.Config", "APPXMANIFEST.XML", "FlightSimulator.exe", "FlightSimulator.exe", Some("1.2.3.4")),
+            ("dungeon", "MicrosoftGame.config", "appxmanifest.xml", "blooddungeon.exe", "BloodDungeon.exe", Some("invalid")),
         ] {
             let path = library.path.join(leaf);
             fs::create_dir(&path).unwrap();
             let stage = File::open(&path).unwrap();
             let receipt = Receipt::begin_named(&lease, owner, leaf, base, base, content, "CZ", "Fixture",
                 &library, leaf, &stage, "store-a@example.invalid", &[]).unwrap();
-            let xml = format!(r#"<Game><Identity Name="Fixture.Game"/><StoreId>{base}</StoreId><ExecutableList><Executable TargetDeviceFamily="PC" Name="{declared}"/></ExecutableList></Game>"#);
+            let version = version.map(|v| format!(r#" Version="{v}""#)).unwrap_or_default();
+            let xml = format!(r#"<Game><Identity Name="Fixture.Game"{version}/><StoreId>{base}</StoreId><ExecutableList><Executable TargetDeviceFamily="PC" Name="{declared}"/></ExecutableList></Game>"#);
             fs::write(path.join(config), &xml).unwrap();
             fs::write(path.join(appx), b"<Package/>").unwrap();
             fs::write(path.join(actual), b"MZ inert fixture").unwrap();
@@ -800,6 +883,12 @@ mod tests {
             let game = games.iter().find(|row| row["id"] == leaf).unwrap();
             assert_eq!(game["installState"], "ready");
             assert_eq!(game["executable"], actual);
+            let expected = (leaf == "flight").then_some("1.2.3.4");
+            assert_eq!(game["installedVersion"].as_str(), expected);
+            let now = chrono::Utc::now();
+            assert_eq!(crate::core_game_updates::candidate_scope(std::slice::from_ref(game), &json!({}), now).len(), usize::from(expected.is_some()));
+            let snapshot = crate::domain::json::Json::from_value(&json!({"games":[game]}));
+            assert_eq!(crate::notifications::stale_updates(&snapshot, now).len(), usize::from(expected.is_some()));
             assert!(downloads.iter().any(|row| row["id"] == leaf && row["status"] == "completed"));
             assert_eq!(fs::read_to_string(path.join(config)).unwrap(), xml);
             assert_eq!(fs::read(path.join(actual)).unwrap(), b"MZ inert fixture");
@@ -1040,6 +1129,15 @@ mod tests {
 
     #[test]
     fn content_feature_publishes_only_parent_bound_complete_payloads() {
+        check_content_publication(false);
+    }
+
+    #[test]
+    fn content_feature_materializes_verified_src_configuration_before_completion() {
+        check_content_publication(true);
+    }
+
+    fn check_content_publication(source_only: bool) {
         use std::os::unix::fs::DirBuilderExt;
         let profile=tempfile::tempdir().unwrap();let library=tempfile::tempdir().unwrap();
         let lease=File::open(profile.path()).unwrap();let owner=lease.metadata().unwrap().uid();
@@ -1078,14 +1176,19 @@ mod tests {
         assert_eq!(persisted["status"], "paused");
         assert_eq!(persisted["canResumeRecovered"], true);
         let addon_xml=format!("<Game><Identity Name=\"Fixture.Addon\" Publisher=\"CN=Fixture\" Version=\"1.0.0.0\"/><StoreId>{addon_id}</StoreId><AllowedProducts><AllowedProduct>{base_id}</AllowedProduct></AllowedProducts><DesktopRegistration><MainPackageDependency Name=\"Fixture.Base\"/></DesktopRegistration></Game>");
-        fs::write(addon.join("MicrosoftGame.config"),&addon_xml).unwrap();
+        let source = if source_only { "SRC" } else { "." };
+        fs::create_dir_all(addon.join(source)).unwrap();
+        fs::write(addon.join(source).join("MicrosoftGame.config"),&addon_xml).unwrap();
         fs::write(addon.join("appxmanifest.xml"),"<Package><Identity Name=\"Fixture.Addon\" Publisher=\"CN=Fixture\" Version=\"1.0.0.0\"/><Dependencies><MainPackageDependency Name=\"Fixture.Base\"/></Dependencies></Package>").unwrap();
-        fs::write(addon.join(format!("layout_{cid}.xml")),"<Package><FileGroup SourcePath=\".\" DestinationPath=\".\" Include=\"MicrosoftGame.config\"/><FileGroup SourcePath=\"Data\" Include=\"*.pak\"/></Package>").unwrap();
+        fs::write(addon.join(format!("layout_{cid}.xml")),format!("<Package><FileGroup SourcePath=\"{source}\" Include=\"MicrosoftGame.config\"/><FileGroup SourcePath=\"Data\" Include=\"*.pak\"/></Package>")).unwrap();
         fs::create_dir(addon.join("Data")).unwrap();fs::write(addon.join("Data/content.pak"),b"fixture payload").unwrap();
         let metadata=json!({"productId":addon_id,"contentId":cid,"parentProductId":base_id,"packageFamilyName":"Fixture.Addon_publisher","title":"Fixture add-on","installable":true});
         Receipt::begin_content(&lease,owner,"addon-fixture","base-fixture",&metadata,"CZ",root.binding().unwrap()).unwrap().finish(done).unwrap();
+        assert_eq!(fs::read(addon.join("MicrosoftGame.config")).unwrap(),addon_xml.as_bytes());
         let (games,downloads)=projection(profile.path(),&lease,owner).unwrap();assert_eq!(games.len(),1);assert_eq!(downloads.len(),3);assert!(downloads.iter().any(|r|r["productId"]==addon_id&&r["kind"]=="content"&&r["status"]=="completed"));
         let (roots,physical)=content_roots(profile.path(),&lease,owner,"base-fixture").unwrap();assert_eq!(roots.len(),1);assert!(roots[0].starts_with("Z:"));assert!(physical[0].is_dir());
+        let (launch_roots,launch_paths,launch_products)=content_launch(profile.path(),&lease,owner,"base-fixture").unwrap();
+        assert_eq!(launch_roots,roots);assert_eq!(launch_paths,physical);assert_eq!(launch_products,vec![addon_id.to_owned()]);
         fs::write(addon.join("MicrosoftGame.config"),addon_xml.replace("CN=Fixture","CN=Other")).unwrap();
         assert!(content_roots(profile.path(),&lease,owner,"base-fixture").is_err());
         let (games,downloads)=projection(profile.path(),&lease,owner).unwrap();assert_eq!(games.len(),1);assert!(downloads.iter().any(|r|r["kind"]=="content"&&r["status"]=="failed"));
@@ -1132,6 +1235,81 @@ mod tests {
     }
 
     #[test]
+    fn encrypted_checkpoint_is_found_in_a_journal_larger_than_sixteen_mib() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let dir = File::open(root.path()).unwrap();
+        let owner = dir.metadata().unwrap().uid();
+        let write = |name: &str, bytes: &[u8]| {
+            fs::write(root.path().join(name), bytes).unwrap();
+            fs::set_permissions(root.path().join(name), fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        write("MicrosoftGame.config", br#"<Game><Identity Name="Fixture.Game"/><StoreId>AAA000000001</StoreId><ExecutableList><Executable TargetDeviceFamily="PC" Name="Game.exe"/></ExecutableList></Game>"#);
+        write("appxmanifest.xml", b"<Package/>");
+        write(".xodus-streaming.msixvc", b"inert fixture");
+        let payload = vec![73u8; 8192];
+        let logical = 8192 - 1024;
+        write("Game.exe", &payload);
+        let row = |name: &str, offset: usize, tail: &[u8]| format!("{}\n",
+            json!({"schema":1,"file":name,"checkpoint":{"offset":offset,"tailSha256":format!("{:x}",Sha256::digest(tail))}}));
+        // A real Flight Simulator 2024 journal is about 26 MB: 86,201 records
+        // for 28,697 files, with the executable's checkpoint in the middle.
+        let filler = row(r"Packages\fixture-package\a\long\windows\path\to\an\asset.bin", 0, b"");
+        let half = filler.repeat(13 * 1024 * 1024 / filler.len());
+        let mut journal = format!("{half}{}{half}", row("Game.exe", logical, &payload[..logical]));
+        assert!(journal.len() > 16 * 1024 * 1024);
+        write(".nexus-streaming-v1.jsonl", journal.as_bytes());
+        assert_eq!(verified_game(&dir,"AAA000000001",owner).unwrap().1,"Game.exe");
+        // Even a syntactically valid line cannot exceed the producer's bound.
+        journal.push_str(filler.trim_end());
+        journal.push_str(&" ".repeat(MAX_CHECKPOINT_RECORD + 1 - filler.trim_end().len()));
+        journal.push('\n');
+        write(".nexus-streaming-v1.jsonl", journal.as_bytes());
+        assert!(verified_game(&dir,"AAA000000001",owner).is_err());
+    }
+
+    #[test]
+    fn checkpoint_completion_and_recovery_accept_records_after_256_mib() {
+        use std::os::unix::fs::DirBuilderExt;
+        let root = tempfile::tempdir().unwrap();
+        let profile = File::open(root.path()).unwrap();
+        let owner = profile.metadata().unwrap().uid();
+        let path = root.path().join("Games/inert");
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(&path).unwrap();
+        let record = Receipt::begin(&profile, owner, "inert", "AAA000000001", "AAA000000001",
+            "12345678-1234-abcd-9876-123456789abc", "CZ", "Fixture Game").unwrap();
+        let stage = File::open(&path).unwrap();
+        let write = |name, bytes: &[u8]| {
+            OpenOptions::new().write(true).create_new(true).mode(0o600)
+                .open(path.join(name)).unwrap().write_all(bytes).unwrap();
+        };
+        write("MicrosoftGame.config", br#"<Game><Identity Name="Fixture.Game"/><StoreId>AAA000000001</StoreId><ExecutableList><Executable TargetDeviceFamily="PC" Name="Game.exe"/></ExecutableList></Game>"#);
+        write("appxmanifest.xml", b"<Package/>");
+        write(".xodus-streaming.msixvc", b"inert fixture");
+        let payload = vec![37u8; 8192];
+        let logical = 7168;
+        write("Game.exe", &payload);
+        let identity = "a".repeat(64);
+        let mut filler = json!({"schema":1,"identity":identity,"file":"other.bin","checkpoint":{"offset":0,"tailSha256":format!("{:x}",Sha256::digest(b""))}}).to_string().into_bytes();
+        filler.resize(4096, b' ');
+        filler.push(b'\n');
+        let journal_path = path.join(".nexus-streaming-v1.jsonl");
+        let mut journal = io::BufWriter::new(OpenOptions::new().write(true).create_new(true).mode(0o600).open(&journal_path).unwrap());
+        for _ in 0..=(256 * 1024 * 1024 / filler.len()) { journal.write_all(&filler).unwrap(); }
+        let path_from_layout = format!("{}\\asset.bin", ["part0123456789abc"; 210].join("\\"));
+        let long = json!({"schema":1,"identity":identity,"file":path_from_layout,"checkpoint":{"offset":0,"tailSha256":format!("{:x}",Sha256::digest(b""))}}).to_string();
+        assert!(long.len() > 4096);
+        writeln!(journal,"{long}").unwrap();
+        write!(journal,"{}",json!({"schema":1,"identity":identity,"file":"Game.exe","checkpoint":{"offset":logical,"tailSha256":format!("{:x}",Sha256::digest(&payload[..logical]))}})).unwrap();
+        journal.flush().unwrap();
+        drop(journal);
+        assert!(fs::metadata(&journal_path).unwrap().len() > 256 * 1024 * 1024);
+        assert_eq!(projection(root.path(), &profile, owner).unwrap().1[0]["canResumeRecovered"], true);
+        assert_eq!(verified_game(&stage, "AAA000000001", owner).unwrap().1, "Game.exe");
+        drop(record);
+    }
+
+    #[test]
     fn implicit_pc_executable_requires_matching_desktop_manifest() {
         let root = tempfile::tempdir().unwrap();
         let dir = File::open(root.path()).unwrap();
@@ -1172,6 +1350,29 @@ mod tests {
         }
         set_config(&format!(r#"{entries}<Executable Name="Game/Explicit.exe" TargetDeviceFamily="PC"/>"#));
         assert_eq!(verified_game(&dir,store,owner).unwrap().1,"Game/Explicit.exe");
+    }
+
+    #[test]
+    fn an_interrupted_install_with_a_large_journal_stays_resumable() {
+        use std::os::unix::fs::DirBuilderExt;
+        let root = tempfile::tempdir().unwrap();
+        let profile = File::open(root.path()).unwrap();
+        let owner = profile.metadata().unwrap().uid();
+        let path = root.path().join("Games/inert");
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(&path).unwrap();
+        drop(Receipt::begin(&profile, owner, "inert", "AAA000000001", "AAA000000001",
+            "12345678-1234-abcd-9876-123456789abc", "CZ", "Fixture Game").unwrap());
+        // Past about 60% of a Flight Simulator 2024 transfer the journal is
+        // over 16 MiB; an interruption must still resume, not start over.
+        let record = format!("{}\n", json!({"schema":1,"file":r"Packages\fixture-package\asset.bin",
+            "checkpoint":{"offset":0,"tailSha256":format!("{:x}",Sha256::digest(b""))}}));
+        let journal = record.repeat(20 * 1024 * 1024 / record.len());
+        OpenOptions::new().write(true).create_new(true).mode(0o600)
+            .open(path.join(".nexus-streaming-v1.jsonl")).unwrap().write_all(journal.as_bytes()).unwrap();
+        let (_, rows) = projection(root.path(), &profile, owner).unwrap();
+        assert_eq!(rows[0]["status"], "paused");
+        assert_eq!(rows[0]["canResumeRecovered"], true);
+        assert!(rows[0]["error"].is_null());
     }
 
     #[test]

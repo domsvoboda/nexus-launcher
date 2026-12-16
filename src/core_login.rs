@@ -60,6 +60,7 @@ pub(crate) enum Event {
 pub(crate) struct Login {
     pub id:String,
     local_account_job:bool,
+    read_only:bool,
     cancel:Arc<AtomicBool>,
     receiver:mpsc::Receiver<Event>,
     worker:Option<thread::JoinHandle<()>>,
@@ -79,7 +80,7 @@ impl Login {
             let account=account.unwrap_or_else(||crate::core_account::status(&profile).unwrap_or_else(|_|json!({"stored":null,"running":false})));
             let _=tx.send(Event::Finished{account,library,result});
         })?;
-        Ok(Self{id:id.into(),local_account_job:false,cancel,receiver,worker:Some(worker)})
+        Ok(Self{id:id.into(),local_account_job:false,read_only:false,cancel,receiver,worker:Some(worker)})
     }
     pub(crate) fn sign_out(profile:&Path,id:&str,mode:crate::core_logout::Mode,expected:crate::core_logout::Roles)->io::Result<Self> {
         let profile=profile.to_owned();
@@ -88,7 +89,7 @@ impl Login {
             let (account,result)=crate::core_logout::run(&profile,mode,&expected);
             let _=tx.send(Event::SignedOut{account,result});
         })?;
-        Ok(Self{id:id.into(),local_account_job:true,cancel:Arc::new(AtomicBool::new(false)),receiver,worker:Some(worker)})
+        Ok(Self{id:id.into(),local_account_job:true,read_only:false,cancel:Arc::new(AtomicBool::new(false)),receiver,worker:Some(worker)})
     }
     pub(crate) fn saved_accounts(profile:&Path,id:&str,mode:crate::core_saved_accounts::Mode,expected:Option<crate::core_logout::Roles>,target:Option<String>)->io::Result<Self> {
         let profile=profile.to_owned();
@@ -97,7 +98,7 @@ impl Login {
             let result=crate::core_saved_accounts::run(&profile,mode,expected.as_ref(),target.as_deref());
             let _=tx.send(Event::SavedAccounts{mode,result});
         })?;
-        Ok(Self{id:id.into(),local_account_job:true,cancel:Arc::new(AtomicBool::new(false)),receiver,worker:Some(worker)})
+        Ok(Self{id:id.into(),local_account_job:true,read_only:mode==crate::core_saved_accounts::Mode::Read,cancel:Arc::new(AtomicBool::new(false)),receiver,worker:Some(worker)})
     }
     pub(crate) fn saved_players(profile:&Path,id:&str,mode:crate::core_saved_players::Mode,expected:crate::core_logout::Roles,target:Option<String>,scope:Option<String>)->io::Result<Self> {
         let profile=profile.to_owned();
@@ -106,9 +107,10 @@ impl Login {
             let result=crate::core_saved_players::run(&profile,mode,&expected,target.as_deref(),scope.as_deref());
             let _=tx.send(Event::SavedPlayers(result));
         })?;
-        Ok(Self{id:id.into(),local_account_job:true,cancel:Arc::new(AtomicBool::new(false)),receiver,worker:Some(worker)})
+        Ok(Self{id:id.into(),local_account_job:true,read_only:mode==crate::core_saved_players::Mode::Read,cancel:Arc::new(AtomicBool::new(false)),receiver,worker:Some(worker)})
     }
     pub(crate) fn local_account_job(&self)->bool {self.local_account_job}
+    pub(crate) fn read_only(&self)->bool {self.read_only}
     pub(crate) fn cancel(&self) {if !self.local_account_job {self.cancel.store(true,Ordering::Relaxed);}}
     pub(crate) fn poll(&self)->Option<Event> {self.receiver.try_recv().ok()}
 }

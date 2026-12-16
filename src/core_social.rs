@@ -667,6 +667,7 @@ pub(crate) struct Social {
     rx: Receiver<Reply>,
     sending: Option<String>,
     pending: usize,
+    pending_writes: usize,
 }
 impl Default for Social {
     fn default() -> Self {
@@ -680,13 +681,14 @@ impl Default for Social {
             rx,
             sending: None,
             pending: 0,
+            pending_writes: 0,
         }
     }
 }
 impl Social {
     /// Never interrupt an in-flight Xbox action just to switch accounts.
     pub(crate) fn close_for_account_change(&mut self)->bool {
-        if self.pending!=0 {return false;}
+        if self.pending_writes!=0 {return false;}
         self.session.take();
         self.history.take();
         self.writes.take();
@@ -795,6 +797,7 @@ impl Social {
             .map_err(|_| invalid("Xbox social is busy. Retry shortly."))?;
         if !background_invites { self.pending += 1; }
         if sent {
+            self.pending_writes += 1;
             self.sending = Some(id.to_owned());
         }
         Ok(())
@@ -804,6 +807,7 @@ impl Social {
         if !(reply.game_operation.is_some() && reply.id == GAME_INBOX) {
             self.pending = self.pending.saturating_sub(1);
         }
+        if reply.sent { self.pending_writes = self.pending_writes.saturating_sub(1); }
         if reply.game_operation.is_none() && self.sending.as_deref() == Some(reply.id.as_str()) {
             self.sending = None;
         }

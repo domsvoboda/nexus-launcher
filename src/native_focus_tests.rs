@@ -568,9 +568,7 @@ fn compiled_detail_cloud_badge_routes_read_only_controls_and_exact_ack(){
 }
 
 #[test]
-#[ignore = "requires a Wayland environment to enable overlay settings; uses no live account or portal"]
-fn compiled_overlay_settings_match_reference_and_route_real_controls() {
-    use slint::platform::WindowEvent;
+fn compiled_overlay_settings_route_the_shortcut_by_backend() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let clock = Rc::new(Cell::new(Duration::ZERO));
     slint::platform::set_platform(Box::new(ScenePlatform {window:window.clone(), clock:clock.clone()})).unwrap();
@@ -582,6 +580,7 @@ fn compiled_overlay_settings_match_reference_and_route_real_controls() {
     controller.implemented.extend(["xbox-social-friends".into(),"create-diagnostic-report".into()]);
     controller.apply_snapshot(&ui, &serde_json::json!({"settings":{"firstRunCompleted":true},"games":[{"id":"fixture","title":"Desktop test game","path":"/inert"}]}));
     ui.set_booting(false);
+    controller.guide_display.status = crate::native_overlay::DisplayCapability::Ready;
     controller.guide_shortcut.status = crate::platform::guide_shortcut::Status::Active("Alt+G".into());
     controller.paint(&ui);
     assert_eq!(ui.get_settings_guide_shortcut_binding(), "Alt+G");
@@ -589,10 +588,8 @@ fn compiled_overlay_settings_match_reference_and_route_real_controls() {
     let controller = Rc::new(RefCell::new(controller));
     let (wire, _) = crate::wire::Wire::capturing_for_tests();
     let c = controller.clone();
-    let actions=Rc::new(RefCell::new(Vec::new()));let reported_actions=actions.clone();
     let weak = ui.as_weak();
     ui.on_intent(move |action,target,value| {
-        reported_actions.borrow_mut().push(action.to_string());
         if let Some(ui) = weak.upgrade() { c.borrow_mut().intent(&ui, &wire, "fixture", &crate::domain::connection::Connection::Ready, &action, &target, &value); }
     });
     let positions = Rc::new(RefCell::new(std::collections::BTreeMap::new()));
@@ -617,35 +614,34 @@ fn compiled_overlay_settings_match_reference_and_route_real_controls() {
     let side = positions.borrow()[&6185];
     assert_eq!(record.3, 40.);
     assert!((record.2-side.2).abs()<3. && record.0<side.0 && (record.1-side.1).abs()<3., "Shortcut and side must be equal-width fields in the same row: {record:?} {side:?}");
-    let click = |(x,y,w,h): (f32,f32,f32,f32)| {
-        let position = slint::LogicalPosition::new(x+w/2.,y+h/2.);
-        use slint::platform::PointerEventButton::Left;
-        ui.window().dispatch_event(WindowEvent::PointerMoved {position});
-        ui.window().dispatch_event(WindowEvent::PointerPressed {position,button:Left});
-        ui.window().dispatch_event(WindowEvent::PointerReleased {position,button:Left});
-    };
-    click(record);
+    let change = || ui.invoke_intent("native-guide-shortcut-change".into(), "".into(), "".into());
+    change();
     assert!(controller.borrow().guide_shortcut.recording);
     controller.borrow_mut().finish_guide_recording(&ui, Some("Alt+H".into()));
     assert_eq!(ui.get_settings_guide_shortcut_binding(), "Alt+H");
     assert!(ui.get_settings_guide_shortcut_enabled());
-    draw();
-    let key = |key:slint::platform::Key| {
-        ui.window().dispatch_event(WindowEvent::KeyPressed {text:key.into()});
-        ui.window().dispatch_event(WindowEvent::KeyReleased {text:key.into()});
-    };
-    click(side);draw();assert!(!ui.get_picker_open(), "Mouse must open the anchored combo, not the handheld modal");
-    key(slint::platform::Key::DownArrow);key(slint::platform::Key::Return);draw();
-    assert_eq!(controller.borrow().guide_shortcut.side, crate::native_overlay::Side::Right);
-    let location=slint::LogicalPosition::new(920.,740.);
-    ui.window().dispatch_event(WindowEvent::PointerMoved{position:location});
-    ui.window().dispatch_event(WindowEvent::PointerScrolled{position:location,delta_x:0.,delta_y:-3200.});draw();
-     let diag=positions.borrow()[&6193];
-    click(diag);draw();assert!(!ui.get_picker_open());
-    key(slint::platform::Key::DownArrow);key(slint::platform::Key::Return);draw();
-    assert_eq!(ui.get_settings_diagnostic_game(),"Desktop test game");
-    assert!(actions.borrow().iter().any(|action|action=="settings-diagnostic-select"));
-    eprintln!("[desktop-select] shelf=anchored diagnostics=anchored selections=applied");
+    assert_eq!(ui.get_settings_guide_shortcut_label(), "Save shortcut");
+    {
+        let mut c = controller.borrow_mut();
+        c.guide_shortcut.desktop_editor = true;
+        c.paint(&ui);
+    }
+    assert_eq!(ui.get_settings_guide_shortcut_binding(), "Alt+G", "The portal binding is authoritative even with an old draft");
+    assert_eq!(ui.get_settings_guide_shortcut_record(), "Change shortcut");
+    assert!(!ui.get_settings_guide_shortcut_enabled());
+    change();
+    assert!(!controller.borrow().guide_shortcut.recording);
+    ui.invoke_intent("native-guide-shortcut-apply".into(), "".into(), "".into());
+    assert_eq!(ui.get_settings_guide_shortcut_binding(), "Alt+G");
+    assert!(matches!(controller.borrow().guide_shortcut.status, crate::platform::guide_shortcut::Status::Active(_)));
+    {
+        let mut c = controller.borrow_mut();
+        c.guide_shortcut.status = crate::platform::guide_shortcut::Status::Unassigned;
+        c.paint(&ui);
+    }
+    assert_eq!(ui.get_settings_guide_shortcut_binding(), "Not assigned");
+    assert!(ui.get_settings_guide_shortcut_record_enabled());
+    ui.hide().unwrap();
 }
 
 #[test]
@@ -3030,6 +3026,9 @@ fn compiled_runtime_release_checks_both_families_before_first_install() {
     to_frame(6147,&mut draw);
     let request:Value=serde_json::from_slice(&frames.try_recv().unwrap()[4..]).unwrap();
     assert_eq!(request["method"],"runtime-family-check");assert_eq!(request["args"],json!(["nexus",{"allowCachyos":false,"allowPrerelease":false}]));
+    let second=serde_json::from_slice::<Value>(&frames.try_recv().unwrap()[4..]).unwrap();
+    assert_eq!(second["method"],"runtime-family-check");assert_eq!(second["args"],json!(["nexus-cachyos",{"allowCachyos":true,"allowPrerelease":false}]));
+    assert!(frames.try_recv().is_err());
     assert_eq!(ui.get_settings_runtime_check_busy(),"all");
     let review=json!({"id":"nexus","runtimeRoot":null,"compatible":true,"installSupported":true,"updateAvailable":true,"allowPrerelease":false,"available":{
         "version":"runtime-11.0-gaaaaaaaa","channel":"stable","requiresBackendVersion":"0.2.15","requiresLauncherVersion":"0.5.1","candidateSha256":"a".repeat(64)}});
@@ -3039,10 +3038,7 @@ fn compiled_runtime_release_checks_both_families_before_first_install() {
     draw();let standard=ui.get_settings_runtime_families().iter().find(|row|row.id=="nexus").unwrap();
     assert!(standard.detail.contains("runtime-11.0-gaaaaaaaa"));assert!(standard.detail.contains("Choose a runtime folder"));assert!(!standard.install_enabled);
     assert!(!hits.borrow().contains_key(&6149),"Only one runtime check control is rendered");
-    let request:Value=serde_json::from_slice(&frames.try_recv().unwrap()[4..]).unwrap();
-    assert_eq!(request["method"],"runtime-family-check");assert_eq!(request["args"],json!(["nexus-cachyos",{"allowCachyos":true,"allowPrerelease":false}]));
-    assert!(frames.try_recv().is_err());
-    let id=request["id"].as_str().unwrap();wire.complete_request(id);ctrl.borrow_mut().response(&ui,&wire,id,true,&json!({}),None);
+    let second_id=second["id"].as_str().unwrap();wire.complete_request(second_id);ctrl.borrow_mut().response(&ui,&wire,second_id,true,&json!({}),None);
     report["settings"]["runtimeRoot"]="/owned/inert-runtime".into();
     ctrl.borrow_mut().apply_snapshot(&ui,&report);draw();
     let standard=ui.get_settings_runtime_families().iter().find(|row|row.id=="nexus").unwrap();
@@ -3683,7 +3679,7 @@ fn compiled_runtime_updates_replace_manual_cleanup_and_report_retained_versions(
 }
 
 #[test]
-fn settings_have_a_scoped_backend_update_and_no_saved_data_import() {
+fn general_settings_have_a_scoped_backend_update_and_no_saved_data_import() {
     use serde_json::json;
     let window=MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let clock=Rc::new(Cell::new(Duration::ZERO));
@@ -3698,7 +3694,7 @@ fn settings_have_a_scoped_backend_update_and_no_saved_data_import() {
     assert!(!ui.get_settings_runtime_detail().contains("/private/"));
     let mut pixels=vec![Rgb8Pixel::default();1440*1100];
     for _ in 0..8 {clock.set(clock.get()+Duration::from_millis(40));slint::platform::update_timers_and_animations();window.draw_if_needed(|r|{r.render(&mut pixels,1440);});}
-    assert_eq!(ui.get_settings_launcher_version(),"0.6.0");
+    assert_eq!(ui.get_settings_launcher_version(),env!("CARGO_PKG_VERSION"));
     assert_eq!(ui.get_settings_auto_steam_label(),"Import installed games to Steam");
     let positions=hits.borrow();
     assert!(positions[&6120].1 < positions[&6124].1 && positions[&6124].1 < positions[&6123].1 && positions[&6123].1 < positions[&6110].1);
@@ -3946,7 +3942,7 @@ fn saved_data_offer_is_automatic_after_setup_once_per_process() {
         if eligible {
             c.intent(&ui,&wire,"fixture",&crate::domain::connection::Connection::Ready,"dialog-cancel","","");
             let dismissal:Value=serde_json::from_slice(&frames.try_recv().unwrap()[4..]).unwrap();
-            assert_eq!(dismissal["method"],"dismiss-save-import");assert_eq!(dismissal["args"],json!([]));
+            assert_eq!(dismissal["method"],"dismiss-save-import");assert_eq!(dismissal["args"],json!(["inert"]));
         }
         c.frame(&ui,&wire);
         assert!(frames.try_recv().is_err());assert!(c.dialog.is_none());
@@ -3988,12 +3984,54 @@ fn saved_data_offer_confirms_exact_review_and_reports_deferred_activation() {
             let error=json!({"message":"Fixture refusal"});
             c.response(&ui,&wire,id,false,&Value::Null,Some(&error));
             assert_eq!(ui.get_dialog_title(),"Import did not finish");
-            assert!(ui.get_dialog_detail().contains("Restart Nexus to review the saved data again."));
+            assert!(ui.get_dialog_detail().contains("Settings → Advanced → Import saved data"));
         }
         c.intent(&ui,&wire,"fixture",ready,"dialog-cancel","","");
         c.frame(&ui,&wire);
         assert!(frames.try_recv().is_err());assert!(c.dialog.is_none());
     }
+}
+
+#[test]
+fn settings_manual_saved_data_preview_works_after_dismissal_and_requires_confirmation() {
+    use serde_json::{json, Value};
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform { window, clock })).unwrap();
+    let ui = crate::generated::App::new().unwrap();
+    let (wire, frames) = crate::wire::Wire::capturing_for_tests();
+    let mut controller = Controller::new(crate::i18n::Lang::new("en"));
+    controller.page = "settings".into();
+    controller.implemented.extend(["preview-save-import", "dismiss-save-import", "apply-save-import"].map(str::to_owned));
+    ui.set_booting(false);
+    controller.apply_snapshot(&ui, &json!({"settings":{"firstRunCompleted":true},"saveImportOfferDismissed":true,"games":[]}));
+    ui.set_booting(false);
+    controller.paint(&ui);
+    assert!(ui.get_settings_save_import_visible() && ui.get_settings_save_import_enabled());
+    controller.frame(&ui, &wire);
+    assert!(frames.try_recv().is_err(), "dismissal still stops automatic scans");
+    let ready = &crate::domain::connection::Connection::Ready;
+    let request = || serde_json::from_slice::<Value>(&frames.try_recv().unwrap()[4..]).unwrap();
+    for (count, token) in [(0, "empty"), (1, "manual-review")] {
+        controller.intent(&ui, &wire, "fixture", ready, "settings-save-import", "", "");
+        let preview = request();
+        assert_eq!(preview["method"], "preview-save-import");
+        assert_eq!(preview["args"], json!([false]));
+        assert!(!ui.get_settings_save_import_enabled());
+        let id = preview["id"].as_str().unwrap();
+        wire.complete_request(id);
+        controller.response(&ui, &wire, id, true, &json!({"gameCount":count,"review":token,"destination":"/fixture/compatdata"}), None);
+        assert!(frames.try_recv().is_err(), "preview alone must never start copying");
+        if count == 0 {
+            assert!(controller.dialog.is_none());
+            assert!(ui.get_toast_message().contains("No saved data eligible for import"));
+        }
+    }
+    assert_eq!(controller.dialog.as_ref().map(|d| d.kind.as_str()), Some("save-import-preview"));
+    controller.intent(&ui, &wire, "fixture", ready, "dialog-confirm", "stale-token", "");
+    let apply = request();
+    assert_eq!(apply["method"], "apply-save-import");
+    assert_eq!(apply["args"], json!(["manual-review"]));
 }
 
 #[test]
@@ -4740,7 +4778,7 @@ fn compiled_logout_confirmation_applies_only_to_the_displayed_account_roles() {
         for event in [WindowEvent::PointerMoved{position},WindowEvent::PointerPressed{position,button:PointerEventButton::Left},WindowEvent::PointerReleased{position,button:PointerEventButton::Left}]{ui.window().dispatch_event(event);}};
     draw();assert!(!ui.get_settings_account_logout_visible());
     ctrl.borrow_mut().apply_snapshot(&ui,&active);draw();assert!(ui.get_settings_account_logout_enabled());
-    click(6134,&mut draw);draw();assert!(ui.get_dialog_open());assert!(ui.get_dialog_detail().contains("removes device registration"));
+    click(6134,&mut draw);draw();assert!(ui.get_dialog_open());assert!(ui.get_dialog_detail().contains("Device registration and offline permissions are kept"));
     assert!(ui.get_dialog_detail().contains("Games and saves are kept"));assert!(frames.try_recv().is_err());
     click(8800,&mut draw);draw();assert!(!ui.get_dialog_open());assert!(frames.try_recv().is_err());
     click(6134,&mut draw);draw();
@@ -5231,4 +5269,121 @@ fn compiled_steam_keyboard_probe_requires_focused_main_search_input() {
     ui.global::<crate::generated::Focus>().set_keyboard_probe(token+1);draw();
     assert!(offer.get().is_none(),"focus moved to noneditable navigation");
     eprintln!("[steam-keyboard-slnt] real-main-search-field=true window-local-geometry=true pointer-only-no-request=true no-offer-after-blur=true");
+}
+
+#[test]
+fn release_notes_compiled_settings_route_filters_reader_and_pad_back() {
+    use crate::{domain::connection::Connection, generated::Focus, input::PadAction, release_notes::Source};
+    use serde_json::json;
+    use slint::{LogicalPosition, Model, platform::WindowEvent};
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform { window: window.clone(), clock: clock.clone() })).unwrap();
+    let ui = crate::generated::App::new().unwrap();
+    let (wire, frames) = crate::wire::Wire::capturing_for_tests();
+    let wire = Rc::new(wire);
+    let mut ctrl = Controller::new(crate::i18n::Lang::new("en"));
+    ctrl.page = "settings".into();
+    ctrl.apply_snapshot(&ui, &json!({"settings":{"firstRunCompleted":true},"nativeBackendVersion":"0.2.21","games":[]}));
+    let body = format!("This update fixes startup and uninstall on Linux and lets Nexus update itself from Settings.\n\n## Installation and startup\n\n- Fixed startup on some Ubuntu and Kubuntu setups.\n- Fixed uninstall from group-writable user folders.\n\n## Saved data import\n\n- Added manual save import under Settings → Advanced.\n- Existing saves are not overwritten.\n\n## Game prerequisites\n\n- Accept an updated Elytra installer when required by a game update.\n\n## Updating\n\n- From 0.6.1 onward, Nexus can update the AppImage from Settings.\n- To move from 0.6.0 to 0.6.1, choose Upgrade in the installer.\n- When moving from the Electron launcher, install the native AppImage separately.{}",
+        (0..35).map(|i|format!("\n\nTest of long notes, paragraph {}.", i + 1)).collect::<String>());
+    let row = |tag: &str, date: &str, body: &str| json!({"tag_name":tag,"draft":false,"prerelease":false,"published_at":date,"body":body});
+    let fixture = |c: &mut Controller, source, entries| c.release_notes.fixture(source, &serde_json::to_vec(&entries).unwrap());
+    fixture(&mut ctrl, Source::Launcher, json!([
+        row("native-v0.6.1","2026-12-14T18:53:02Z",&body),
+        row("native-v0.6.0","2026-12-13T22:46:48Z","Previous launcher notes.")
+    ]));
+    fixture(&mut ctrl, Source::Backend, json!([row("nexus-backend-v0.2.21","2026-12-09T19:43:29Z","Backend release notes.")]));
+    fixture(&mut ctrl, Source::Standard, json!([row("runtime-11.0-experimental-g58bca8b0","2026-12-09T19:43:43Z","Standard release notes.")]));
+    fixture(&mut ctrl, Source::Cachy, json!([row("runtime-cachyos-11.0-experimental-g18668278","2026-12-09T19:43:52Z","CachyOS release notes.")]));
+    let ctrl = Rc::new(RefCell::new(ctrl));
+    let (c, w, weak) = (ctrl.clone(), wire.clone(), ui.as_weak());
+    let refresh_count = Rc::new(Cell::new(0));
+    let count = refresh_count.clone();
+    ui.on_intent(move |action, target, value| {
+        if action == "release-notes-refresh" { count.set(count.get() + 1); }
+        else { c.borrow_mut().intent(&weak.unwrap(), &w, "fixture", &Connection::Ready, &action, &target, &value); }
+    });
+    let hits = Rc::new(RefCell::new(std::collections::BTreeMap::new()));
+    let out = hits.clone();
+    ui.global::<Focus>().on_publish(move |_, id, _, x, y, w, h, enabled| {
+        if enabled { out.borrow_mut().insert(id, crate::input::Rect::new(x, y, w, h)); }
+        else { out.borrow_mut().remove(&id); }
+    });
+    let click = |id| {
+        let rect = *hits.borrow().get(&id).unwrap_or_else(|| panic!("missing focus geometry {id}"));
+        crate::app::activate_scene_control(&ui, id, rect);
+    };
+    window.set_size(PhysicalSize::new(1440, 900));
+    ui.show().unwrap();
+    let draw = |width: usize, pixels: &mut [Rgb8Pixel]| {
+        for _ in 0..6 {
+            clock.set(clock.get() + Duration::from_millis(35));
+            slint::platform::update_timers_and_animations();
+            window.draw_if_needed(|renderer| { renderer.render(pixels, width); });
+        }
+    };
+    let mut desktop = vec![Rgb8Pixel::default(); 1440 * 900];
+    ctrl.borrow_mut().paint(&ui);
+    draw(1440, &mut desktop);
+    click(6128);
+    draw(1440, &mut desktop);
+    assert_eq!(ui.get_page(), "release-notes");
+    assert!(!ui.get_notes_compact() && ui.get_notes_list_visible() && ui.get_notes_detail_visible());
+    assert_eq!(ui.get_release_notes().rows.row_count(), 5);
+    assert_eq!(ui.get_release_notes().entry_title, "Nexus Launcher 0.6.1");
+    assert!(ui.get_release_notes().rows.iter().any(|entry| entry.title == "Standard Runtime" && entry.version == "11.0-experimental-g58bca8b0"));
+    let (back, refresh) = (hits.borrow()[&6350], hits.borrow()[&6351]);
+    assert_eq!(back.bottom - back.top, 30.0);
+    assert_eq!((refresh.right - refresh.left, refresh.bottom - refresh.top), (38.0, 38.0));
+    click(6351);
+    assert_eq!(refresh_count.get(), 1);
+    let mut notes = ui.get_release_notes();
+    notes.busy = true;
+    ui.set_release_notes(notes);
+    draw(1440, &mut desktop);
+    assert!(!hits.borrow().contains_key(&6351), "the refresh spinner is not an active button");
+    crate::app::activate_scene_control(&ui, 6351, refresh);
+    assert_eq!(refresh_count.get(), 1);
+    click(6350);
+    assert_eq!(ui.get_page(), "settings");
+    draw(1440, &mut desktop);
+    click(6128);
+    draw(1440, &mut desktop);
+    if let Some(path) = std::env::var_os("NEXUS_NOTES_SCREENSHOT") {
+        let rgb: Vec<u8> = desktop.iter().flat_map(|pixel| [pixel.r, pixel.g, pixel.b]).collect();
+        image::save_buffer(path, &rgb, 1440, 900, image::ColorType::Rgb8).unwrap();
+    }
+    let at = LogicalPosition::new(1000., 540.);
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: at });
+    draw(1440, &mut desktop);
+    let before = desktop.clone();
+    ui.window().dispatch_event(WindowEvent::PointerScrolled { position: at, delta_x: 0., delta_y: -360. });
+    draw(1440, &mut desktop);
+    let changed = |x: usize, y: usize| before[y * 1440 + x] != desktop[y * 1440 + x];
+    assert!((580..1360).any(|x| (400..810).any(|y| changed(x,y))), "scroll moves the notes pane");
+    assert!(!(295..525).any(|x| (400..810).any(|y| changed(x,y))), "the release list stays put");
+    click(6362);
+    draw(1440, &mut desktop);
+    assert_eq!(ui.get_release_notes().rows.row_count(), 1);
+    assert_eq!(ui.get_release_notes().entry_title, "Nexus Backend 0.2.21");
+    assert_eq!(ui.get_release_notes().badge, "Installed");
+
+    window.set_size(PhysicalSize::new(1280, 800));
+    ui.set_pad(true);
+    let mut handheld = vec![Rgb8Pixel::default(); 1280 * 800];
+    draw(1280, &mut handheld);
+    assert!(ui.get_notes_compact() && ui.get_notes_list_visible() && !ui.get_notes_detail_visible());
+    click(6400);
+    draw(1280, &mut handheld);
+    assert!(!ui.get_notes_list_visible() && ui.get_notes_detail_visible());
+    ctrl.borrow_mut().prepare_input_frame(&ui);
+    assert!(ctrl.borrow().scroll_pad_view(&ui, 320.));
+    assert_eq!(ui.global::<crate::generated::PadScroll>().get_layer(), crate::generated::PadScrollLayer::NotesDetail);
+    ctrl.borrow_mut().pad_action(&ui, &wire, PadAction::Back);
+    assert_eq!(ui.get_page(), "release-notes");
+    assert!(ui.get_notes_list_visible());
+    ctrl.borrow_mut().pad_action(&ui, &wire, PadAction::Back);
+    assert_eq!(ui.get_page(), "settings");
+    assert!(frames.try_recv().is_err(), "reading notes never starts a component operation");
 }

@@ -1,5 +1,5 @@
 //! A selectable install preview requires current offer and base licenses. No reservation.
-use super::{access_error, descend, profile_directory, read_state, RpcError, StoreReadScope};
+use super::{access_error, profile_directory, read_state, RpcError, StoreReadScope};
 use crate::{
     core_account,
     core_entitlements::{self as rights, LibraryProof, VerifyError},
@@ -214,16 +214,12 @@ fn select(
 }
 
 fn target_filesystem(profile: &File, owner: u32) -> io::Result<File> {
-    let games = match descend(profile.try_clone()?, Path::new("Games"), Some(owner)) {
-        Ok(games) => games,
+    match crate::core_game_libraries::builtin_directory(profile, owner) {
+        Ok(dir) => Ok(dir),
         // claim_streaming creates the missing Games directory under this exact parent.
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return profile.try_clone(),
-        Err(e) => return Err(e),
-    };
-    if games.metadata()?.mode() & 0o077 != 0 {
-        return Err(super::invalid("Unsafe Games directory permissions"));
+        Err(e) if e.kind() == io::ErrorKind::NotFound => profile.try_clone(),
+        Err(e) => Err(e),
     }
-    Ok(games)
 }
 
 fn capacity(dir: &File) -> Option<u64> {
@@ -385,14 +381,14 @@ pub(super) struct ObservedPreview {
 }
 
 impl ObservedPreview {
-    pub(super) fn start(profile: &Path, configured: &str, offer: &str) -> Result<Self, RpcError> {
+    pub(super) fn start(profile: &Path, configured: &str, offer: &str, allow_renewal: bool) -> Result<Self, RpcError> {
         let market = rights::effective_market(configured)
             .ok_or_else(|| access_error(VerifyError::MarketRequired))?;
         let (profile, worker_configured, offer) = (profile.to_owned(), configured.to_owned(), offer.to_owned());
         let io = Arc::new(PreviewIo::default());
         let worker_io = io.clone();
         let worker = thread::Builder::new().name("nexus-install-preview".into()).spawn(move || {
-            observe(&profile, &worker_configured, &market, &offer, &worker_io)
+            observe(&profile, &worker_configured, &market, &offer, &worker_io, allow_renewal)
         }).map_err(|_| RESOLVER)?;
         Ok(Self { configured: configured.into(), io, worker: Some(worker) })
     }
@@ -413,7 +409,7 @@ impl Drop for ObservedPreview {
     fn drop(&mut self) { self.io.settle(); }
 }
 
-fn observe(profile: &Path, configured: &str, market: &str, offer: &str, io: &PreviewIo)
+fn observe(profile: &Path, configured: &str, market: &str, offer: &str, io: &PreviewIo, allow_renewal: bool)
     -> Result<ObservedPlan, RpcError>
 {
     io.check()?;
@@ -429,7 +425,7 @@ fn observe(profile: &Path, configured: &str, market: &str, offer: &str, io: &Pre
     };
     check_scope()?;
     let (proof, binding) = io.local(|| {
-        rights::display_proof(profile, configured, false, || io.cancelled()).map_err(|error| {
+        rights::display_proof(profile, configured, allow_renewal, || io.cancelled()).map_err(|error| {
             if error == VerifyError::ProfileBusy { OBSERVE_LICENSE_BUSY } else { access_error(error) }
         })
     })?;
@@ -703,7 +699,7 @@ mod tests {
 
     #[test]
     fn only_observe_private_games_or_its_parent_when_absent() {
-        use std::os::unix::fs::{symlink, DirBuilderExt};
+        use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
         let tmp = tempfile::tempdir().unwrap();
         let parent = File::open(tmp.path()).unwrap();
         let owner = parent.metadata().unwrap().uid();
@@ -719,14 +715,18 @@ mod tests {
         assert!(target_filesystem(&parent, owner).is_err());
         assert!(outside.path().read_dir().unwrap().next().is_none());
         let another = tempfile::tempdir().unwrap();
+        fs::set_permissions(another.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let parent = File::open(another.path()).unwrap();
         let games = another.path().join("Games");
         fs::DirBuilder::new().mode(0o700).create(&games).unwrap();
+        fs::set_permissions(&games, fs::Permissions::from_mode(0o775)).unwrap();
         let dir = target_filesystem(&parent, owner).unwrap();
         assert_eq!(
             dir.metadata().unwrap().ino(),
-            fs::metadata(games).unwrap().ino()
+            fs::metadata(&games).unwrap().ino()
         );
         assert!(capacity(&dir).is_some());
+        fs::set_permissions(&games, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(target_filesystem(&parent, owner).is_err());
     }
 }

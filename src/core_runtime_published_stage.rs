@@ -72,8 +72,8 @@ fn prepare_with<R:Read>(profile:&Path,approval:&ApprovedRelease,work:&Work,
     work.check()?;
     let root=Dir::capture(approval.root())?;
     let lease=crate::core::profile_directory(profile,owner()?)?;
-    lease.try_lock().map_err(|_|invalid("The launcher profile is busy"))?;
-    let root_lock=lock_runtime_root(&root)?;
+    // Download and staging happen without the profile or runtime-root locks.
+    // The old runtime stays selectable until publication re-verifies everything.
     let check_context=||->io::Result<()> {
         work.check()?;
         root.check()?;
@@ -118,6 +118,8 @@ fn prepare_with<R:Read>(profile:&Path,approval:&ApprovedRelease,work:&Work,
     output.sync_all()?;
     drop(output);
     let (payload,canonical)=verified_payload(&stage,&snapshot,&selected,&target,&candidate,work)?;
+    lease.try_lock().map_err(|_|invalid("The launcher profile is busy"))?;
+    let root_lock=lock_runtime_root(&root)?;
     check_context()?;
     if current_pointer(&root,approval.family())?!=pointer || crate::core_account::sdk_version(owner()?)?!=sdk {
         return Err(core_components::stale("The runtime or SDK changed during preparation"));

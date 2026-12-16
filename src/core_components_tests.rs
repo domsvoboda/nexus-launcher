@@ -171,6 +171,34 @@ fn backend_check_does_not_replace_an_existing_batch_plan_or_depend_on_runtime_ro
 }
 
 #[test]
+fn manual_checks_share_discovery_without_duplicate_or_stale_reviews() {
+    let snapshot = json!({});
+    let kind = CheckKind::Runtime(Review { family: "nexus", allow_prerelease: false });
+    let another = CheckKind::Runtime(Review { family: "nexus-cachyos", allow_prerelease: false });
+    let job = |id: &str, kind, worker| Job { request: id.into(), root: None, kind,
+        cancel: Arc::new(AtomicBool::new(false)), worker };
+    let mut p = Planner::default();
+    let automatic = json!({"id":"automatic", "items":[{"id":"backend","component":"backend","state":"ready"}],
+        "initialRuntimeReviews":{"nexus":{"version":"automatic"}}, "backendReview":{"version":"0.2.22"}});
+    p.job = Some(job("automatic", CheckKind::Batch, Some(std::thread::spawn(move || Ok((automatic, Vec::new()))))));
+    assert!(p.manual_check_available(&kind));
+    assert!(p.manual_check_available(&CheckKind::BackendPlan));
+    p.batch_overridden.extend(["nexus", "backend"]);
+    p.manual_jobs.push(job("manual", kind, None));
+    assert!(!p.manual_check_available(&CheckKind::Runtime(Review { family: "nexus", allow_prerelease: true })));
+    assert!(p.manual_check_available(&another));
+    p.reviews.insert("nexus", json!({"version":"manual"}));
+    p.backend_plan = Some((std::time::Instant::now(), json!({"id":"manual-backend"})));
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !p.ready() { assert!(std::time::Instant::now() < deadline); std::thread::yield_now(); }
+    assert!(p.poll(&snapshot).unwrap().1.is_ok());
+    assert_eq!(p.reviews()["nexus"]["version"], "manual");
+    assert_eq!(p.status(&snapshot)["backend"]["plan"]["id"], "manual-backend");
+    p.cancel_owned();
+    assert!(p.manual_jobs[0].cancel.load(Ordering::Acquire));
+}
+
+#[test]
 fn scoped_backend_review_is_separate_and_expires_before_apply() {
     let state=json!({"settings":{"runtimeRoot":"/fixture/runtime"}});
     let cancel=AtomicBool::new(false);

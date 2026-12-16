@@ -201,6 +201,38 @@ mod install_flow_tests {
         assert_eq!(ctrl.game_setting_key_for_label("game-locale","not a real choice"),None);
         ctrl.game_settings.as_mut().unwrap().save_request=Some("pending".into());assert_eq!(ctrl.game_setting_key_for_label("game-runtime",&standard[0].1),None);
     }
+    #[test]
+    fn store_access_batches_keep_previous_visible_access_and_reset_on_account_change() {
+        let mut ctrl=Controller::new(Lang::new("en"));
+        ctrl.snapshot=Json::from_value(&json!({"auth":{"stored":true,"running":false,"username":"fixture"},"credentialStore":{"provider":"portable"},"settings":{"market":"CZ"}}));
+        let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        ctrl.merge_store_access(&json!({"account":"fixture","configuredMarket":"CZ","expiresAtMs":now+60_000,"accessByProductId":{"AAA000000001":"gamepass"}}));
+        ctrl.merge_store_access(&json!({"account":"fixture","configuredMarket":"CZ","expiresAtMs":now+120_000,"accessByProductId":{"AAA000000002":"owned"},"bundleInstallByProductId":{"AAA000000003":true}}));
+        assert_eq!(ctrl.product_access("AAA000000001").as_deref(),Some("gamepass"));
+        assert_eq!(ctrl.product_access("AAA000000002").as_deref(),Some("owned"));
+        assert!(ctrl.bundle_install_available("AAA000000003"));
+        let other=json!({"account":"other","configuredMarket":"CZ","expiresAtMs":now+120_000,"accessByProductId":{"AAA000000004":"owned"}});
+        ctrl.merge_store_access(&other);
+        assert!(ctrl.product_access("AAA000000004").is_none());
+        assert_eq!(ctrl.product_access("AAA000000001").as_deref(),Some("gamepass"));
+        ctrl.snapshot.set("auth",Some(Json::from_value(&json!({"stored":true,"running":false,"username":"other"}))));
+        ctrl.merge_store_access(&other);
+        assert_eq!(ctrl.product_access("AAA000000004").as_deref(),Some("owned"));
+        assert!(ctrl.product_access("AAA000000001").is_none());
+    }
+    #[test]
+    fn release_checks_stay_available_during_an_unrelated_component_check() {
+        let mut ctrl=Controller::new(Lang::new("en"));
+        ctrl.page="settings".into();
+        ctrl.has_snapshot=true;
+        ctrl.implemented=vec!["runtime-family-check".into(),"component-updates-plan".into()];
+        ctrl.snapshot=Json::from_value(&json!({"settings":{"firstRunCompleted":true},"componentUpdates":{"running":true,"applying":false}}));
+        assert!(ctrl.can_check_runtime_release());
+        assert!(ctrl.can_check_backend_release());
+        ctrl.snapshot.set("componentUpdates",Some(Json::from_value(&json!({"running":true,"applying":true}))));
+        assert!(!ctrl.can_check_runtime_release());
+        assert!(!ctrl.can_check_backend_release());
+    }
 }
 
 pub(crate) fn package_bytes(value: &Json, field: &str) -> Option<f64> {
@@ -217,6 +249,7 @@ pub struct Controller {
     images: crate::images::Artwork,
     // Live local state that outlives a page switch (source keeps App mounted).
     pub page: String,
+    pub(crate) release_notes: crate::release_notes::History,
     pub(crate) queue_updates: bool,
     pub search: String,
     pub submitted_search: String,
@@ -274,7 +307,8 @@ pub struct Controller {
     update_confirmation: Option<(String, String, std::time::Instant)>,
     pub store: StoreState,
     store_access: Option<Json>,
-    store_access_attempt: Option<(Vec<String>, String, std::time::Instant)>,
+    store_access_attempts: HashMap<String, std::time::Instant>,
+    store_access_request: Option<String>,
     pub gamepass: GamepassState,
     pub settings: SettingsDraft,
     pub expanded_download: Option<String>,
@@ -354,7 +388,8 @@ pub struct Controller {
     pub paint_count: u32,
     pub menu: Option<MenuState>,
     pub dialog: Option<DialogState>,
-    save_import_checked: bool,
+    save_import_attempts: u8,
+    save_import_retry_at: Option<std::time::Instant>,
     save_import_offer: Option<Value>,
     pub(crate) save_import_path: String,
     pub game_settings: Option<GameSettingsDraft>,
@@ -781,6 +816,7 @@ impl Controller {
             startup_account_until: None,
             images: crate::images::Artwork::new(),
             page: "home".to_string(),
+            release_notes: Default::default(),
             queue_updates: false,
             search: String::new(),
             submitted_search: String::new(),
@@ -834,7 +870,8 @@ impl Controller {
             update_confirmation: None,
             store: StoreState { featured_loading: false, ..StoreState::default() },
             store_access: None,
-            store_access_attempt: None,
+            store_access_attempts: HashMap::new(),
+            store_access_request: None,
             gamepass: GamepassState::default(),
             settings: SettingsDraft::default(),
             expanded_download: None,
@@ -908,7 +945,8 @@ impl Controller {
             paint_count: 0,
             menu: None,
             dialog: None,
-            save_import_checked: false,
+            save_import_attempts: 0,
+            save_import_retry_at: None,
             save_import_offer: None,
             save_import_path: String::new(),
             game_settings: None,
@@ -1036,7 +1074,16 @@ impl Controller {
             return;
         }
         self.requested_snapshot = true;
-        let _ = self.send(ui, wire, "get-snapshot", Vec::new(), "snapshot");
+        if self.send(ui, wire, "get-snapshot", Vec::new(), "snapshot").is_err() {
+            self.defer_snapshot_retry();
+        }
+    }
+
+    fn defer_snapshot_retry(&mut self) {
+        self.requested_snapshot = false;
+        self.snapshot_attempts = self.snapshot_attempts.saturating_add(1);
+        let delay = if self.snapshot_attempts <= 3 { 800 } else { 5000 };
+        self.snapshot_retry_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(delay));
     }
 
     pub fn frame(&mut self, ui: &App, wire: &Wire) {
@@ -1061,9 +1108,12 @@ impl Controller {
             && self.dialog.is_none() && self.picker.is_none() && !self.detail.open && !ui.get_booting() {
             if let Some(offer)=self.save_import_offer.take() {
                 self.show_save_import(ui,&offer);
-            } else if !self.save_import_checked {
-                // A failed or interrupted import can be offered again next time Nexus opens.
-                self.save_import_checked = true;
+            } else if self.save_import_attempts < 2
+                && self.save_import_retry_at.is_none_or(|at| std::time::Instant::now() >= at) {
+                // Retry a request that could not be dispatched, once, without
+                // retrying a completed scan that simply found nothing to offer.
+                self.save_import_attempts += 1;
+                self.save_import_retry_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
                 let _ = self.send(ui,wire,crate::core_save_import::PREVIEW,vec![json!(true)],"save-import-auto");
             }
         }
@@ -1140,9 +1190,12 @@ impl Controller {
     }
 
     fn can_offer_save_import(&self) -> bool {
+        self.can_review_save_import() && self.snapshot.flag("saveImportOfferDismissed") != Some(true)
+    }
+    pub(crate) fn can_review_save_import(&self) -> bool {
         self.implemented(crate::core_save_import::PREVIEW) && self.companion_note.is_empty() && !self.account_busy()
-            && self.has_snapshot && !self.wizard_active() && self.snapshot.flag("saveImportOfferDismissed") != Some(true)
-            && !self.pending.values().any(|m|matches!(m.as_str(),crate::core_save_import::PREVIEW|crate::core_save_import::APPLY))
+            && self.has_snapshot && !self.wizard_active()
+            && !self.pending.values().any(|m|matches!(m.as_str(),crate::core_save_import::PREVIEW|crate::core_save_import::APPLY|crate::core_save_import::DISMISS))
     }
     pub(crate) fn show_save_import(&mut self, ui: &App, result: &Value) -> bool {
         let Some(token)=result["review"].as_str().filter(|token|!token.is_empty()&&result["gameCount"].as_u64().unwrap_or(0)>0) else {return false;};
@@ -1569,10 +1622,10 @@ impl Controller {
         let roots=self.snapshot.items("games").iter().filter_map(|g|g.child("importedRuntimeContext")?.text("runtimeRoot")).filter(|v|crate::platform::chooser::valid_path(v)).collect::<std::collections::BTreeSet<_>>();
         (roots.len()==1).then(||roots.into_iter().next().unwrap().to_owned())
     }
-    fn runtime_input_idle(&self)->bool{self.page=="settings"&&self.has_snapshot&&self.picker.is_none()&&self.companion_note.is_empty()&&!self.snapshot.child("runtimeImport").is_some_and(|v|v.bool_or("running",false))&&!self.pending.values().any(|m|matches!(m.as_str(),"runtime-family-import"|"runtime-family-install"|"runtime-family-check"|"runtime-families"|"component-updates-plan"|"component-updates-apply"|"component-updates-retry"|"update-settings"))}
+    fn runtime_input_idle(&self)->bool{self.page=="settings"&&self.has_snapshot&&self.picker.is_none()&&self.companion_note.is_empty()&&!self.snapshot.child("runtimeImport").is_some_and(|v|v.bool_or("running",false))&&!self.pending.values().any(|m|matches!(m.as_str(),"runtime-family-import"|"runtime-family-install"|"runtime-family-check"|"runtime-families"|"component-updates-apply"|"component-updates-retry"|"update-settings"))}
     pub(crate) fn can_check_runtime_release(&self)->bool {
         self.runtime_input_idle() && self.implemented("runtime-family-check") && self.dialog.is_none()
-            && self.pending_chooser.is_none() && !self.snapshot.child("componentUpdates").is_some_and(|v|v.bool_or("running",false))
+            && self.pending_chooser.is_none() && !self.snapshot.child("componentUpdates").is_some_and(|v|v.bool_or("applying",false))
     }
     pub(crate) fn runtime_release_pending(&self)->Option<&str> {
         self.pending_labels.values().find_map(|label|label.strip_prefix("runtime-release:"))
@@ -1596,12 +1649,17 @@ impl Controller {
     }
     fn check_runtime_release(&mut self,ui:&App,wire:&Wire,family:&str) {
         if !self.can_check_runtime_release() || !matches!(family,"all"|"nexus-cachyos") {return;}
-        let (family,label)=if family=="all"{("nexus","runtime-release:all")}else{("nexus-cachyos","runtime-release:nexus-cachyos")};
-        let allow_pre=self.snapshot.child("runtime").is_some_and(|runtime|runtime.items("managedFamilies").iter()
-            .any(|item|item.text("id")==Some(family) && item.text("channel")==Some("prerelease")));
-        let args=vec![json!(family),json!({"allowCachyos":family=="nexus-cachyos","allowPrerelease":allow_pre})];
-        if let Err(error)=self.send(ui,wire,"runtime-family-check",args,label) {
-            self.toast(ui,"error",&self.lang.text(&error));
+        let targets: &[(&str,&str)] = if family=="all" {
+            &[("nexus","runtime-release:all"),("nexus-cachyos","runtime-release:all")]
+        } else { &[("nexus-cachyos","runtime-release:nexus-cachyos")] };
+        for (target,label) in targets {
+            let allow_pre=self.snapshot.child("runtime").is_some_and(|runtime|runtime.items("managedFamilies").iter()
+                .any(|item|item.text("id")==Some(*target) && item.text("channel")==Some("prerelease")));
+            let args=vec![json!(target),json!({"allowCachyos":*target=="nexus-cachyos","allowPrerelease":allow_pre})];
+            if let Err(error)=self.send(ui,wire,"runtime-family-check",args,label) {
+                self.toast(ui,"error",&self.lang.text(&error));
+                break;
+            }
         }
         self.paint(ui);
     }
@@ -2001,7 +2059,6 @@ impl Controller {
                 let message=error.and_then(|e|e["message"].as_str()).unwrap_or("Published runtime could not be checked.");
                 self.toast(ui,"error",&self.lang.text(message));
             }
-            if label=="runtime-release:all" { self.check_runtime_release(ui,wire,"nexus-cachyos"); }
             self.paint(ui);return;
         }
         if method==crate::core_runtime_import::rollback::REVIEW {
@@ -2043,7 +2100,9 @@ impl Controller {
             if ok{let mut clone=self.snapshot.clone();clone.set("settings",Some(Json::from_value(result)));self.snapshot=clone;self.settings.runtime_root=result["runtimeRoot"].as_str().unwrap_or_default().into();self.dialog=None;self.refresh_settings_runtimes(ui,wire);}else{let message=error.and_then(|e|e["message"].as_str()).unwrap_or("Runtime folder could not be saved.");self.dialog=Some(DialogState{kind:"runtime-import-result".into(),target:id.into(),title:self.lang.text("Runtime folder save could not be confirmed"),detail:self.lang.text(message),cancel:self.lang.t("ui.close_7d9eb7a"),confirm:None,danger:None,busy:false});}self.paint(ui);return;
         }
         if method == "store-access" {
-            self.store_access = ok.then(|| Json::from_value(result));
+            if self.store_access_request.as_deref() != Some(id) { return; }
+            self.store_access_request = None;
+            if ok { self.merge_store_access(result); }
             self.paint(ui);
             return;
         }
@@ -2358,8 +2417,32 @@ impl Controller {
         }
         match method.as_str() {
             crate::core_save_import::PREVIEW => {
-                if label=="save-import-auto" && ok && result["gameCount"].as_u64().unwrap_or(0)>0 {
-                    self.save_import_offer=Some(result.clone());
+                if label == "save-import-manual" {
+                    if self.page == "settings" && self.dialog.is_none() && self.picker.is_none() {
+                        if !ok {
+                            let message = error.and_then(|value| value["message"].as_str())
+                                .map(|reason| self.lang.text(reason))
+                                .unwrap_or_else(|| self.lang.text_cs("Saved data could not be checked.", "Uložená data se nepodařilo ověřit."));
+                            self.toast(ui, "error", &message);
+                        } else if self.show_save_import(ui, result) {
+                            if let Some(dialog) = self.dialog.as_mut() {
+                                dialog.cancel = self.lang.t("ui.cancel_19766ed");
+                            }
+                        } else {
+                            let message = self.lang.text_cs("No saved data eligible for import was found.", "Nebyla nalezena uložená data vhodná k importu.");
+                            self.toast(ui, "info", &message);
+                        }
+                    }
+                    self.paint(ui);
+                } else if label == "save-import-auto" {
+                    if !ok && error.and_then(|e| e["code"].as_str()) == Some("PROFILE_BUSY") {
+                        self.save_import_retry_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+                    } else {
+                        self.save_import_attempts = 2;
+                        if ok && result["gameCount"].as_u64().unwrap_or(0)>0 {
+                            self.save_import_offer=Some(result.clone());
+                        }
+                    }
                 }
                 return;
             }
@@ -2379,7 +2462,7 @@ impl Controller {
                     } else {
                         let reason=error.and_then(|e|e["message"].as_str()).map(|text|self.lang.text(text)).unwrap_or_else(||
                             self.lang.text_cs("The import could not be confirmed. The original saves were kept.","Import se nepodařilo potvrdit. Původní uložená data zůstala beze změny."));
-                        let retry=self.lang.text_cs("Restart Nexus to review the saved data again.","Pokud chceš uložená data znovu zkontrolovat, restartuj Nexus.");
+                         let retry=self.lang.text_cs("To review the saved data again, open Settings → Advanced → Import saved data.","Uložená data můžeš znovu zkontrolovat v Nastavení → Pokročilé → Importovat uložená data.");
                         (self.lang.text_cs("Import did not finish","Import se nedokončil"),format!("{reason}\n\n{retry}"))
                     };
                     self.dialog=Some(DialogState{kind:"save-import-result".into(),target:String::new(),title,detail,cancel:self.lang.t("ui.close_7d9eb7a"),confirm:None,danger:None,busy:false});
@@ -2849,14 +2932,6 @@ impl Controller {
                     }
                     self.paint(ui);
                 }
-            // Positive access evidence only. A product that is not in
-            // `accessByProductId` stays ineligible: public catalog data is not a
-            // licence (source store-access.ts).
-            "store-access" => {
-                self.store_access = Some(Json::from_value(result));
-                self.paint(ui);
-            }
-
                 "catalog-browse" => {
                     self.store.browse_loading = false;
                     self.store.browse_error = Some(text_or(&self.lang, &code, message));
@@ -2869,8 +2944,7 @@ impl Controller {
             }
             eprintln!("[nexus] {method} failed: {code}: {message}");
             if method == "get-snapshot" {
-                self.requested_snapshot = false;
-                self.snapshot_retry_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(800));
+                self.defer_snapshot_retry();
             }
             self.toast(ui, "error", &truth);
             return;
@@ -3023,14 +3097,6 @@ impl Controller {
                 }
                 self.paint(ui);
             }
-            // Positive access evidence only. A product that is not in
-            // `accessByProductId` stays ineligible: public catalog data is not a
-            // licence (source store-access.ts).
-            "store-access" => {
-                self.store_access = Some(Json::from_value(result));
-                self.paint(ui);
-            }
-
             "catalog-browse" => {
                 let cursor = self.store.browse.as_ref().and_then(|page| page.text("cursor")).map(str::to_string);
                 self.apply_catalog_page(ui, Json::from_value(result), cursor);
@@ -3151,6 +3217,8 @@ impl Controller {
     }
 
     pub fn apply_snapshot(&mut self, ui: &App, value: &Value) {
+        self.snapshot_retry_at = None;
+        self.snapshot_attempts = 0;
         let first_snapshot = !self.has_snapshot;
         let previous_settings = SettingsVm::from_json(&self.snapshot);
         let next = Json::from_value(value);
@@ -3159,7 +3227,8 @@ impl Controller {
         if before_auth.username != next_auth.username || before_auth.stored != next_auth.stored
             || before_auth.running != next_auth.running || previous_settings.market != SettingsVm::from_json(&next).market {
             self.store_access = None;
-            self.store_access_attempt = None;
+            self.store_access_attempts.clear();
+            self.store_access_request = None;
         }
         if before_auth.username!=next_auth.username || before_auth.stored!=next_auth.stored
             || (before_auth.saved_accounts_enabled.is_some() && next_auth.saved_accounts_enabled.is_none() && !next_auth.running) {
@@ -3347,17 +3416,11 @@ impl Controller {
         out
     }
 
-    /// Bounded startup retry (3 attempts total, no side effects are replayed).
+    /// Retry this read with a longer delay after repeated startup failures.
     pub fn retry_snapshot(&mut self, ui: &App, wire: &Wire) {
-        if let Some(at) = self.snapshot_retry_at {
-            if std::time::Instant::now() >= at {
-                self.snapshot_retry_at = None;
-                self.snapshot_attempts += 1;
-                if self.snapshot_attempts <= 3 {
-                    self.requested_snapshot = false;
-                    self.request_snapshot(ui, wire);
-                }
-            }
+        if self.snapshot_retry_at.is_some_and(|at| std::time::Instant::now() >= at) {
+            self.snapshot_retry_at = None;
+            self.request_snapshot(ui, wire);
         }
     }
 
@@ -3392,7 +3455,7 @@ impl Controller {
             self.paint(ui);
             return;
         }
-        if !matches!(page, "home" | "library" | "store" | "downloads" | "settings") {
+        if !matches!(page, "home" | "library" | "store" | "downloads" | "settings" | "release-notes") {
             return;
         }
         self.social_open = false;
@@ -3468,7 +3531,30 @@ impl Controller {
     pub fn intent(&mut self, ui: &App, wire: &Wire, _profile: &str, connection: &crate::domain::connection::Connection, action: &str, target: &str, value: &str) {
         let ready = matches!(connection, crate::domain::connection::Connection::Ready);
         match action {
-            "navigate" => self.navigate_live(ui, wire, target),
+            "navigate" if target != "release-notes" => self.navigate_live(ui, wire, target),
+            "release-notes-open" if self.page == "settings" && self.dialog.is_none() && self.picker.is_none() => {
+                self.release_notes.compact_detail = false;
+                self.release_notes.refresh(false);
+                self.navigate(ui, "release-notes");
+            }
+            "release-notes-back" if self.page == "release-notes" => self.back_from_release_notes(ui),
+            "release-notes-filter" if self.page == "release-notes" => {
+                self.release_notes.set_filter(target);
+                self.paint(ui);
+            }
+            "release-notes-select" if self.page == "release-notes" => {
+                self.release_notes.select(target);
+                self.paint(ui);
+            }
+            "release-notes-refresh" if self.page == "release-notes" => {
+                self.release_notes.refresh(true);
+                self.paint(ui);
+            }
+            "release-notes-github" if self.page == "release-notes" && ui.get_notes_detail_visible() => {
+                if let Some(release) = self.release_notes.selected() {
+                    self.open_external(ui, wire, &release.public_url(), "The release page could not be opened.");
+                }
+            }
             "detail-cloud-toggle" if self.detail.open&&self.detail.kind=="game" => {
                 if self.detail_cloud.for_game(&self.snapshot,&self.detail.id).is_some(){
                     self.detail.cloud_expanded=!self.detail.cloud_expanded;
@@ -3498,8 +3584,7 @@ impl Controller {
                     else if value == self.lang.t("settings.guide_right") { "right" } else { return; };
                 self.set_guide_side(ui,key);
             }
-            "native-guide-shortcut-record" => self.record_guide_shortcut(ui, ready),
-            "native-guide-shortcut-desktop" => self.edit_guide_shortcut_on_desktop(ready),
+            "native-guide-shortcut-change" => self.change_guide_shortcut(ui, ready),
             "social-toggle" => self.toggle_social(ui, wire, ready),
             "social-close" => {
                 self.expanded_profile = false;
@@ -3651,7 +3736,9 @@ impl Controller {
                 let game=self.detail.id.clone();self.open_game_update(ui,wire,&game);
             }
             "queue-tab" if self.page=="downloads" && !self.detail.open && matches!(target,"downloads"|"updates") => {
-                self.queue_updates = target=="updates";self.paint(ui);
+                self.queue_updates = target=="updates";
+                self.refresh_home_art(ui, wire);
+                self.paint(ui);
             }
             "queue-update" if ready && self.page=="downloads" && !self.detail.open && self.queue_updates => {
                 self.open_game_update(ui,wire,target);
@@ -3790,8 +3877,11 @@ impl Controller {
 
             "dialog-cancel" if self.dialog.as_ref().is_some_and(|dialog|dialog.kind=="vc-running") => self.cancel_vc(ui,wire),
             "dialog-cancel" if self.dialog.as_ref().is_some_and(|d|d.kind=="save-import-preview") => {
+                let review = self.dialog.as_ref().map(|d| d.target.clone());
                 self.cancel_dialog(ui);
-                if self.implemented(crate::core_save_import::DISMISS) {let _=self.send(ui,wire,crate::core_save_import::DISMISS,vec![],"save-import-dismiss");}
+                if let Some(token) = review.filter(|_| self.implemented(crate::core_save_import::DISMISS)) {
+                    let _ = self.send(ui, wire, crate::core_save_import::DISMISS, vec![json!(token)], "save-import-dismiss");
+                }
             }
             "dialog-cancel" if self.dialog.as_ref().is_some_and(|d|d.kind=="save-import-running") => {
                 if self.can_cancel_save_import() {let _=self.send(ui,wire,crate::core_save_import::CANCEL,vec![],"save-import-cancel");}
@@ -4146,7 +4236,7 @@ impl Controller {
                 self.send_account_action(ui, wire, "account-refresh");
             }
             "settings-runtime-scan" if ready => self.refresh_settings_runtimes(ui, wire),
-            "settings-backend-check" if ready && self.page=="settings" && self.can_check_component_updates()=>{
+            "settings-backend-check" if ready && self.page=="settings" && self.can_check_backend_release()=>{
                 if let Err(reason)=self.send(ui,wire,"component-updates-plan",vec![json!("backend")],"check-backend-release") {
                     self.toast(ui,"error",&self.lang.text(&reason));
                 }
@@ -4253,6 +4343,18 @@ impl Controller {
                 let game = self.selected_diagnostics_game();
                 self.open_diagnostic_report(ui, wire, game.as_ref().map(|g| g.id.as_str()));
             }
+            "settings-save-import" if ready && self.page == "settings" && !ui.get_booting()
+                && self.dialog.is_none() && self.picker.is_none() && !self.detail.open
+                && self.implemented(crate::core_save_import::APPLY) && self.can_review_save_import() => {
+                match self.send(ui, wire, crate::core_save_import::PREVIEW, vec![json!(false)], "save-import-manual") {
+                    Ok(_) => {
+                        self.save_import_attempts = 2;
+                        self.save_import_offer = None;
+                    }
+                    Err(reason) => self.toast(ui, "error", &self.lang.text(&reason)),
+                }
+                self.paint(ui);
+            }
             "settings-verbose" if self.page == "settings" && self.can_edit_diagnostics() => {
                 self.settings.verbose_logs = target == "true";
                 self.paint(ui);
@@ -4309,6 +4411,13 @@ impl Controller {
         self.implemented(crate::core_components::BACKEND_CHECK) && self.has_snapshot && self.companion_note.is_empty()
             && !self.backend_package_check_pending() && !self.component_update_check_pending() && self.dialog.is_none() && self.picker.is_none()
             && !self.snapshot.child("componentUpdates").is_some_and(|status| status.bool_or("running", false))
+    }
+
+    pub(crate) fn can_check_backend_release(&self) -> bool {
+        self.implemented("component-updates-plan") && self.has_snapshot && self.companion_note.is_empty()
+            && !self.backend_release_check_pending()
+            && !self.snapshot.child("componentUpdates").is_some_and(|status| status.bool_or("applying", false))
+            && self.dialog.is_none() && self.picker.is_none()
     }
 
     fn show_component_plan(&mut self, ui:&App, plan:Json) {
@@ -4876,8 +4985,8 @@ impl Controller {
         let now=std::time::Instant::now();
         if !self.has_snapshot || !self.implemented(method) || !self.companion_note.is_empty() || self.home_feed_requests[index].is_some()
             || (!force && self.home_feed_next[index].is_some_and(|due|now<due)){return;}
-        self.home_feed_next[index]=Some(now+std::time::Duration::from_secs(30));
         let Ok(id)=self.send(ui,wire,method,Vec::new(),method) else {return;};
+        self.home_feed_next[index]=Some(now+std::time::Duration::from_secs(30));
         self.home_feed_requests[index]=Some((id,self.ui_catalog_market()));
         if index==0 {self.store.featured_loading=true;self.store.featured_error=None;}
         else {
@@ -4971,23 +5080,69 @@ impl Controller {
     /// when the backend can supply it. Never sent without a signed-in account.
     pub fn request_store_access(&mut self, ui: &App, wire: &Wire, products: &[String]) {
         if !self.implemented("store-access") || !self.library_available() || self.pending.values().any(|method| method == "store-access") { return; }
-        let product_ids: Vec<String> = products.iter().filter(|id| id.len() == 12 && id.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())).take(24).cloned().collect();
+        let now = std::time::Instant::now();
+        self.store_access_attempts.retain(|_, at| now.duration_since(*at).as_secs() < 30);
+        let product_ids: Vec<String> = products.iter().filter(|id| id.len() == 12 && id.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()))
+            .filter(|id| !self.store_access_attempts.contains_key(*id)
+                && self.product_access(id).is_none() && !self.bundle_install_available(id) && self.subscription_base(id).is_none())
+            .take(24).cloned().collect();
         if product_ids.is_empty() { return; }
-        let scope = self.library_identity();
-        if self.store_access_attempt.as_ref().is_some_and(|(ids, account, at)| ids == &product_ids && account == &scope && at.elapsed().as_secs() < 30) { return; }
-        self.store_access_attempt = Some((product_ids.clone(), scope, std::time::Instant::now()));
-        let _ = self.send(ui, wire, "store-access", vec![json!(product_ids)], "store-access");
+        if let Ok(request) = self.send(ui, wire, "store-access", vec![json!(product_ids)], "store-access") {
+            self.store_access_attempts.extend(product_ids.into_iter().map(|id| (id, now)));
+            self.store_access_request = Some(request);
+        }
+    }
+
+    fn merge_store_access(&mut self, result: &Value) {
+        let next = Json::from_value(result);
+        if !self.store_access_is_current(&next) { return; }
+        if self.current_store_access().is_none() {
+            self.store_access = Some(next);
+            return;
+        }
+        let Some(old) = self.store_access.as_mut() else { return; };
+        let (Json::Object(old_entries), Json::Object(next_entries)) = (old, &next) else { return; };
+        let old_expiry = old_entries.iter().find(|(key,_)| key == "expiresAtMs").and_then(|(_,value)| value.as_number());
+        let next_expiry = next_entries.iter().find(|(key,_)| key == "expiresAtMs").and_then(|(_,value)| value.as_number());
+        for key in ["accessByProductId", "bundleInstallByProductId", "subscriptionBaseByOffer"] {
+            let Some((_, Json::Object(rows))) = next_entries.iter().find(|(name,_)| name == key) else { continue; };
+            if !old_entries.iter().any(|(name,_)| name == key) {
+                old_entries.push((key.to_owned(), Json::Object(Vec::new())));
+            }
+            let Some((_, Json::Object(target))) = old_entries.iter_mut().find(|(name,_)| name == key) else { continue; };
+            for (id, row) in rows {
+                if let Some(slot) = target.iter_mut().find(|(name,_)| name == id) {
+                    slot.1 = row.clone();
+                } else {
+                    target.push((id.clone(), row.clone()));
+                }
+            }
+        }
+        let expiry = match (old_expiry, next_expiry) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        if let Some(expiry) = expiry {
+            if let Some((_, slot)) = old_entries.iter_mut().find(|(key,_)| key == "expiresAtMs") {
+                *slot = Json::Number(expiry);
+            } else {
+                old_entries.push(("expiresAtMs".to_owned(), Json::Number(expiry)));
+            }
+        }
+    }
+
+    fn store_access_is_current(&self, access: &Json) -> bool {
+        let auth = AuthVm::from_json(&self.snapshot);
+        !auth.running && auth.stored == Some(true) && auth.username.is_some()
+            && access.text("account") == auth.username.as_deref()
+            && access.text("configuredMarket") == Some(SettingsVm::from_json(&self.snapshot).market.as_str())
+            && access.number("expiresAtMs").is_some_and(|expires| expires > chrono::Utc::now().timestamp_millis() as f64)
     }
 
     fn current_store_access(&self) -> Option<&Json> {
-        let access = self.store_access.as_ref()?;
-        let auth = AuthVm::from_json(&self.snapshot);
-        let account = auth.username.as_deref()?;
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as f64;
-        if auth.stored != Some(true) || auth.running || access.text("account") != Some(account)
-            || access.text("configuredMarket") != Some(SettingsVm::from_json(&self.snapshot).market.as_str())
-            || access.number("expiresAtMs")? <= now { return None; }
-        Some(access)
+        self.store_access.as_ref().filter(|access| self.store_access_is_current(access))
     }
 
     pub fn product_access(&self, product_id: &str) -> Option<String> {
@@ -5250,6 +5405,9 @@ impl Controller {
 
     pub(crate) fn open_game_detail(&mut self, ui: &App, wire: &Wire, game_id: &str) {
         if self.detail.open && self.detail.kind=="game" && self.detail.id==game_id {
+            if self.detail.metadata.is_none() && self.detail.metadata_request.is_none() {
+                self.detail_load_metadata(ui, wire);
+            }
             self.refresh_detail_runtime(ui,wire);
             return;
         }
@@ -5510,8 +5668,8 @@ impl Controller {
         let Some(owner) = Self::home_history_owner(&self.snapshot) else { return; };
         let now = std::time::Instant::now();
         if self.home_history_next.is_some_and(|next|now<next) { return; }
-        self.home_history_next = Some(now + std::time::Duration::from_secs(120));
         if let Ok(id) = self.send(ui,wire,"xbox-social-people",vec![json!("games"),json!("me")],"home-history") {
+            self.home_history_next = Some(now + std::time::Duration::from_secs(120));
             self.home_history_request = Some((id,owner));
         }
     }
@@ -5558,12 +5716,25 @@ impl Controller {
         let market = SettingsVm::from_json(&self.snapshot).market;
         self.home_art.retain(|art| art.market == market);
         if self.home_art.iter().any(|art| art.request.is_some()) { return; }
+        let mut installed = snapshot::games(&self.snapshot);
         let mut products: Vec<String> = match self.page.as_str() {
+            "downloads" if self.queue_updates => {
+                let updates = self.snapshot.child("gameUpdates");
+                let mut visible: Vec<_> = installed.iter().filter(|game| {
+                    game.art(false).is_none() && updates.and_then(|rows| rows.child(&game.id)).is_some_and(|row| {
+                        row.flag("available") == Some(true) && row.flag("error") != Some(true)
+                            && !row.text("error").is_some_and(|error| !error.is_empty())
+                    })
+                }).filter_map(|game| game.store_id.clone()).take(24).collect();
+                visible.extend(snapshot::ordered_downloads(&self.snapshot).into_iter()
+                    .filter(|task| task.kind.as_deref() == Some("update") && task.cover_url.is_none())
+                    .take(12).map(|task| task.product_id));
+                visible
+            }
             "downloads" => snapshot::ordered_downloads(&self.snapshot).into_iter().take(12).filter(|task|task.cover_url.is_none()).map(|task|task.product_id).collect(),
             "home" => self.home_recent().into_iter().filter(|g| g.hero_url.is_none() && !snapshot::xbox_recent_key(&g.id)).filter_map(|g| g.store_id).collect(),
             _ => Vec::new(),
         };
-        let mut installed = snapshot::games(&self.snapshot);
         installed.sort_by(|a,b| b.last_played.cmp(&a.last_played));
         products.extend(installed.iter().take(5).filter(|g|g.art(false).is_none()).filter_map(|g|g.store_id.clone()));
         if self.page == "library" && self.library.play_state != "installable" {
@@ -7697,6 +7868,15 @@ impl Controller {
         None
     }
 
+    fn back_from_release_notes(&mut self, ui: &App) {
+        if ui.get_notes_compact() && ui.get_notes_detail_visible() {
+            self.release_notes.compact_detail = false;
+            self.paint(ui);
+        } else {
+            self.navigate(ui, "settings");
+        }
+    }
+
     /// B: topmost layer first (picker → menu → dialog → detail/search → page).
     fn back(&mut self,ui:&App,_wire:&Wire){
         use slint::ComponentHandle;
@@ -7721,6 +7901,7 @@ impl Controller {
             self.restore_search_origin();
         }
         else if self.detail.open{self.detail.close();}
+        else if self.page == "release-notes" { self.back_from_release_notes(ui); return; }
         else if self.page!="home"{self.page="home".into();}
         self.paint(ui);
     }

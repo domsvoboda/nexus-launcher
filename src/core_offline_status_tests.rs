@@ -31,8 +31,9 @@ fn offline_status_never_uses_the_player_role_or_a_stale_account_result() {
     });
     assert!(changed.is_err(),"A verified SDK result cannot override account scope");
     let check=Check{request:Some("fixture".into()),account:"other-store".into(),change:None,cancel:Arc::new(AtomicBool::new(false)),
+        observation:Arc::new(std::sync::Mutex::new(None)),
         worker:Some(std::thread::spawn(||Ok(json!({"enabled":true})) ))};
-    let (request,result)=check.finish(&auth);
+    let (request,result,_)=check.finish(&auth);
     assert_eq!(request.as_deref(),Some("fixture"));
     assert!(result.is_err());
 }
@@ -46,10 +47,29 @@ fn offline_status_background_worker_does_not_provision_without_an_active_cache()
     let auth=json!({"stored":true,"username":"inert store"});
     let check=Check::start(&profile,None,owner(&auth).unwrap()).unwrap();
     assert!(check.background() && check.current(&auth));
-    let (request,result)=check.finish(&auth);
+    let (request,result,_)=check.finish(&auth);
     assert!(request.is_none());
     assert_eq!(result.unwrap(),Value::Null);
     assert_eq!(fs::read_dir(&profile).unwrap().count(),0);
+}
+
+#[test]
+fn offline_status_check_returns_observed_designation_for_core_to_apply() {
+    let auth=json!({"stored":true,"username":"inert store"});
+    let observation=Arc::new(std::sync::Mutex::new(Some(ObservedDesignation{account:"inert store".into(),enabled:false,cache:None})));
+    let check=Check{request:Some("fixture".into()),account:"inert store".into(),change:None,
+        cancel:Arc::new(AtomicBool::new(false)),observation,
+        worker:Some(std::thread::spawn(||Ok(json!({"enabled":false}))))};
+    let (request,result,observed)=check.finish(&auth);
+    assert_eq!(request.as_deref(),Some("fixture"));
+    assert_eq!(result.unwrap()["enabled"],false);
+    assert_eq!(observed,Some(ObservedDesignation{account:"inert store".into(),enabled:false,cache:None}));
+    let check=Check{request:Some("fixture".into()),account:"other-store".into(),change:None,
+        cancel:Arc::new(AtomicBool::new(false)),observation:Arc::new(std::sync::Mutex::new(None)),
+        worker:Some(std::thread::spawn(||Ok(json!({"enabled":false}))))};
+    let (_,result,observed)=check.finish(&auth);
+    assert!(result.is_err());
+    assert!(observed.is_none(),"a stale account result cannot be applied");
 }
 
 #[test]
@@ -98,7 +118,7 @@ fn offline_designation_confirmation_is_single_use_account_scoped_and_expires() {
 
 #[test]
 fn offline_designation_rechecks_status_then_retires_before_the_only_mutation() {
-    assert_eq!(sdk_args(None),["offline-pc"]);
+    assert_eq!(sdk_args(None),["offline-pc","--read-only"]);
     let slot=tempfile::Builder::new().prefix("offline-designation-check-").tempdir_in(crate::core::profiles_root()).unwrap();
     let profile=slot.path().join("service");
     let uid=fs::metadata("/proc/self").unwrap().uid();
@@ -135,4 +155,15 @@ fn offline_designation_rechecks_status_then_retires_before_the_only_mutation() {
         ||Err(invalid("inert reply lost"))).is_err());
     assert!(!cache.has_generation().unwrap(),"Ambiguous results must not restore a cached grant");
     eprintln!("[offline-designation] fresh-status-and-quota-checked=true active-generation-retired-before-sdk=true cancel-or-lost-result-no-retry=true");
+}
+
+#[test]
+fn offline_permission_read_only_requires_the_backend_capability() {
+    const OLD:&[u8]=b"Usage: xodus-cli offline-pc [OPTIONS]\r\n  --license-cache <LICENSE_CACHE>\r\n";
+    const NEW:&[u8]=b"Usage: xodus-cli offline-pc [OPTIONS]\n  --read-only\n  --license-cache <LICENSE_CACHE>\nNexus capabilities: offline-pc-read-only-v1\n";
+    assert_eq!(offline_pc_read_only_capability(OLD),Some(false));
+    assert_eq!(offline_pc_read_only_capability(NEW),Some(true));
+    assert_eq!(offline_pc_read_only_capability(b"Usage: xodus-cli offline-pc [OPTIONS]\n  --read-only\n"),None);
+    assert_eq!(offline_pc_read_only_capability(b"Usage: xodus-cli offline-pc [OPTIONS]\nNexus capabilities: offline-pc-read-only-v1\n"),None);
+    assert_eq!(offline_pc_read_only_capability(b"not a help page"),None);
 }

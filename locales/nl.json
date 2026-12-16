@@ -1,0 +1,14 @@
+{
+  "auth.passkey_label": "Nexus Launcher passkey hulp",
+  "auth.cancel_passkey": "Passkey aanvraag annuleren",
+  "auth.passkey_help": "Wanneer je een passkey of beveiligings sleutel gebruikt, gebruik dan Google chrome om door te gaan. Anders annuleer deze aanvraag en kies een andere methode.",
+  "auth.passkey_title": "Duurt passkey te lang?",
+  "auth.browser": "Doorgaan in webbrowser",
+  "auth.browser_error": "Kon browserinlog niet openen. Google Chrome moet geïnstalleerd zijn. Probeer het opnieuw of kies een andere methode.",
+  "auth.change_player_account": "Speler account wijzigen",
+  "auth.manage_multiple": "Meerdere accounts beheren",
+  "auth.active_player": "Xbox speler: {{name}}",
+  "auth.active_signed_out_unknown": "Actieve accounts uitgelogd. Herlaad account status om opgeslagen winkel accounts te controleren.",
+  "auth.active_signed_out": "Actieve accounts uitgelogd. Opgeslagen winkel accounts blijven bewaard.",
+  "auth.hide_management": "Account beheer verbergen"
+}

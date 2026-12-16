@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::json;
+use crate::core_offline_status::ObservedDesignation;
 
 fn owner(name: &str) -> Value {
     json!({"stored":true,"running":false,"username":name})
@@ -97,4 +98,123 @@ fn offline_lifecycle_account_changes_ignore_unknown_and_retire_the_previous_owne
     assert!(!changes.pending());
     assert!(!attached(&profile, uid, "first store"));
     eprintln!("[offline-account] unknown-preserves-generation=true changed-store-retires=true signout-deferred-under-lease=true returning-store-cannot-restore-old-generation=true");
+}
+
+#[test]
+fn offline_lifecycle_designation_revocation_waits_for_lease_and_only_clears_its_owner() {
+    let slot = tempfile::Builder::new()
+        .prefix("offline-designation-")
+        .tempdir_in(crate::core::profiles_root())
+        .unwrap();
+    let profile = slot.path().join("service");
+    let uid = fs::metadata("/proc/self").unwrap().uid();
+    {
+        let lease = crate::core::ensure_profile_directory(&profile, uid).unwrap();
+        lease.try_lock().unwrap();
+        Cache::under_lease(&profile, &lease).unwrap().prepare_online("first store").unwrap();
+    }
+    let auth = owner("first store");
+    let observed = |profile: &Path, uid, account: &str, enabled| {
+        let lease = profile_directory(profile, uid).unwrap();
+        let marker = Cache::under_lease(profile, &lease).unwrap().active_marker().unwrap();
+        core_offline_status::ObservedDesignation { account: account.into(), enabled, cache: marker }
+    };
+    let mut changes = DesignationChanges::default();
+    let busy = profile_directory(&profile, uid).unwrap();
+    busy.try_lock().unwrap();
+    changes.observe(observed(&profile, uid, "first store", false));
+    changes.settle(&profile, &auth);
+    assert!(changes.pending(), "a busy profile keeps the verified revocation pending");
+    assert!(changes.retry_at.is_some_and(|at| at > Instant::now()));
+    drop(busy);
+    changes.retry_at = Some(Instant::now() - Duration::from_millis(1));
+    changes.settle(&profile, &auth);
+    assert!(!changes.pending());
+    {
+        let lease = profile_directory(&profile, uid).unwrap();
+        lease.try_lock().unwrap();
+        let cache = Cache::under_lease(&profile, &lease).unwrap();
+        assert!(cache.attached("first store").unwrap().is_none());
+        cache.prepare_online("second store").unwrap();
+    }
+    // A delayed result for another account must not remove the active owner's cache.
+    changes.observe(ObservedDesignation { account: "first store".into(), enabled: false, cache: None });
+    changes.settle(&profile, &json!({"stored":true,"running":false,"username":"second store"}));
+    assert!(!changes.pending());
+    let lease = profile_directory(&profile, uid).unwrap();
+    lease.try_lock().unwrap();
+    assert!(Cache::under_lease(&profile, &lease).unwrap().attached("second store").unwrap().is_some());
+}
+
+#[test]
+fn offline_lifecycle_designation_does_not_retire_a_new_generation_for_the_same_owner() {
+    let slot = tempfile::Builder::new()
+        .prefix("offline-designation-generation-")
+        .tempdir_in(crate::core::profiles_root())
+        .unwrap();
+    let profile = slot.path().join("service");
+    let uid = fs::metadata("/proc/self").unwrap().uid();
+    let original = {
+        let lease = crate::core::ensure_profile_directory(&profile, uid).unwrap();
+        lease.try_lock().unwrap();
+        Cache::under_lease(&profile, &lease).unwrap().prepare_online("first store").unwrap()
+    };
+    let lease = profile_directory(&profile, uid).unwrap();
+    lease.try_lock().unwrap();
+    let cache = Cache::under_lease(&profile, &lease).unwrap();
+    let observed = core_offline_status::ObservedDesignation {
+        account: "first store".into(),
+        enabled: false,
+        cache: cache.active_marker().unwrap(),
+    };
+    drop(lease);
+    let lease = profile_directory(&profile, uid).unwrap();
+    lease.try_lock().unwrap();
+    let cache = Cache::under_lease(&profile, &lease).unwrap();
+    cache.observe_account(None).unwrap();
+    let replacement = cache.prepare_online("first store").unwrap();
+    assert!(!original.same(&replacement));
+    drop(lease);
+    let mut changes = DesignationChanges::default();
+    changes.observe(observed);
+    changes.settle(&profile, &owner("first store"));
+    assert!(!changes.pending());
+    let lease = profile_directory(&profile, uid).unwrap();
+    lease.try_lock().unwrap();
+    let current = Cache::under_lease(&profile, &lease).unwrap().attached("first store").unwrap();
+    assert!(current.is_some_and(|generation| generation.same(&replacement)),
+        "A delayed designation result retired a newer generation for the same owner");
+}
+
+#[test]
+fn offline_shutdown_flushes_a_pending_designation_without_waiting_for_retry() {
+    let slot = tempfile::Builder::new()
+        .prefix("offline-designation-shutdown-")
+        .tempdir_in(crate::core::profiles_root())
+        .unwrap();
+    let profile = slot.path().join("service");
+    let uid = fs::metadata("/proc/self").unwrap().uid();
+    {
+        let lease = crate::core::ensure_profile_directory(&profile, uid).unwrap();
+        lease.try_lock().unwrap();
+        Cache::under_lease(&profile, &lease).unwrap().prepare_online("first store").unwrap();
+    }
+    let lease = profile_directory(&profile, uid).unwrap();
+    lease.try_lock().unwrap();
+    let cache = Cache::under_lease(&profile, &lease).unwrap();
+    let observed = core_offline_status::ObservedDesignation {
+        account: "first store".into(),
+        enabled: false,
+        cache: cache.active_marker().unwrap(),
+    };
+    drop(lease);
+    let mut changes = DesignationChanges::default();
+    changes.observe(observed);
+    changes.retry_at = Some(Instant::now() + Duration::from_secs(60));
+    assert!(changes.settle_now(&profile, &owner("first store")));
+    assert!(!changes.pending());
+    let lease = profile_directory(&profile, uid).unwrap();
+    lease.try_lock().unwrap();
+    let cache = Cache::under_lease(&profile, &lease).unwrap();
+    assert!(cache.attached("first store").unwrap().is_none(), "shutdown must apply a pending revocation");
 }

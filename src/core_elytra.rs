@@ -18,11 +18,12 @@ use std::{
 };
 
 const INSTALLER: &str = "Elytra-Setup.exe";
-// First verified self-contained vendor bundle. Pins describe the bundle and
-// its output, not the identity of the game that ships the same bytes.
-const INSTALLER_SHA256: &str = "eebd0ea0b6d056881132ec41618575283333ab9d0b255a9e40802c8ddb3952f8";
-const SERVICE_SHA256: &str = "6f05af8fbe882696b09df55baaee0a342db29aa0799d7aff370b3666262dde7f";
+// Vendors revise the bundled installer with ordinary game updates, so its
+// exact bytes are not pinned. The manifest declaration, the game folder
+// ancestry and the structural checks below still decide what may run.
+const INSTALLER_MINIMUM: u64 = 1024;
 const INSTALLER_LIMIT: u64 = 16 * 1024 * 1024;
+const INSTALLER_RECORD: &str = ".nexus-elytra-installer-v1";
 const REGISTRY_LIMIT: u64 = 64 * 1024 * 1024;
 const WAIT_FOR_DOWNLOAD: &str = "Finish the current download before installing Elytra.";
 
@@ -110,7 +111,47 @@ fn regular(parent: &File, leaf: &str, owner: u32, mount: u64, limit: u64) -> io:
 }
 
 struct Installer(Vec<u8>);
-pub(crate) struct Preparation(Option<Installer>);
+/// `update` marks an already provisioned prefix whose bundled installer was
+/// revised by a game update, so the installer must run again.
+pub(crate) struct Preparation(Option<Installer>, bool);
+
+fn installer_digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn recorded_installer(compat: &Path) -> io::Result<Option<String>> {
+    let dir = directory(compat)?;
+    let file = match OpenOptions::new().read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(beneath(&dir).join(INSTALLER_RECORD))
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let meta = file.metadata()?;
+    let owner = fs::metadata("/proc/self")?.uid();
+    if !meta.is_file() || meta.uid() != owner || meta.nlink() != 1
+        || meta.mode() & 0o077 != 0 || meta.len() > 65
+    {
+        return Err(invalid("The Elytra installation record is invalid."));
+    }
+    let mut text = String::new();
+    file.take(65).read_to_string(&mut text)?;
+    let value = text.strip_suffix('\n').unwrap_or(&text);
+    Ok((value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| value.to_ascii_lowercase()))
+}
+
+fn record_installer(compat: &Path, digest: &str) -> io::Result<()> {
+    let dir = directory(compat)?;
+    let mut record = tempfile::NamedTempFile::new_in(beneath(&dir))?;
+    record.write_all(digest.as_bytes())?;
+    record.write_all(b"\n")?;
+    record.as_file().sync_all()?;
+    record.persist(beneath(&dir).join(INSTALLER_RECORD)).map_err(|e| e.error)?;
+    dir.sync_all()
+}
 
 fn probe(path: &Path) -> io::Result<(File, Declaration)> {
     let root = directory(path)?;
@@ -135,10 +176,9 @@ fn verified_installer(root: &File, relative: &str) -> io::Result<Installer> {
         .map_err(|_| invalid("The Elytra installer is missing or unsafe. Verify the game installation."))?;
     let mut bytes = Vec::new();
     file.take(INSTALLER_LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > INSTALLER_LIMIT || !bytes.starts_with(b"MZ")
-        || format!("{:x}", Sha256::digest(&bytes)) != INSTALLER_SHA256
-    {
-        return Err(invalid("The bundled Elytra installer is not a verified version. Update Nexus or verify the game installation. No installer was run."));
+    let size = bytes.len() as u64;
+    if size > INSTALLER_LIMIT || size < INSTALLER_MINIMUM || !bytes.starts_with(b"MZ") {
+        return Err(invalid("The bundled Elytra installer is invalid. Verify the game installation. No installer was run."));
     }
     Ok(Installer(bytes))
 }
@@ -179,7 +219,7 @@ fn registry_ready(registry: &str) -> bool {
             .is_some_and(|s| s.starts_with(r#""CN=Vaiiya Corporate Limited,"#))
 }
 
-fn installed_with_service_hash(compat: &Path, service_sha256: &str) -> io::Result<bool> {
+fn installed(compat: &Path) -> io::Result<bool> {
     let ready = || -> io::Result<bool> {
         let owner = fs::metadata("/proc/self")?.uid();
         let compat = directory(compat)?;
@@ -188,11 +228,8 @@ fn installed_with_service_hash(compat: &Path, service_sha256: &str) -> io::Resul
         let prefix = descend(compat, Path::new("pfx"), Some(owner))?;
         let mount = mount_id(&prefix)?;
         let service = descend_game_data(prefix.try_clone()?, Path::new("drive_c/Program Files/Elytra"), owner)?;
-        let file = regular(&service, "service.exe", owner, mount, INSTALLER_LIMIT)?;
-        let mut service_bytes = Vec::new();
-        file.take(INSTALLER_LIMIT + 1).read_to_end(&mut service_bytes)?;
-        if service_bytes.len() as u64 > INSTALLER_LIMIT || !service_bytes.starts_with(b"MZ")
-            || format!("{:x}", Sha256::digest(&service_bytes)) != service_sha256 { return Ok(false); }
+        // Presence and ancestry matter; the vendor may ship a revised binary.
+        regular(&service, "service.exe", owner, mount, INSTALLER_LIMIT)?;
         let mut registry = String::new();
         regular(&prefix, "system.reg", owner, mount, REGISTRY_LIMIT)?.take(REGISTRY_LIMIT+1).read_to_string(&mut registry)?;
         Ok(registry.len() as u64 <= REGISTRY_LIMIT && registry_ready(&registry))
@@ -201,10 +238,6 @@ fn installed_with_service_hash(compat: &Path, service_sha256: &str) -> io::Resul
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         result => result,
     }
-}
-
-fn installed(compat: &Path) -> io::Result<bool> {
-    installed_with_service_hash(compat, SERVICE_SHA256)
 }
 
 pub(crate) fn status(path: &Path, context: Option<&Context>, isolated: bool) -> Option<&'static str> {
@@ -216,9 +249,14 @@ pub(crate) fn status(path: &Path, context: Option<&Context>, isolated: bool) -> 
     };
     let Some(context) = context else { return Some("unavailable"); };
     if isolated || context.runtime.legacy { return Some("runtime-required"); }
+    let installer = verified_installer(&root, &relative).ok();
     Some(match installed(&context.paths.compatibility) {
-        Ok(true) => "installed",
-        Ok(false) if verified_installer(&root,&relative).is_ok() => "install-on-play",
+        Ok(true) => match installer {
+            Some(installer) if recorded_installer(&context.paths.compatibility).ok().flatten()
+                .as_deref() != Some(installer_digest(&installer.0).as_str()) => "install-on-play",
+            _ => "installed",
+        },
+        Ok(false) if installer.is_some() => "install-on-play",
         _ => "unavailable",
     })
 }
@@ -231,9 +269,25 @@ pub(crate) fn for_play(path: &Path, context: &Context, borrowed_download: bool) 
         Declaration::Unsupported => return Err(invalid("This game declares an unsupported Elytra install action. No installer was run.")),
         Declaration::Standalone(relative) => relative,
     };
-    if installed(&context.paths.compatibility)? { return Ok(Some(Preparation(None))); }
+    let installer = verified_installer(&root, &relative);
+    let compat = &context.paths.compatibility;
+    if installed(compat)? {
+        let Ok(installer) = installer else {
+            // An installed prefix keeps working when the packaged installer
+            // is absent or unusable, for example after an unrelated game update.
+            return Ok(Some(Preparation(None, false)));
+        };
+        let digest = installer_digest(&installer.0);
+        if recorded_installer(compat).ok().flatten().as_deref() == Some(digest.as_str()) {
+            return Ok(Some(Preparation(None, false)));
+        }
+        // A game update can replace the bundled installer. Rerun it so the
+        // installed service follows the version shipped with the game.
+        if borrowed_download { return Err(invalid(WAIT_FOR_DOWNLOAD)); }
+        return Ok(Some(Preparation(Some(installer), true)));
+    }
     if borrowed_download { return Err(invalid(WAIT_FOR_DOWNLOAD)); }
-    Ok(Some(Preparation(Some(verified_installer(&root, &relative)?))))
+    Ok(Some(Preparation(Some(installer?), false)))
 }
 
 /// Called only inside Play while the captured managed runtime and exact
@@ -256,11 +310,13 @@ fn install_if_needed(
     if cancel.load(Ordering::Acquire) {
         return Err(io::Error::new(io::ErrorKind::Interrupted,"Elytra preparation cancelled."));
     }
-    if is_installed(&plan.compat)? { return Ok(()); }
+    let Preparation(installer, update) = preparation;
+    if is_installed(&plan.compat)? && !update { return Ok(()); }
     if borrowed_download { return Err(invalid(WAIT_FOR_DOWNLOAD)); }
-    let Preparation(Some(Installer(bytes))) = preparation else {
+    let Some(Installer(bytes)) = installer else {
         return Err(invalid("Elytra changed during prefix preparation. Try Play again."));
     };
+    let digest = installer_digest(&bytes);
     let stage = tempfile::Builder::new().prefix("elytra-")
         .permissions(fs::Permissions::from_mode(0o700)).tempdir_in(scratch)?;
     let executable = stage.path().join(INSTALLER);
@@ -275,6 +331,7 @@ fn install_if_needed(
     if !is_installed(&plan.compat)? {
         return Err(invalid("Elytra exited without a complete prefix installation. The game was not started."));
     }
+    record_installer(&plan.compat, &digest)?;
     phase(progress, "");
     Ok(())
 }
@@ -330,8 +387,15 @@ mod tests {
         fs::create_dir_all(root.path().join("redist/SERVICES")).unwrap();
         let exe = root.path().join("redist/SERVICES/elytra-setup.EXE");
         let (package, Declaration::Standalone(relative)) = probe(root.path()).unwrap() else { panic!("expected a declaration"); };
-        fs::write(&exe, b"MZ not the signed game payload").unwrap();
-        assert!(verified_installer(&package,&relative).err().unwrap().to_string().contains("not a verified version"));
+        // A revised vendor installer is accepted without an exact byte pin.
+        let mut revised = vec![0u8; 2048];
+        revised[..2].copy_from_slice(b"MZ");
+        fs::write(&exe, &revised).unwrap();
+        assert_eq!(verified_installer(&package, &relative).unwrap().0, revised);
+        // It must still be a plausible Windows executable of bounded size.
+        fs::write(&exe, b"not a Windows installer").unwrap();
+        assert!(verified_installer(&package, &relative).err().unwrap().to_string().contains("invalid"));
+        fs::write(&exe, &revised).unwrap();
         let alias = root.path().join("other.exe");
         fs::rename(&exe, &alias).unwrap();
         symlink(alias, &exe).unwrap();
@@ -390,10 +454,8 @@ fi
         let plan = Shared::capture(&root, &compat, &home, false, String::new()).unwrap();
         let cancel = AtomicBool::new(false);
         let progress = Arc::new(Mutex::new(String::new()));
-        let run = |borrowed| install_if_needed(Preparation(Some(Installer(b"only the synthetic installer\n".to_vec()))),
-            &plan, &scratch, &[], borrowed, &cancel, &progress, |path| {
-                installed_with_service_hash(path, &format!("{:x}", Sha256::digest(b"MZ fixture\n")))
-            });
+        let run = |borrowed| install_if_needed(Preparation(Some(Installer(b"only the synthetic installer\n".to_vec())), false),
+            &plan, &scratch, &[], borrowed, &cancel, &progress, installed);
         assert!(run(true).err().unwrap().to_string().contains("Finish the current download"));
         assert!(!prefix.join("calls").exists());
         assert!(run(false).err().unwrap().to_string().contains("without a complete"));
@@ -410,12 +472,59 @@ fi
     }
 
     #[test]
+    fn revised_bundled_installer_updates_an_installed_prefix() {
+        use std::os::unix::fs::DirBuilderExt;
+        let slot = tempfile::Builder::new().permissions(fs::Permissions::from_mode(0o700)).tempdir().unwrap();
+        let root = slot.path().join("game");
+        let compat = slot.path().join("compat");
+        let home = slot.path().join("home");
+        for path in [&root, &compat, &home] {
+            fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+        }
+        let prefix = compat.join("pfx");
+        let service = prefix.join("drive_c/Program Files/Elytra");
+        fs::create_dir_all(&service).unwrap();
+        fs::write(service.join("service.exe"), b"MZ fixture\n").unwrap();
+        fs::write(prefix.join("system.reg"), REGISTRY).unwrap();
+        fs::create_dir_all(root.join("Redist/Services")).unwrap();
+        fs::write(root.join("MicrosoftGame.config"), MANIFEST).unwrap();
+        let mut old = vec![0u8; 2048];
+        old[..2].copy_from_slice(b"MZ");
+        let mut revised = old.clone();
+        revised[2047] = 1;
+        let installer = root.join("Redist/Services/Elytra-Setup.exe");
+        fs::write(&installer, &old).unwrap();
+        record_installer(&compat, &installer_digest(&old)).unwrap();
+        let context = Context {
+            runtime: crate::core_runtime::Resolved {
+                family: "nexus".into(), root: root.clone(), wine: root.join("unused"),
+                source_commit: String::new(), build_id: None, manifest_sha256: String::new(),
+                prefix_schema: None, legacy: false,
+            },
+            identity: crate::core_prefix::Identity::Game,
+            paths: crate::core_prefix::Paths { compatibility: compat.clone(), legacy_wine: root.join("unused-wine") },
+            data_root: home, game_id: "different-game".into(), selection: "nexus".into(), managed_import: false,
+        };
+        assert!(installed(&compat).unwrap());
+        assert!(matches!(for_play(&root, &context, false).unwrap(), Some(Preparation(None, false))));
+        assert_eq!(status(&root, Some(&context), false), Some("installed"));
+        // The game update brings a revised signed vendor installer.
+        fs::write(&installer, &revised).unwrap();
+        assert_eq!(status(&root, Some(&context), false), Some("install-on-play"));
+        assert!(matches!(for_play(&root, &context, true).err().unwrap().to_string().as_str(), s if s.contains("Finish the current download")));
+        assert!(matches!(for_play(&root, &context, false).unwrap(), Some(Preparation(Some(_), true))));
+        record_installer(&compat, &installer_digest(&revised)).unwrap();
+        assert!(matches!(for_play(&root, &context, false).unwrap(), Some(Preparation(None, false))));
+        assert_eq!(status(&root, Some(&context), false), Some("installed"));
+    }
+
+    #[test]
     #[ignore = "requires the verified original Store package mounted read-only; never launches it"]
     fn original_store_package_supplies_verified_installer() {
         let path = PathBuf::from(std::env::var_os("NEXUS_ELYTRA_READONLY_GAME").expect("read-only package path"));
         let (package, Declaration::Standalone(relative)) = probe(&path).unwrap() else { panic!("expected a declaration"); };
         let installer = verified_installer(&package, &relative).unwrap();
-        assert_eq!(installer.0.len(), 3_125_896);
+        assert!(installer.0.len() as u64 >= INSTALLER_MINIMUM);
 
         let fixture = tempfile::tempdir().unwrap();
         let path = fixture.path();
@@ -434,7 +543,7 @@ fi
         // A loose file is not a declaration, even if its digest is trusted.
         assert!(for_play(path, &context, false).unwrap().is_none());
         fs::write(path.join("MicrosoftGame.config"), MANIFEST).unwrap();
-        assert!(matches!(for_play(path, &context, false).unwrap(), Some(Preparation(Some(_)))));
+        assert!(matches!(for_play(path, &context, false).unwrap(), Some(Preparation(Some(_), false))));
         assert!(!context.paths.compatibility.exists(), "verification is read-only");
     }
 

@@ -3,7 +3,7 @@ use crate::core::{beneath, descend_game_data, invalid, owned_game_data};
 use nix::fcntl::OFlag;
 use serde_json::{json, Value};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
@@ -559,8 +559,20 @@ fn verify_inner(
 /// Only call after full payload validation in an owned, stopped transfer stage.
 /// Preserve the exact source XML bytes, never invent or rewrite package identity.
 pub(crate) fn materialize_configuration(addon:&File,owner:u32)->io::Result<()>{
-    let (configuration,_)=configuration(addon,owner,true)?;if entry(addon,"MicrosoftGame.config")?.is_some(){return Ok(());}
-    let mut file=OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags((OFlag::O_NOFOLLOW|OFlag::O_NONBLOCK).bits()).open(beneath(addon).join("MicrosoftGame.config"))?;std::io::Write::write_all(&mut file,configuration.as_bytes())?;file.sync_all()?;addon.sync_all()
+    let (configuration, _) = configuration(addon, owner, true)?;
+    if entry(addon, "MicrosoftGame.config")?.is_some() { return Ok(()); }
+    publish_root_configuration(addon, |file| file.write_all(configuration.as_bytes()))
+}
+
+fn publish_root_configuration(addon: &File, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+    use nix::fcntl::{renameat2, RenameFlags};
+    let folder = beneath(addon);
+    // A failed or interrupted copy must leave SRC-only stages retryable.
+    let mut file = tempfile::Builder::new().prefix(".nexus-content-config-").tempfile_in(&folder)?;
+    write(file.as_file_mut())?;
+    file.as_file().sync_all()?;
+    renameat2(None, file.path(), None, folder.join("MicrosoftGame.config").as_path(), RenameFlags::RENAME_NOREPLACE)?;
+    addon.sync_all()
 }
 
 /// Private incoming stages may have only the layout-declared SRC metadata.
@@ -592,6 +604,29 @@ pub(crate) fn verify_legacy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_root_configuration_write_keeps_src_only_stage_retryable() {
+        let stage = tempfile::tempdir().unwrap();
+        let src = stage.path().join("SRC");
+        fs::create_dir(&src).unwrap();
+        let xml = b"<Game>verified fixture</Game>";
+        fs::write(src.join("MicrosoftGame.config"), xml).unwrap();
+        let addon = File::open(stage.path()).unwrap();
+        let owner = addon.metadata().unwrap().uid();
+        let root = stage.path().join("MicrosoftGame.config");
+        let error = publish_root_configuration(&addon, |file| {
+            file.write_all(&xml[..6])?;
+            Err(io::Error::from_raw_os_error(nix::libc::ENOSPC))
+        }).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(nix::libc::ENOSPC));
+        assert!(!root.exists());
+        materialize_configuration(&addon, owner).unwrap();
+        assert_eq!(fs::read(&root).unwrap(), xml);
+        let error = publish_root_configuration(&addon, |file| file.write_all(b"unexpected replacement")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(root).unwrap(), xml);
+    }
 
     const DLC_LAYOUT: &str = r#"<Package>
       <Chunk Id="1001" Tags="OmitFromDisc">

@@ -113,7 +113,7 @@ fn read_marker(dir: &File, owner: u32) -> io::Result<Option<String>> {
         Err(e) => return Err(e),
     };
     let m = file.metadata()?;
-    if !m.is_file() || m.uid() != owner || m.mode() & 0o077 != 0 || m.nlink() != 1
+    if !m.is_file() || m.uid() != owner || m.mode() & 0o022 != 0 || m.nlink() != 1
         || m.len() != 32 || mount_id(&file)? != mount_id(dir)? {
         return Err(invalid("Unsafe game-library marker"));
     }
@@ -156,7 +156,7 @@ fn load(dir: &File, owner: u32) -> io::Result<Value> {
     if !m.is_file()
         || m.uid() != owner
         || m.nlink() != 1
-        || m.mode() & 0o077 != 0
+        || m.mode() & 0o022 != 0
         || m.len() > LIMIT
     {
         return Err(invalid("Unsafe game-library configuration"));
@@ -281,6 +281,19 @@ fn external(profile: &Path, row: &Value, owner: u32, legacy: Option<&File>) -> i
         marker,
     })
 }
+pub(crate) fn builtin_directory(lease: &File, owner: u32) -> io::Result<File> {
+    let dir = directory(&beneath(lease).join("Games"))?;
+    let m = dir.metadata()?;
+    // Keep write authorization tied to the checked profile, without treating
+    // read access to a Games folder as exposure of credentials.
+    if m.uid() != owner || m.mode() & 0o002 != 0
+        || (m.mode() & 0o020 != 0 && lease.metadata()?.mode() & 0o077 != 0)
+    {
+        return Err(invalid("Unsafe Games folder"));
+    }
+    Ok(dir)
+}
+
 pub(crate) fn selected(
     profile: &Path,
     lease: &File,
@@ -300,11 +313,7 @@ pub(crate) fn selected(
                 Err(e) => return Err(e),
             }
         }
-        let dir = directory(&beneath(lease).join("Games"))?;
-        let m = dir.metadata()?;
-        if m.uid() != owner || m.mode() & 0o077 != 0 {
-            return Err(invalid("Unsafe Games folder"));
-        }
+        let dir = builtin_directory(lease, owner)?;
         Ok(Location {
             id: "default".into(),
             path: p,
@@ -756,6 +765,7 @@ mod tests {
     #[test]
     fn external_library_policy_still_rejects_foreign_owners_and_symlinks() {
         let profile = tempfile::tempdir().unwrap();
+        fs::set_permissions(profile.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let library = tempfile::tempdir().unwrap();
         let alias = tempfile::tempdir().unwrap();
         let lease = File::open(profile.path()).unwrap();
@@ -768,6 +778,8 @@ mod tests {
 
         let built_in = selected_for_install(profile.path(), &lease, owner, "default").unwrap();
         fs::set_permissions(&built_in.path, fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(selected_for_install(profile.path(), &lease, owner, "default").is_ok());
+        fs::set_permissions(&built_in.path, fs::Permissions::from_mode(0o777)).unwrap();
         assert!(selected_for_install(profile.path(), &lease, owner, "default").is_err());
     }
 

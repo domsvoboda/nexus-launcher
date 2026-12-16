@@ -61,8 +61,10 @@ fn stopped(stop:&AtomicBool)->io::Result<()>{if stop.load(Ordering::Acquire){Err
 fn prepare(profile:&Path,game:&Value,owner:&str,market:&str,stop:Arc<AtomicBool>)->io::Result<Value>{
  let target=Target::capture(profile,game)?;stopped(&stop)?;
  let evidence=crate::core_game_updates::read_one(profile,game,stop.clone())?;stopped(&stop)?;
- let uid=std::fs::metadata("/proc/self")?.uid();let lease=profile_directory(profile,uid)?;lease.try_lock().map_err(|_|invalid("The launcher profile is busy"))?;
+ let uid=std::fs::metadata("/proc/self")?.uid();
  let binary=crate::core_account::cli(uid)?;let product=game["storeId"].as_str().ok_or_else(||invalid("Missing saved Store id"))?;let plan=crate::core_package_plan::resolve_pinned(product,market,&binary)?;let choice=package_choice(&plan)?;stopped(&stop)?;
+ // Public package resolution does not touch the profile; take its lease only for the account/target proof.
+ let lease=profile_directory(profile,uid)?;lease.try_lock().map_err(|_|invalid("The launcher profile is busy"))?;
  let(account,expires)=crate::core_entitlements::install_proof_locked(profile,market,&binary,product,choice["productId"].as_str().unwrap()).map_err(|_|invalid("Current account access to this update could not be verified"))?;
  if account!=owner||expires<=chrono::Utc::now(){return Err(invalid("The update account or access changed"));}stopped(&stop)?;target.assert_current(profile)?;payload(&target,&evidence,choice,expires.timestamp_millis())
 }

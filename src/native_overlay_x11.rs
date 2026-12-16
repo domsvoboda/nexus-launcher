@@ -1,5 +1,6 @@
 //! The same Guide view on a local X11 display. All input is selected on the
-//! Guide window only; the existing desktop portal still owns global shortcuts.
+//! Guide window only; the global shortcut uses an X11 grab or desktop portal
+//! according to the active session.
 use super::{
     apply_panel, drag_zone, input_rects, layout, poll, scene, GuideView, Mailbox, Panel, Placement,
     PollFd, PollFlags, Result, Scene, Side, CHAT_WIDTH, HEIGHT, WIDTH,

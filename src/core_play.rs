@@ -498,9 +498,9 @@ impl Session {
                     transfer_paths.extend(content.as_ref().ok().and_then(|content|content.protected_bucket.clone()));
                     imported_content=Some(content);
                 } else {
-                    let (roots,paths)=crate::core_install_state::content_roots(profile,&lease,owner,id)?;
+                    let (roots,paths,products)=crate::core_install_state::content_launch(profile,&lease,owner,id)?;
                     transfer_paths.extend(paths);
-                    native_content=Some(roots);
+                    native_content=Some((roots,products));
                 }
                 transfer.check_paths(&transfer_paths.iter().map(PathBuf::as_path).collect::<Vec<_>>())?;
             }
@@ -696,14 +696,16 @@ impl Session {
             cloud.environment(&mut command)?;
         }
 
-        // Content roots/hints describe validated files, never account ownership.
-        // The SDK and runtime still validate each add-on's actual license.
+        // Content roots describe validated files. Product hints also include
+        // catalog-related license-only DLC, which has no directory to enumerate.
+        // Neither the files nor public metadata grant a license.
+        let mut related_products = Vec::new();
         if game["origin"] == "import" {
             match imported_content.unwrap_or_else(||crate::core_legacy_content::roots(game)) {
                 Ok(content)=>{
                     transfer_paths.extend(content.protected_bucket);
                     if !content.paths.is_empty(){command.env("XODUS_CONTENT_ROOTS",content.paths.join(";"));}
-                    if !content.products.is_empty(){command.env("NEXUS_RELATED_PRODUCT_IDS",content.products.join(","));}
+                    related_products = content.products;
                 },
                 Err(_)=>{
                     transfer_possible=false;
@@ -712,16 +714,28 @@ impl Session {
             }
         } else {
             let content = match native_content {
-                Some(roots)=>roots,
+                Some(content)=>content,
                 None=>{
-                    let (roots,paths)=crate::core_install_state::content_roots(profile,&lease,owner,id)?;
+                    let (roots,paths,products)=crate::core_install_state::content_launch(profile,&lease,owner,id)?;
                     transfer_paths.extend(paths);
-                    roots
+                    (roots,products)
                 },
             };
-            if !content.is_empty() {
-                command.env("XODUS_CONTENT_ROOTS", content.join(";"));
+            if !content.0.is_empty() {
+                command.env("XODUS_CONTENT_ROOTS", content.0.join(";"));
             }
+            related_products = content.1;
+        }
+        if !offline && related_products.len() < 128 {
+            if let Some(base) = game["storeId"].as_str() {
+                for id in crate::core_content_catalog::launch_license_hints(base, &market) {
+                    if related_products.len() >= 128 { break; }
+                    if !related_products.contains(&id) { related_products.push(id); }
+                }
+            }
+        }
+        if !related_products.is_empty() {
+            command.env("NEXUS_RELATED_PRODUCT_IDS", related_products.join(","));
         }
         command.arg("run").arg(&path).arg(&runner).args([
             "--exe",

@@ -33,10 +33,24 @@ impl Mode {
         [
             METHOD,
             match self {
-                Self::Device => "--device",
+                Self::Device => "--accounts",
                 Self::Player => "--player",
             },
         ]
+    }
+    fn sdk_actions(self, roles: &Roles, help: &str) -> io::Result<Vec<&'static [&'static str]>> {
+        let supports = |flag| help.lines().any(|line| line.split_whitespace().next() == Some(flag));
+        if self == Self::Player { return Ok(vec![&[METHOD, "--player"]]); }
+        if supports(self.sdk_args()[1]) { return Ok(vec![&[METHOD, "--accounts"]]); }
+        // Released backends can clear the two active roles separately. Never
+        // fall back to --device: that also removes the offline registration.
+        if !supports("--player") || !supports("--device") {
+            return Err(invalid("The backend could not verify a sign-out that keeps device registration."));
+        }
+        let mut actions: Vec<&[&str]> = Vec::new();
+        if roles.player().is_some() { actions.push(&[METHOD, "--player"]); }
+        if roles.store().is_some() { actions.push(&[METHOD]); }
+        Ok(actions)
     }
     fn verified(self, before: &Roles, after: &Roles) -> bool {
         match self {
@@ -121,8 +135,8 @@ fn apply(
         ));
     }
     assert_scope()?;
-    // Changing just the player leaves the Store's device and offline grant
-    // intact. Device sign-out retires that grant before the SDK can mutate it.
+    // End local offline access for the departing Store session without
+    // removing Microsoft's device registration. Player-only sign-out keeps it.
     if mode == Mode::Device {
         retire()?;
     }
@@ -167,6 +181,12 @@ pub(crate) fn run(profile: &Path, mode: Mode, expected: &Roles) -> (Value, io::R
         let backend = core_account::cli(uid)
             .map_err(|_| invalid("The native backend could not be verified."))?;
         let cache = Cache::under_lease(profile, &lease)?;
+        let help = if mode == Mode::Device {
+            let mut command = core_account::portable_command(profile, &backend);
+            core_account::read_bounded(command.args([METHOD, "--help"]), 64 * 1024, Duration::from_secs(3))
+                .map_err(|_| invalid("The backend could not verify a sign-out that keeps device registration."))?
+        } else { Vec::new() };
+        let actions = mode.sdk_actions(expected, &String::from_utf8_lossy(&help))?;
         apply(
             mode,
             expected,
@@ -183,10 +203,16 @@ pub(crate) fn run(profile: &Path, mode: Mode, expected: &Roles) -> (Value, io::R
             },
             || cache.observe_account(None),
             || {
-                let mut command = core_account::portable_command(profile, &backend);
-                core_account::read_bounded(command.args(mode.sdk_args()),64*1024,Duration::from_secs(12)).map(|_|()).map_err(|_|{
-                invalid("The backend did not confirm sign-out. Refresh your account status before trying again.")
-            })
+                for (index, args) in actions.iter().enumerate() {
+                    if index > 0 {
+                        let current = Roles::observed(&core_account::status(profile)?).ok_or_else(missing)?;
+                        if !Mode::Player.verified(expected, &current) { return Err(missing()); }
+                    }
+                    let mut command = core_account::portable_command(profile, &backend);
+                    core_account::read_bounded(command.args(*args), 64 * 1024, Duration::from_secs(12))
+                        .map_err(|_| invalid("The backend did not confirm sign-out. Refresh your account status before trying again."))?;
+                }
+                Ok(())
             },
         )
     })();

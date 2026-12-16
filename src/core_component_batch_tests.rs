@@ -30,15 +30,17 @@ fn component_batch_owns_one_plan_and_retries_only_the_failed_item() {
     assert!(batch.start_with("foreign",&plan,&[json!("old-plan")],false,|_,_,_|unreachable!()).is_err());
     assert!(batch.start_with("early",&plan,&[id.clone(),standard.clone()],true,|_,_,_|unreachable!()).is_err());
     batch.start_with("first",&plan,&[id.clone()],false, |target,old,_|{
-        assert_eq!(target.family(),"nexus");assert!(old.is_none());
-        Attempt{result:Err(invalid("Inert transfer failure")),committed:false,confirmed:false,build:None,reconciling:false,old_runtime_cleanup:None}
+        assert!(old.is_none());
+        if target.family()=="nexus" {
+            Attempt{result:Err(invalid("Inert transfer failure")),committed:false,confirmed:false,build:None,reconciling:false,old_runtime_cleanup:None}
+        } else { assert_eq!(target.family(),"nexus-cachyos"); success() }
     }).unwrap();
     assert!(batch.start_with("busy",&plan,&[id.clone()],false,|_,_,_|unreachable!()).is_err());
     let report=finish(&mut batch);
     assert_eq!(report["planId"],id);assert_eq!(report["restartRequired"],false);
     assert_eq!(report["items"][0]["outcome"],"deferred");
     assert_eq!(report["items"][1]["outcome"],"failed-before-commit");assert_eq!(report["items"][1]["retryable"],true);
-    assert_eq!(report["items"][2]["outcome"],"not-run");assert_eq!(report["items"][3]["outcome"],"not-run");
+    assert_eq!(report["items"][2]["outcome"],"updated");assert_eq!(report["items"][3]["outcome"],"deferred");
     assert!(batch.start_with("replay",&plan,&[id.clone()],false,|_,_,_|unreachable!()).is_err());
     assert!(batch.start_with("unrelated",&plan,&[id.clone(),json!("runtime-nexus-cachyos")],true,|_,_,_|unreachable!()).is_err());
     batch.start_with("retry",&plan,&[id.clone(),standard],true,|target,old,_|{
@@ -46,7 +48,7 @@ fn component_batch_owns_one_plan_and_retries_only_the_failed_item() {
     }).unwrap();
     let retried=finish(&mut batch);assert_eq!(retried["items"][1]["outcome"],"updated");
     for i in [0,2,3] {assert_eq!(report["items"][i],retried["items"][i]);}
-    eprintln!("[component-batch] one-plan=true first-failure-stops=true unique-retry=true other-results-unchanged=true no-restart=true");
+    eprintln!("[component-batch] one-plan=true first-failure-stops=false unique-retry=true other-results-unchanged=true no-restart=true");
 }
 
 #[test]
@@ -74,7 +76,7 @@ fn component_batch_stale_and_unconfirmed_publication_do_not_allow_retry() {
         let (plan,targets)=fixture();let mut batch=State::default();batch.reset(targets);
         let id=json!("reviewed-plan");
         batch.start_with("run",&plan,&[id.clone()],false,move |target,_,_|{
-            assert_eq!(target.family(),"nexus");
+            if target.family()!="nexus" { assert_eq!(target.family(),"nexus-cachyos"); return success(); }
             let result=Err(if committed {invalid("Unconfirmed publication")} else {stale("The installed build changed")});
             Attempt{result,committed,confirmed:false,build:Some("build".into()),reconciling:false,old_runtime_cleanup:None}
         }).unwrap();
@@ -82,6 +84,33 @@ fn component_batch_stale_and_unconfirmed_publication_do_not_allow_retry() {
         assert_eq!(report["items"][1]["outcome"],if committed {"committed-needs-attention"}else{"stale"});
         assert_eq!(report["items"][1]["retryable"],false);
         assert!(batch.start_with("unsafe",&plan,&[id,json!("runtime-nexus")],true,|_,_,_|unreachable!()).is_err());
+    }
+}
+
+#[test]
+fn committed_or_stale_failure_stops_later_components_but_pre_commit_failure_does_not() {
+    let (plan,targets)=fixture();
+    let id=json!("reviewed-plan");
+    let mut batch=State::default();batch.reset(targets.clone());
+    batch.start_with("run",&plan,&[id.clone()],false,|target,_,_|{
+        if target.family()=="nexus" {
+            Attempt{result:Err(invalid("Inert pre-commit failure")),committed:false,confirmed:false,build:None,reconciling:false,old_runtime_cleanup:None}
+        } else { success() }
+    }).unwrap();
+    let report=finish(&mut batch);
+    assert_eq!(report["items"][1]["outcome"],"failed-before-commit");
+    assert_eq!(report["items"][2]["outcome"],"updated");
+
+    for (committed, stale_kind) in [(true,false),(false,true)] {
+        let mut batch=State::default();batch.reset(targets.clone());
+        batch.start_with("run",&plan,&[id.clone()],false,move |target,_,_|{
+            assert_eq!(target.family(),"nexus");
+            let error=if stale_kind {stale("The installed build changed")} else {invalid("Unconfirmed publication")};
+            Attempt{result:Err(error),committed,confirmed:false,build:Some("build".into()),reconciling:false,old_runtime_cleanup:None}
+        }).unwrap();
+        let report=finish(&mut batch);
+        assert_eq!(report["items"][1]["outcome"],if committed {"committed-needs-attention"}else{"stale"});
+        assert_eq!(report["items"][2]["outcome"],"not-run");
     }
 }
 
