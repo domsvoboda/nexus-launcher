@@ -144,6 +144,10 @@ struct Attempt {
     old_runtime_cleanup:Option<&'static str>,
 }
 
+fn stops_after(error: &io::Error, committed: bool) -> bool {
+    committed || is_stale(error) || error.kind() == io::ErrorKind::Interrupted
+}
+
 fn run(items:Vec<Value>,targets:Vec<ApprovedRelease>,mut rows:Vec<Row>,retry:Option<&str>,cancel:&Arc<AtomicBool>,phase:&Mutex<String>,
        mut install:impl FnMut(&ApprovedRelease,Option<&str>,&Arc<AtomicBool>)->Attempt,
         backend:Option<crate::core_backend_release::InstallTarget>,
@@ -164,7 +168,8 @@ fn run(items:Vec<Value>,targets:Vec<ApprovedRelease>,mut rows:Vec<Row>,retry:Opt
             match launcher_install(target,cancel) {
                 Ok(())=>Row::new(item,"updated",true,false,json!("Restart Nexus to finish the launcher update.")),
                 Err(error)=>{
-                    stopped=true;let stale=is_stale(&error);
+                    stopped=true;
+                    let stale=is_stale(&error);
                     Row::new(item,if stale{"stale"}else{"failed-before-commit"},false,!stale&&error.kind()!=io::ErrorKind::Interrupted,json!(error.to_string()))
                 }
             }
@@ -174,7 +179,7 @@ fn run(items:Vec<Value>,targets:Vec<ApprovedRelease>,mut rows:Vec<Row>,retry:Opt
             match attempt.result {
                 Ok(())=>Row::new(item,"updated",attempt.committed,false,json!("Restart Nexus to use the new backend.")),
                 Err(error)=>{
-                    stopped=true;
+                    stopped=stops_after(&error,attempt.committed);
                     let stale=is_stale(&error);
                     Row::new(item,if attempt.committed{"committed-needs-attention"}else if stale{"stale"}else{"failed-before-commit"},
                         attempt.committed,!attempt.committed&&!stale&&error.kind()!=io::ErrorKind::Interrupted,json!(error.to_string()))
@@ -191,7 +196,7 @@ fn run(items:Vec<Value>,targets:Vec<ApprovedRelease>,mut rows:Vec<Row>,retry:Opt
                     row
                 }
                 Err(error)=>{
-                    stopped=true;
+                    stopped=stops_after(&error,attempt.committed);
                     let stale=is_stale(&error);
                     let retryable=!stale && error.kind()!=io::ErrorKind::Interrupted && if attempt.committed {
                         attempt.confirmed && attempt.build.is_some() && !attempt.reconciling
