@@ -31,7 +31,11 @@ body:
   - type: textarea
     id: diagnostics
     attributes:
-      label: Diagnostic report or screenshot (optional)
+      label: Full Nexus diagnostic export
       description: >-
-        In Settings, scroll to Advanced, select the affected game under Diagnostic report,
-        and choose Export report. Remove account IDs and other private information before attaching it.
+        After the error occurs, go to Settings → Advanced → Diagnostic report.
+        Select the affected game, choose Export report, and attach the full exported file here.
+        Nexus automatically redacts known private information. Review the export before sharing it.
+        A screenshot, log excerpt, or backend log alone does not replace the export.
+    validations:
+      required: true

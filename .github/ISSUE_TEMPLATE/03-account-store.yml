@@ -31,8 +31,11 @@ body:
   - type: textarea
     id: diagnostics
     attributes:
-      label: Diagnostic report or screenshot (optional)
+      label: Backend diagnostic log
       description: >-
-        In Settings, scroll to Advanced and choose Export report under Diagnostic report.
-        Remove emails, account IDs, sign-in or device codes, tokens, and purchase details before attaching anything.
-        Never post credentials or an unreviewed log.
+        Reproduce the issue, then use Open diagnostic log in the Nexus Backend section of Settings.
+        Paste the relevant lines or attach a reviewed copy. If the log cannot be opened, explain why and attach the report from
+        Settings → Advanced → Diagnostic report → Export report instead. Remove emails, account IDs, sign-in or device codes,
+        tokens, and purchase details before sharing. A screenshot alone is not enough.
+    validations:
+      required: true

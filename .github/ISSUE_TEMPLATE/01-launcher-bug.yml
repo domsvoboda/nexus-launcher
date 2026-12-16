@@ -31,8 +31,10 @@ body:
   - type: textarea
     id: diagnostics
     attributes:
-      label: Diagnostic report or error output (optional)
+      label: Diagnostic report or startup log
       description: >-
-        In Settings, scroll to Advanced and choose Export report under Diagnostic report.
-        Review it for private information before attaching it. If Nexus cannot open,
-        include any visible error or relevant terminal output if available. You can submit without logs.
+        Reproduce the issue, then go to Settings → Advanced → Diagnostic report → Export report.
+        Attach the report here. If Nexus cannot open, paste the relevant terminal output instead.
+        Review the report or output for private information before sharing it.
+    validations:
+      required: true
