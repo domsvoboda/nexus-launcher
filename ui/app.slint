@@ -421,8 +421,6 @@ export component App inherits Window {
     in property <string> settings-guide-shortcut-binding;
     in property <bool> settings-guide-shortcut-record-enabled;
     in property <string> settings-guide-shortcut-record;
-    in property <bool> settings-guide-shortcut-desktop-visible;
-    in property <string> settings-guide-shortcut-desktop-label;
     in property <string> settings-backend-diagnostics-label;
     in property <bool> settings-backend-diagnostics-visible;
     in property <bool> settings-backend-diagnostics-enabled;
@@ -1444,10 +1442,7 @@ export component App inherits Window {
                      guide-shortcut-binding: root.settings-guide-shortcut-binding;
                      guide-shortcut-record-label: root.settings-guide-shortcut-record;
                      guide-shortcut-record-enabled: root.settings-guide-shortcut-record-enabled;
-                     guide-shortcut-desktop-visible: root.settings-guide-shortcut-desktop-visible;
-                     guide-shortcut-desktop-label: root.settings-guide-shortcut-desktop-label;
-                     guide-shortcut-record-clicked => { root.intent("native-guide-shortcut-record", "", ""); }
-                     guide-shortcut-desktop-clicked => { root.intent("native-guide-shortcut-desktop", "", ""); }
+                      guide-shortcut-record-clicked => { root.intent("native-guide-shortcut-change", "", ""); }
                     guide-on: root.settings-guide-on;
                      guide-switch-enabled: root.settings-guide-switch-enabled;
                      guide-recording: root.settings-guide-recording;

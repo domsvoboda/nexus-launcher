@@ -227,10 +227,7 @@ export component SettingsPage inherits Rectangle {
     in property <string> guide-shortcut-binding;
     in property <string> guide-shortcut-record-label;
     in property <bool> guide-shortcut-record-enabled;
-    in property <bool> guide-shortcut-desktop-visible;
-    in property <string> guide-shortcut-desktop-label;
     callback guide-shortcut-record-clicked;
-    callback guide-shortcut-desktop-clicked;
     in property <string> backend-diagnostics-label;
     in property <bool> backend-diagnostics-visible;
     in property <bool> backend-diagnostics-enabled;
@@ -542,8 +539,7 @@ export component SettingsPage inherits Rectangle {
                                     spacing: 8px;
                                     Text { text: root.guide-shortcut-status; color: Tokens.muted; font-size: 11px; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; }
                                     if root.guide-enabled: SecondaryButton { label: root.guide-state; control-height: 32px; label-size: 11px; focus-id: 6186; clicked => { root.guide-clicked(); } }
-                                    if root.guide-shortcut-desktop-visible: SecondaryButton { label: root.guide-shortcut-desktop-label; control-height: 32px; label-size: 11px; focus-id: 6189; clicked => { root.guide-shortcut-desktop-clicked(); } }
-                                    SecondaryButton { label: root.guide-shortcut-label; enabled: root.guide-shortcut-enabled; control-height: 32px; label-size: 11px; focus-id: 6187; clicked => { root.guide-shortcut-clicked(); } }
+                                     if root.guide-shortcut-enabled: SecondaryButton { label: root.guide-shortcut-label; control-height: 32px; label-size: 11px; focus-id: 6187; clicked => { root.guide-shortcut-clicked(); } }
                                 }
                         }
                     }

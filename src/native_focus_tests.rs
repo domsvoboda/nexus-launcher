@@ -568,9 +568,7 @@ fn compiled_detail_cloud_badge_routes_read_only_controls_and_exact_ack(){
 }
 
 #[test]
-#[ignore = "requires a Wayland environment to enable overlay settings; uses no live account or portal"]
-fn compiled_overlay_settings_match_reference_and_route_real_controls() {
-    use slint::platform::WindowEvent;
+fn compiled_overlay_settings_route_the_shortcut_by_backend() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let clock = Rc::new(Cell::new(Duration::ZERO));
     slint::platform::set_platform(Box::new(ScenePlatform {window:window.clone(), clock:clock.clone()})).unwrap();
@@ -582,6 +580,7 @@ fn compiled_overlay_settings_match_reference_and_route_real_controls() {
     controller.implemented.extend(["xbox-social-friends".into(),"create-diagnostic-report".into()]);
     controller.apply_snapshot(&ui, &serde_json::json!({"settings":{"firstRunCompleted":true},"games":[{"id":"fixture","title":"Desktop test game","path":"/inert"}]}));
     ui.set_booting(false);
+    controller.guide_display.status = crate::native_overlay::DisplayCapability::Ready;
     controller.guide_shortcut.status = crate::platform::guide_shortcut::Status::Active("Alt+G".into());
     controller.paint(&ui);
     assert_eq!(ui.get_settings_guide_shortcut_binding(), "Alt+G");
@@ -589,10 +588,8 @@ fn compiled_overlay_settings_match_reference_and_route_real_controls() {
     let controller = Rc::new(RefCell::new(controller));
     let (wire, _) = crate::wire::Wire::capturing_for_tests();
     let c = controller.clone();
-    let actions=Rc::new(RefCell::new(Vec::new()));let reported_actions=actions.clone();
     let weak = ui.as_weak();
     ui.on_intent(move |action,target,value| {
-        reported_actions.borrow_mut().push(action.to_string());
         if let Some(ui) = weak.upgrade() { c.borrow_mut().intent(&ui, &wire, "fixture", &crate::domain::connection::Connection::Ready, &action, &target, &value); }
     });
     let positions = Rc::new(RefCell::new(std::collections::BTreeMap::new()));
@@ -617,35 +614,34 @@ fn compiled_overlay_settings_match_reference_and_route_real_controls() {
     let side = positions.borrow()[&6185];
     assert_eq!(record.3, 40.);
     assert!((record.2-side.2).abs()<3. && record.0<side.0 && (record.1-side.1).abs()<3., "Shortcut and side must be equal-width fields in the same row: {record:?} {side:?}");
-    let click = |(x,y,w,h): (f32,f32,f32,f32)| {
-        let position = slint::LogicalPosition::new(x+w/2.,y+h/2.);
-        use slint::platform::PointerEventButton::Left;
-        ui.window().dispatch_event(WindowEvent::PointerMoved {position});
-        ui.window().dispatch_event(WindowEvent::PointerPressed {position,button:Left});
-        ui.window().dispatch_event(WindowEvent::PointerReleased {position,button:Left});
-    };
-    click(record);
+    let change = || ui.invoke_intent("native-guide-shortcut-change".into(), "".into(), "".into());
+    change();
     assert!(controller.borrow().guide_shortcut.recording);
     controller.borrow_mut().finish_guide_recording(&ui, Some("Alt+H".into()));
     assert_eq!(ui.get_settings_guide_shortcut_binding(), "Alt+H");
     assert!(ui.get_settings_guide_shortcut_enabled());
-    draw();
-    let key = |key:slint::platform::Key| {
-        ui.window().dispatch_event(WindowEvent::KeyPressed {text:key.into()});
-        ui.window().dispatch_event(WindowEvent::KeyReleased {text:key.into()});
-    };
-    click(side);draw();assert!(!ui.get_picker_open(), "Mouse must open the anchored combo, not the handheld modal");
-    key(slint::platform::Key::DownArrow);key(slint::platform::Key::Return);draw();
-    assert_eq!(controller.borrow().guide_shortcut.side, crate::native_overlay::Side::Right);
-    let location=slint::LogicalPosition::new(920.,740.);
-    ui.window().dispatch_event(WindowEvent::PointerMoved{position:location});
-    ui.window().dispatch_event(WindowEvent::PointerScrolled{position:location,delta_x:0.,delta_y:-3200.});draw();
-     let diag=positions.borrow()[&6193];
-    click(diag);draw();assert!(!ui.get_picker_open());
-    key(slint::platform::Key::DownArrow);key(slint::platform::Key::Return);draw();
-    assert_eq!(ui.get_settings_diagnostic_game(),"Desktop test game");
-    assert!(actions.borrow().iter().any(|action|action=="settings-diagnostic-select"));
-    eprintln!("[desktop-select] shelf=anchored diagnostics=anchored selections=applied");
+    assert_eq!(ui.get_settings_guide_shortcut_label(), "Save shortcut");
+    {
+        let mut c = controller.borrow_mut();
+        c.guide_shortcut.desktop_editor = true;
+        c.paint(&ui);
+    }
+    assert_eq!(ui.get_settings_guide_shortcut_binding(), "Alt+G", "The portal binding is authoritative even with an old draft");
+    assert_eq!(ui.get_settings_guide_shortcut_record(), "Change shortcut");
+    assert!(!ui.get_settings_guide_shortcut_enabled());
+    change();
+    assert!(!controller.borrow().guide_shortcut.recording);
+    ui.invoke_intent("native-guide-shortcut-apply".into(), "".into(), "".into());
+    assert_eq!(ui.get_settings_guide_shortcut_binding(), "Alt+G");
+    assert!(matches!(controller.borrow().guide_shortcut.status, crate::platform::guide_shortcut::Status::Active(_)));
+    {
+        let mut c = controller.borrow_mut();
+        c.guide_shortcut.status = crate::platform::guide_shortcut::Status::Unassigned;
+        c.paint(&ui);
+    }
+    assert_eq!(ui.get_settings_guide_shortcut_binding(), "Not assigned");
+    assert!(ui.get_settings_guide_shortcut_record_enabled());
+    ui.hide().unwrap();
 }
 
 #[test]

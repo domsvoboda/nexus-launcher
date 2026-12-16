@@ -3559,8 +3559,7 @@ impl Controller {
                     else if value == self.lang.t("settings.guide_right") { "right" } else { return; };
                 self.set_guide_side(ui,key);
             }
-            "native-guide-shortcut-record" => self.record_guide_shortcut(ui, ready),
-            "native-guide-shortcut-desktop" => self.edit_guide_shortcut_on_desktop(ready),
+            "native-guide-shortcut-change" => self.change_guide_shortcut(ui, ready),
             "social-toggle" => self.toggle_social(ui, wire, ready),
             "social-close" => {
                 self.expanded_profile = false;

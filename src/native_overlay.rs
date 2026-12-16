@@ -38,6 +38,9 @@ mod keyboard;
 #[path = "native_overlay_x11.rs"]
 mod x11;
 pub(crate) use display::{Capability as DisplayCapability, Probe as DisplayProbe};
+pub(crate) fn x11_display_name() -> Option<String> {
+    x11::display_name()
+}
 #[path = "native_overlay_notice.rs"]
 mod notice;
 #[path = "native_overlay_achievement_audio.rs"]

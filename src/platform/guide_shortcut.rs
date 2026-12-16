@@ -1,6 +1,8 @@
-//! User-approved global overlay shortcut over XDG Desktop Portal. One private
-//! D-Bus connection owns the registration and any open consent dialog. No global
-//! keyboard listener or compositor scripting.
+//! User-approved global overlay shortcut. Wayland sessions use XDG Desktop Portal
+//! with one private D-Bus connection that owns the registration and any open
+//! consent dialog. X11 sessions, including XFCE and XWayland, use one passive
+//! key grab owned by a private X11 connection. No global keyboard listener or
+//! compositor scripting is used.
 use crate::native_overlay::Side;
 use futures_util::StreamExt;
 use std::{
@@ -9,7 +11,10 @@ use std::{
     io::{self, Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -18,6 +23,9 @@ use zbus::{
     zvariant::{OwnedObjectPath, OwnedValue, Value},
     Connection, Proxy,
 };
+
+#[path = "guide_shortcut_x11.rs"]
+mod x11;
 
 const DESKTOP: &str = "org.freedesktop.portal.Desktop";
 const ROOT: &str = "/org/freedesktop/portal/desktop";
@@ -59,45 +67,167 @@ pub(crate) enum Status {
 #[derive(Default)]
 struct Mail {
     update: Option<Status>,
+    editor: Option<bool>,
     pressed: bool,
 }
 struct Worker {
     cancel: Option<oneshot::Sender<()>>,
+    stopped: Arc<AtomicBool>,
     mail: Arc<Mutex<Mail>>,
     task: Option<JoinHandle<Result<(), String>>>,
     configure: Arc<tokio::sync::Notify>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Backend {
+    Portal,
+    X11,
+}
+impl Backend {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Portal => "desktop portal",
+            Self::X11 => "X11 key grab",
+        }
+    }
+}
+fn wayland_session() -> bool {
+    match std::env::var("XDG_SESSION_TYPE") {
+        Ok(value) if value.eq_ignore_ascii_case("wayland") => true,
+        Ok(value) if value.eq_ignore_ascii_case("x11") => false,
+        _ => std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty()),
+    }
+}
+fn plasma_wayland(wayland: bool, desktop: &str) -> bool {
+    wayland && desktop.split(':').any(|name| name.eq_ignore_ascii_case("KDE"))
+}
+
+const PLASMA_KCM: &str = "/usr/bin/kcmshell6";
+fn plasma_editor_command(mut desktop_env: impl FnMut(&str) -> Option<String>) -> std::process::Command {
+    let mut command = super::desktop_command(PLASMA_KCM, &mut desktop_env);
+    // A standalone KCM avoids redirecting to a stale System Settings window.
+    // KDE still owns the settings and applies any changes explicitly in its UI.
+    command.args(["--args", APP_ID, "kcm_keys"]).env("QT_QPA_PLATFORM", "wayland");
+    for key in ["LANG", "LANGUAGE", "LC_ALL", "LC_MESSAGES"] {
+        if let Some(value) = desktop_env(key) { command.env(key, value); }
+    }
+    command.stdin(std::process::Stdio::null());
+    command
+}
+
+fn open_plasma_editor() -> io::Result<bool> {
+    static OPEN: AtomicBool = AtomicBool::new(false);
+    struct Editor;
+    impl Drop for Editor {
+        fn drop(&mut self) { OPEN.store(false, Ordering::Release); }
+    }
+    if !Path::new(PLASMA_KCM).is_file() { return Ok(false); }
+    if OPEN.swap(true, Ordering::AcqRel) { return Ok(true); }
+    let guard = Editor;
+    thread::Builder::new().name("nexus-plasma-shortcuts".into()).spawn(move || {
+        let _guard = guard;
+        match plasma_editor_command(|key| std::env::var(key).ok()).status() {
+            Ok(status) if status.success() => (),
+            Ok(status) => eprintln!("[nexus-overlay-shortcut] Plasma shortcut editor exited: {status}"),
+            Err(error) => eprintln!("[nexus-overlay-shortcut] Plasma shortcut editor unavailable: {error}"),
+        }
+    })?;
+    Ok(true)
+}
+
+fn shortcut_backends(wayland: bool, x11_available: bool) -> Vec<Backend> {
+    if !wayland && x11_available {
+        vec![Backend::X11]
+    } else if x11_available {
+        vec![Backend::Portal, Backend::X11]
+    } else {
+        vec![Backend::Portal]
+    }
+}
 impl Worker {
-    fn start(description: String, preferred: String) -> io::Result<Self> {
+    fn start(description: String, preferred: String, binding: String) -> io::Result<Self> {
         let (cancel, stop) = oneshot::channel();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stop_flag = stopped.clone();
         let mail = Arc::new(Mutex::new(Mail::default()));
         let shared = mail.clone();
         let configure = Arc::new(tokio::sync::Notify::new());
         let config = configure.clone();
+        let x11_display = crate::native_overlay::x11_display_name();
+        let wayland = wayland_session();
+        let plasma_editor = plasma_wayland(wayland, &std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default());
+        let backends = shortcut_backends(wayland, x11_display.is_some());
         let task = thread::Builder::new()
-            .name("nexus-portal-shortcut".into())
+            .name("nexus-overlay-shortcut".into())
             .spawn(move || {
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|e| e.to_string())?;
-                rt.block_on(owned_session(
-                    &description,
-                    &preferred,
-                    &shared,
-                    &config,
-                    stop,
-                ))
-                .map_err(|e| e.to_string())
+                let mut stop = stop;
+                let runtime = if backends.contains(&Backend::Portal) {
+                    Some(
+                        tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                            .map_err(|e| e.to_string())?,
+                    )
+                } else {
+                    None
+                };
+                let mut last = String::new();
+                for backend in backends {
+                    if stop_flag.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
+                    let result: std::result::Result<(), String> = match backend {
+                        Backend::Portal => runtime
+                            .as_ref()
+                            .unwrap()
+                            .block_on(owned_session(
+                                &description,
+                                &preferred,
+                                &shared,
+                                &config,
+                                plasma_editor,
+                                &mut stop,
+                            ))
+                            .map_err(|e| e.to_string()),
+                        Backend::X11 => {
+                            let Some(display) = x11_display.as_deref() else {
+                                last = "No local X11 display for the shortcut".into();
+                                continue;
+                            };
+                            x11::run(display, &binding, &shared, &stop_flag)
+                                .map_err(|e| e.to_string())
+                        }
+                    };
+                    match result {
+                        Ok(()) => return Ok(()),
+                        Err(error) => {
+                            if stop_flag.load(Ordering::Relaxed) {
+                                return Ok(());
+                            }
+                            eprintln!(
+                                "[nexus-overlay-shortcut] {} unavailable: {error}",
+                                backend.label()
+                            );
+                            last = error;
+                            let mut mailbox =
+                                shared.lock().unwrap_or_else(|poison| poison.into_inner());
+                            mailbox.pressed = false;
+                            mailbox.update = Some(Status::Waiting);
+                            mailbox.editor = Some(false);
+                        }
+                    }
+                }
+                Err(last)
             })?;
         Ok(Self {
             cancel: Some(cancel),
+            stopped,
             mail,
             task: Some(task),
             configure,
         })
     }
     fn stop(&mut self) {
+        self.stopped.store(true, Ordering::Relaxed);
         if let Some(cancel) = self.cancel.take() {
             let _ = cancel.send(());
         }
@@ -126,6 +256,7 @@ pub(crate) struct Shortcut {
     opted_in: bool,
     pub status: Status,
     pub preference_problem: bool,
+    pub desktop_editor: bool,
     worker: Option<Worker>,
     pub(crate) recording: bool,
     pub(crate) draft: Option<String>,
@@ -158,14 +289,13 @@ impl Shortcut {
         if self.worker.is_some() {
             return;
         }
-        let preferred = portal_trigger(self.preferred.as_deref().unwrap_or(DEFAULT_BINDING))
-            .unwrap_or_else(|| "LOGO+g".into());
-        if let Err(error) = ensure_desktop_entry() {
-            eprintln!("[nexus-overlay-shortcut] desktop identity: {error}");
-            self.status = Status::Failed;
-            return;
-        }
-        match Worker::start(description, preferred) {
+        let binding = self
+            .preferred
+            .clone()
+            .filter(|binding| crate::domain::util::overlay_shortcut_valid(binding))
+            .unwrap_or_else(|| DEFAULT_BINDING.to_owned());
+        let preferred = portal_trigger(&binding).unwrap_or_else(|| "LOGO+g".into());
+        match Worker::start(description, preferred, binding) {
             Ok(worker) => {
                 self.worker = Some(worker);
                 self.status = Status::Waiting;
@@ -208,9 +338,19 @@ impl Shortcut {
         }
     }
     pub(crate) fn can_record(&self) -> bool {
-        !matches!(self.status, Status::Waiting | Status::Stopping)
+        !self.desktop_editor && (matches!(self.status, Status::Active(_))
+            || self.opted_in && self.status == Status::Failed)
+    }
+    pub(crate) fn can_edit_on_desktop(&self) -> bool {
+        self.desktop_editor && matches!(self.status, Status::Active(_) | Status::Unassigned)
     }
     pub(crate) fn binding(&self) -> &str {
+        if self.desktop_editor {
+            return match &self.status {
+                Status::Active(key) => key,
+                _ => "",
+            };
+        }
         self.draft
             .as_deref()
             .or(match &self.status {
@@ -221,6 +361,7 @@ impl Shortcut {
             .unwrap_or(DEFAULT_BINDING)
     }
     pub(crate) fn apply_recorded(&mut self, description: String) {
+        if !self.can_record() { return; }
         let Some(binding) = self.draft.take() else {
             return;
         };
@@ -233,7 +374,7 @@ impl Shortcut {
         }
     }
     pub(crate) fn configure_desktop(&self) {
-        if matches!(self.status, Status::Active(_) | Status::Unassigned) {
+        if self.can_edit_on_desktop() {
             if let Some(worker) = &self.worker {
                 worker.configure.notify_one();
             }
@@ -281,7 +422,15 @@ impl Shortcut {
             .unwrap_or_else(|poison| poison.into_inner());
         let pressed = std::mem::take(&mut mailbox.pressed);
         let update = mailbox.update.take();
+        let editor = mailbox.editor.take();
         drop(mailbox);
+        if let Some(editor) = editor {
+            self.desktop_editor = editor;
+            if editor {
+                self.draft = None;
+                self.recording = false;
+            }
+        }
         if let Some(status) = update {
             self.status = status;
             if matches!(self.status, Status::Active(_)) {
@@ -693,6 +842,7 @@ fn update(mail: &Mutex<Mail>, value: Option<&str>) {
         Some(label) => Status::Active(label.into()),
         None => Status::Unassigned,
     });
+    mail.editor = Some(true);
     mail.pressed = false;
 }
 #[derive(Default)]
@@ -715,6 +865,7 @@ async fn watch(
     preferred: &str,
     mail: &Mutex<Mail>,
     configure: &tokio::sync::Notify,
+    plasma_editor: bool,
 ) -> Result<(), Error> {
     let portal = timeout(LIMIT, create(connection, handle)).await??;
     let session = Proxy::new(connection, DESKTOP, handle.as_str(), SESSION).await?;
@@ -775,6 +926,13 @@ async fn watch(
                 }
             }
             _ = configure.notified() => {
+                if plasma_editor {
+                    match open_plasma_editor() {
+                        Ok(true) => continue,
+                        Ok(false) => (),
+                        Err(error) => eprintln!("[nexus-overlay-shortcut] could not start dedicated editor: {error}"),
+                    }
+                }
                 // v2 opens the desktop-owned editor for the bound action;
                 // no direct write into KGlobalAccel or compositor settings.
                 if let Err(error) = timeout(LIMIT, portal.call::<_, _, ()>("ConfigureShortcuts", &(handle, "", Options::new()))).await.map_err(|e|e.to_string()).and_then(|r|r.map_err(|e|e.to_string())) {
@@ -795,11 +953,13 @@ async fn owned_session(
     preferred: &str,
     mail: &Mutex<Mail>,
     configure: &tokio::sync::Notify,
-    mut stop: oneshot::Receiver<()>,
+    plasma_editor: bool,
+    stop: &mut oneshot::Receiver<()>,
 ) -> Result<(), Error> {
-    let connection = tokio::select! { _ = &mut stop => return Ok(()), result = timeout(LIMIT, Connection::session()) => result?? };
+    ensure_desktop_entry()?;
+    let connection = tokio::select! { _ = &mut *stop => return Ok(()), result = timeout(LIMIT, Connection::session()) => result?? };
     let handle = request_path(&connection, "session", "nexus_overlay")?;
-    let result = tokio::select! { biased; _ = &mut stop => Ok(()), r = watch(&connection, &handle, description, preferred, mail, configure) => r };
+    let result = tokio::select! { biased; _ = &mut *stop => Ok(()), r = watch(&connection, &handle, description, preferred, mail, configure, plasma_editor) => r };
     // Request cancellation drops the async operation (also while awaiting user
     // consent). Close the pinned session, then disconnect our dedicated bus peer.
     let _ = timeout(LIMIT, close(&connection, &handle)).await;
@@ -814,6 +974,47 @@ mod bus_test;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plasma_shortcut_editor_is_wayland_only_and_uses_fixed_system_kcm() {
+        assert!(plasma_wayland(true, "KDE"));
+        assert!(plasma_wayland(true, "plasma:kde"));
+        assert!(!plasma_wayland(false, "KDE"));
+        assert!(!plasma_wayland(true, "not-KDE:XFCE"));
+        let cmd = plasma_editor_command(|key| match key {
+            "WAYLAND_DISPLAY" => Some("private-wayland".into()),
+            "LANG" => Some("cs_CZ.UTF-8".into()),
+            "APPIMAGE" | "LD_PRELOAD" | "QT_PLUGIN_PATH" => panic!("unsafe variable queried: {key}"),
+            _ => None,
+        });
+        assert_eq!(cmd.get_program(), PLASMA_KCM);
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["--args", APP_ID, "kcm_keys"]);
+        let env = cmd.get_envs().collect::<std::collections::BTreeMap<_, _>>();
+        use std::ffi::OsStr;
+        assert_eq!(env.get(OsStr::new("QT_QPA_PLATFORM")), Some(&Some(OsStr::new("wayland"))));
+        assert_eq!(env.get(OsStr::new("WAYLAND_DISPLAY")), Some(&Some(OsStr::new("private-wayland"))));
+        assert_eq!(env.get(OsStr::new("LANG")), Some(&Some(OsStr::new("cs_CZ.UTF-8"))));
+    }
+
+    #[test]
+    fn overlay_hotkey_selects_the_available_global_shortcut_backend_automatically() {
+        assert_eq!(
+            shortcut_backends(false, true),
+            vec![Backend::X11]
+        );
+        assert_eq!(
+            shortcut_backends(true, true),
+            vec![Backend::Portal, Backend::X11]
+        );
+        assert_eq!(
+            shortcut_backends(true, false),
+            vec![Backend::Portal]
+        );
+        assert_eq!(
+            shortcut_backends(false, false),
+            vec![Backend::Portal]
+        );
+    }
 
     #[test]
     fn overlay_hotkey_records_valid_keyboard_chords_and_normalizes_portal_keys() {
