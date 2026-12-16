@@ -33,7 +33,7 @@ impl Profile {
         }
         let dir = crate::core::directory(&config)?;
         let m = dir.metadata()?;
-        if m.uid() != fs::metadata("/proc/self")?.uid() || m.mode() & 0o022 != 0 {
+        if m.uid() != fs::metadata("/proc/self")?.uid() || m.mode() & 0o002 != 0 {
             return Err(invalid("Unsafe Steam profile directory."));
         }
         let key = format!(
@@ -63,11 +63,26 @@ impl Profile {
         if self.config.canonicalize()? != self.config
             || (current.dev(), current.ino()) != (pinned.dev(), pinned.ino())
             || pinned.uid() != fs::metadata("/proc/self")?.uid()
-            || pinned.mode() & 0o022 != 0
+            || pinned.mode() & 0o002 != 0
         {
             return Err(invalid(
                 "The selected Steam profile changed. Choose it again.",
             ));
+        }
+        Ok(())
+    }
+    fn allows_local_writes(&self) -> io::Result<bool> {
+        self.check()?;
+        let info = self.dir.metadata()?;
+        let owner = fs::metadata("/proc/self")?.uid();
+        // Discovery can see shared Steam profiles; only Steam itself should
+        // write shortcuts there. The offline lock and temporary names need a
+        // private namespace even when directory modes inherit umask 0002.
+        Ok(crate::core::check_game_data_container(&self.config, &info, owner).is_ok())
+    }
+    fn check_offline_write(&self) -> io::Result<()> {
+        if !self.allows_local_writes()? {
+            return Err(invalid("Open Steam to add the shortcut to this shared Steam profile."));
         }
         Ok(())
     }
@@ -93,7 +108,7 @@ fn check(cancel: &AtomicBool) -> io::Result<()> {
 }
 fn safe_directory(path: &Path) -> io::Result<()> {
     let info = fs::symlink_metadata(path)?;
-    if !info.is_dir() || info.uid() != fs::metadata("/proc/self")?.uid() || info.mode() & 0o022 != 0
+    if !info.is_dir() || info.uid() != fs::metadata("/proc/self")?.uid() || info.mode() & 0o002 != 0
     {
         return Err(invalid("Unsafe Steam configuration directory."));
     }
@@ -242,14 +257,25 @@ pub(crate) fn artwork(profile: &Profile, appid: u32, art: &Artwork) -> io::Resul
     if appid & 0x80000000 == 0 {
         return Err(invalid("Invalid Steam shortcut ID."));
     }
-    profile.check()?;
-    let grid = profile.base().join("grid");
-    match fs::DirBuilder::new().mode(0o700).create(&grid) {
+    if !profile.allows_local_writes()? {
+        return Ok(()); // Optional artwork must not invalidate an import by Steam.
+    }
+    let grid_path = profile.base().join("grid");
+    match fs::DirBuilder::new().mode(0o700).create(&grid_path) {
         Ok(()) => (),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
         Err(e) => return Err(e),
     }
-    safe_directory(&grid)?;
+    let grid_dir = crate::core::directory(&grid_path)?;
+    let grid_info = grid_dir.metadata()?;
+    let owner = fs::metadata("/proc/self")?.uid();
+    if !crate::core::owned_game_data(&grid_info, owner) {
+        return Err(invalid("Unsafe Steam artwork directory."));
+    }
+    if crate::core::check_game_data_container(&profile.config.join("grid"), &grid_info, owner).is_err() {
+        return Ok(());
+    }
+    let grid = crate::core::beneath(&grid_dir);
     let wide = art.wide.as_ref().or(art.cover.as_ref());
     for (name, bytes) in [
         (format!("{appid}p.png"), art.cover.as_ref()),
@@ -313,7 +339,7 @@ fn offline_with(
     };
     check(cancel)?;
     stopped(&mut running)?;
-    profile.check()?;
+    profile.check_offline_write()?;
     let base = profile.base();
     let path = base.join(".xodus-nexus-shortcuts.lock");
     let file = OpenOptions::new()
@@ -330,7 +356,7 @@ fn offline_with(
     let planned = steam_shortcuts::plan(original.as_deref(), launch)?;
     check(cancel)?;
     stopped(&mut running)?;
-    profile.check()?;
+    profile.check_offline_write()?;
     if planned.added {
         let mut temporary = tempfile::Builder::new()
             .prefix(".nexus-shortcuts-")
@@ -358,7 +384,7 @@ fn offline_with(
         }
         check(cancel)?;
         stopped(&mut running)?;
-        profile.check()?;
+        profile.check_offline_write()?;
         if original.is_some() {
             temporary.persist(&target).map_err(|e| e.error)?;
         } else {
@@ -688,5 +714,63 @@ mod tests {
         assert_eq!(fs::read(kept.join("shortcuts.vdf")).unwrap(), original);
         assert!(!kept.join(".xodus-nexus-shortcuts.lock").exists());
         assert_ne!(Profile::capture(config).unwrap().key, profile.key);
+    }
+
+    #[test]
+    fn steam_discovery_accepts_owned_group_writable_debian_profile_directories() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".steam/debian-installation");
+        let userdata = root.join("userdata/123456/config");
+        fs::create_dir_all(&userdata).unwrap();
+        symlink("debian-installation", home.path().join(".steam/steam")).unwrap();
+        for path in [
+            home.path().join(".steam"),
+            root.clone(),
+            root.join("userdata"),
+            root.join("userdata/123456"),
+            userdata.clone(),
+        ] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o775)).unwrap();
+        }
+        let found = profiles(home.path()).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].config, userdata);
+        let cancel = AtomicBool::new(false);
+        let art = Artwork { cover: Some(b"\x89PNG\r\n\x1a\nfixture".to_vec()), ..Artwork::default() };
+        fs::create_dir(userdata.join("grid")).unwrap();
+        fs::set_permissions(userdata.join("grid"), fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(offline_with(&found[0], &launch(), &art, &cancel, || Ok(false)).unwrap().starts_with("steam://rungameid/"));
+        let id = matches(&found[0], &launch()).unwrap()[0];
+        assert_eq!(fs::read(userdata.join(format!("grid/{id}p.png"))).unwrap(), *art.cover.as_ref().unwrap());
+
+        fs::set_permissions(&userdata, fs::Permissions::from_mode(0o777)).unwrap();
+        let error = match profiles(home.path()) {
+            Ok(_) => panic!("World-writable Steam configuration must be rejected"),
+            Err(error) => error,
+        };
+        assert_eq!(error.to_string(), "Unsafe Steam configuration directory.");
+    }
+
+    #[test]
+    fn shared_group_writable_profile_leaves_writes_to_running_steam() {
+        let home = tempfile::tempdir().unwrap();
+        let shared = home.path().join("shared");
+        let config = shared.join("config");
+        fs::create_dir_all(&config).unwrap();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o775)).unwrap();
+        let profile = Profile::capture(config.clone()).unwrap();
+        let launch = launch();
+        let cancel = AtomicBool::new(false);
+        let art = Artwork { cover: Some(b"\x89PNG\r\n\x1a\nfixture".to_vec()), ..Artwork::default() };
+        let error = offline_with(&profile, &launch, &art, &cancel, || Ok(false)).unwrap_err();
+        assert!(error.to_string().contains("Open Steam"));
+        assert_eq!(fs::read_dir(&config).unwrap().count(), 0);
+        let uri = live_with(&[profile.clone()], &launch, Path::new("/fixture.desktop"), &art, &cancel, Duration::ZERO, |_, _| {
+            fs::write(config.join("shortcuts.vdf"), steam_shortcuts::plan(None, &launch)?.bytes)
+        }).unwrap();
+        assert_eq!(uri, steam_shortcuts::uri(matches(&profile, &launch).unwrap()[0]));
+        assert!(!config.join("grid").exists());
     }
 }
