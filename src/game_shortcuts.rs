@@ -72,7 +72,7 @@ pub(crate) fn steam_argument(value: &str) -> io::Result<String> {
     text.push('"');
     Ok(text)
 }
-fn safe_directory(path: &Path, create: bool) -> io::Result<()> {
+fn check_directory(path: &Path, create: bool, forbidden: u32) -> io::Result<()> {
     if !path.is_absolute() {
         return Err(invalid("Shortcut directories must be absolute."));
     }
@@ -83,13 +83,19 @@ fn safe_directory(path: &Path, create: bool) -> io::Result<()> {
             .create(path)?;
     }
     let info = fs::symlink_metadata(path)?;
-    if !info.is_dir() || info.uid() != fs::metadata("/proc/self")?.uid() || info.mode() & 0o022 != 0
+    if !info.is_dir() || info.uid() != fs::metadata("/proc/self")?.uid() || info.mode() & forbidden != 0
     {
         return Err(invalid(
             "Shortcut directory must be owned by your user and not writable by others.",
         ));
     }
     Ok(())
+}
+fn safe_directory(path: &Path, create: bool) -> io::Result<()> {
+    check_directory(path, create, 0o002)
+}
+fn private_directory(path: &Path, create: bool) -> io::Result<()> {
+    check_directory(path, create, 0o022)
 }
 fn read_safe(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let file = match OpenOptions::new()
@@ -104,7 +110,7 @@ fn read_safe(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let info = file.metadata()?;
     if !info.is_file()
         || info.uid() != fs::metadata("/proc/self")?.uid()
-        || info.mode() & 0o022 != 0
+        || info.mode() & 0o002 != 0
         || info.nlink() != 1
         || info.len() > 128 * 1024
     {
@@ -138,7 +144,13 @@ fn owned(path: &Path, markers: &[String]) -> bool {
                 .all(|marker| text.lines().any(|line| marker_matches(line, marker)))
         })
 }
-fn publish(path: &Path, bytes: &[u8], mode: u32, markers: &[String]) -> io::Result<bool> {
+fn publish(
+    path: &Path,
+    bytes: &[u8],
+    mode: u32,
+    markers: &[String],
+    private_parent: bool,
+) -> io::Result<bool> {
     let existing = match read_safe(path) {
         Ok(existing) => existing,
         Err(e)
@@ -155,7 +167,11 @@ fn publish(path: &Path, bytes: &[u8], mode: u32, markers: &[String]) -> io::Resu
         return Ok(false);
     }
     let parent = path.parent().ok_or_else(bad)?;
-    safe_directory(parent, false)?;
+    if private_parent {
+        private_directory(parent, false)?;
+    } else {
+        safe_directory(parent, false)?;
+    }
     let mut temporary = tempfile::Builder::new()
         .prefix(".nexus-shortcut-")
         .tempfile_in(parent)?;
@@ -274,8 +290,8 @@ impl Shortcuts {
         format!("X-Nexus-Game={id}")
     }
     fn lock(&self) -> io::Result<File> {
-        safe_directory(&self.profile, false)?;
-        safe_directory(&self.root, true)?;
+        private_directory(&self.profile, false)?;
+        private_directory(&self.root, true)?;
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
@@ -330,7 +346,7 @@ impl Shortcuts {
         let info = file.metadata()?;
         if !info.is_file()
             || info.uid() != fs::metadata("/proc/self")?.uid()
-            || info.mode() & 0o022 != 0
+            || info.mode() & 0o002 != 0
             || info.nlink() != 1
             || info.len() > 4 * 1024 * 1024
         {
@@ -364,6 +380,7 @@ impl Shortcuts {
                 body.as_bytes(),
                 0o700,
                 &[marker.clone()],
+                true,
             )? {
                 return Err(bad());
             }
@@ -384,7 +401,7 @@ impl Shortcuts {
             if !path.is_absolute() || path.canonicalize().as_ref().ok()!=Some(path) || safe_directory(path,false).is_err() { continue; }
             let dir=crate::core::directory(path)?;
             let meta=dir.metadata()?;
-            if meta.uid()!=owner || meta.mode()&0o022!=0 {continue;}
+            if meta.uid()!=owner || meta.mode()&0o002!=0 {continue;}
             let anchor=crate::core::beneath(&dir);
             for entry in fs::read_dir(&anchor)?.take(4096) {
                 let name=entry?.file_name();
@@ -463,6 +480,7 @@ impl Shortcuts {
                 body.as_bytes(),
                 if desktop { 0o755 } else { 0o644 },
                 &markers,
+                false,
             )? {
                 // Only this profile/game's previously owned .desktop entries.
                 for entry in fs::read_dir(destination)? {
@@ -525,11 +543,11 @@ impl Shortcuts {
             icon: self.icon(id, png)?.to_str().ok_or_else(bad)?.to_owned(),
         };
         let directory = self.root.join("steam");
-        safe_directory(&directory, true)?;
+        private_directory(&directory, true)?;
         let path = directory.join(format!("{}.desktop", id.unwrap_or("launcher")));
         let identity = format!("X-Nexus-Steam={}", id.unwrap_or("launcher"));
         let body=format!("[Desktop Entry]\nType=Application\nName={}\nExec=/bin/sh {}{}\nPath={}\nIcon={}\nTerminal=false\nCategories=Game;\n{}\n{}\n",desktop_value(&launch.title),desktop_argument(entry.to_str().ok_or_else(bad)?),id.map(|s|format!(" {}",desktop_argument(s))).unwrap_or_default(),desktop_value(self.root.to_str().ok_or_else(bad)?),desktop_value(&launch.icon),self.marker(),identity);
-        if !publish(&path, body.as_bytes(), 0o600, &[self.marker(), identity])? {
+        if !publish(&path, body.as_bytes(), 0o600, &[self.marker(), identity], true)? {
             return Err(bad());
         }
         Ok((launch, path))
@@ -729,6 +747,47 @@ mod native_shortcut_tests {
         let alias=desk.join("alias.desktop");std::os::unix::fs::symlink(&other,&alias).unwrap();
         assert_eq!(shortcut.remove_owned_game("fixture-one",&[desk]).unwrap(),1);
         assert!(!owned.exists());assert!(other.exists());assert!(sentinel.exists());assert!(alias.is_symlink());
+    }
+
+    #[test]
+    fn group_writable_export_destination_and_entry_are_updated_without_chmod() {
+        use std::os::unix::fs::PermissionsExt;
+        let slot = tempfile::Builder::new()
+            .prefix("native-shortcut-group-")
+            .tempdir_in(crate::core::profiles_root())
+            .unwrap();
+        let profile = slot.path().join("profile");
+        let applications = slot.path().join("applications");
+        safe_directory(&profile, true).unwrap();
+        fs::create_dir(&applications).unwrap();
+        fs::set_permissions(&applications, fs::Permissions::from_mode(0o775)).unwrap();
+        let launcher = slot.path().join("launcher");
+        fs::write(&launcher, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
+        let shortcuts = Shortcuts::new(&profile, &launcher).unwrap();
+        let game = serde_json::json!({
+            "id": "0123456789abcdef",
+            "title": "Group fixture",
+            "installState": "ready"
+        });
+        let target = shortcuts.create(&game, &applications, false, None).unwrap();
+        assert_eq!(target.parent(), Some(applications.as_path()));
+        assert_eq!(fs::metadata(&target).unwrap().mode() & 0o777, 0o644);
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o664)).unwrap();
+        assert_eq!(
+            shortcuts.create(&game, &applications, false, None).unwrap(),
+            target
+        );
+        assert_eq!(fs::metadata(&target).unwrap().mode() & 0o777, 0o644);
+
+        fs::set_permissions(&applications, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(shortcuts.create(&game, &applications, false, None).is_err());
+        fs::set_permissions(&applications, fs::Permissions::from_mode(0o775)).unwrap();
+
+        let root = profile.join("shortcuts");
+        assert_eq!(fs::metadata(&root).unwrap().mode() & 0o777, 0o700);
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(shortcuts.create(&game, &applications, false, None).is_err());
     }
 
 }
