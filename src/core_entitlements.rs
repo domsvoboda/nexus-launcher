@@ -165,12 +165,11 @@ pub(crate) fn library_proof(profile: &std::path::Path, configured: &str) -> Resu
     with_verified(profile, configured, project_library)
 }
 
-/// Library display may use a positively identified read-only backend. This is
-/// not used by sign-in, Play or installation authorization.
+/// Library display may use a positively identified read-only backend.
 pub(crate) fn library_display_proof(profile: &std::path::Path, configured: &str,
     cancelled: impl Fn() -> bool,
 ) -> Result<(LibraryProof, Option<String>), VerifyError> {
-    display_proof(profile, configured, true, cancelled)
+    display_scope(profile, configured, Scope::PcGamePass, true, cancelled)
 }
 
 /// A read admitted alongside an owned operation must not turn into a legacy
@@ -178,7 +177,19 @@ pub(crate) fn library_display_proof(profile: &std::path::Path, configured: &str,
 pub(crate) fn display_proof(profile: &std::path::Path, configured: &str,
     allow_renewal: bool, cancelled: impl Fn() -> bool,
 ) -> Result<(LibraryProof, Option<String>), VerifyError> {
-    with_verified_display(profile, configured, allow_renewal, cancelled, |account, market, payload, entitlements, now|
+    display_scope(profile, configured, Scope::Feed, allow_renewal, cancelled)
+}
+
+pub(crate) fn store_display_proof(profile: &std::path::Path, configured: &str, ids: &[&str],
+    allow_renewal: bool, cancelled: impl Fn() -> bool,
+) -> Result<(LibraryProof, Option<String>), VerifyError> {
+    display_scope(profile, configured, Scope::Products(ids), allow_renewal, cancelled)
+}
+
+fn display_scope(profile: &std::path::Path, configured: &str, scope: Scope<'_>,
+    allow_renewal: bool, cancelled: impl Fn() -> bool,
+) -> Result<(LibraryProof, Option<String>), VerifyError> {
+    with_verified_display(profile, configured, scope, allow_renewal, cancelled, |account, market, payload, entitlements, now|
         (project_library(account, market, payload, entitlements, now), store_binding(payload).map(str::to_owned)))
 }
 
@@ -212,6 +223,12 @@ pub(crate) fn display_account_current(profile: &std::path::Path, account: &str, 
 
 pub(crate) fn library_proof_locked(profile: &std::path::Path, configured: &str, binary: &std::fs::File) -> Result<LibraryProof, VerifyError> {
     with_verified_locked(profile, configured, binary, project_library)
+}
+
+pub(crate) fn store_install_library_locked(profile: &std::path::Path, configured: &str, binary: &std::fs::File,
+    ids: &[&str],
+) -> Result<LibraryProof, VerifyError> {
+    with_scope_locked(profile, configured, binary, Scope::Products(ids), project_library)
 }
 
 fn project_library(account: &str, market: &str, payload: &Value, entitlements: &Entitlements<'_>, now: DateTime<Utc>) -> LibraryProof {
@@ -259,11 +276,48 @@ fn library_read_only_capability(help: &[u8]) -> Option<bool> {
     (usage && flag == version && binding == version).then_some(version)
 }
 
-fn with_verified_display<T>(profile: &std::path::Path, configured: &str, allow_renewal: bool, cancelled: impl Fn() -> bool,
+fn library_help(profile: &std::path::Path, binary: &std::fs::File, cancelled: impl Fn() -> bool) -> Result<Vec<u8>, VerifyError> {
+    use std::os::unix::process::CommandExt;
+    let mut command = core_account::portable_command(profile, binary);
+    // Keep descriptor-pinned execution but stabilize Clap's help banner.
+    command.arg0("xodus-cli");
+    core_account::read_bounded_until_cancelled(command.args(["library", "--help"]),
+        16 * 1024, Duration::from_secs(3), cancelled).map_err(|_| VerifyError::Unavailable)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Scope<'a> {
+    Feed,
+    Products(&'a [&'a str]),
+    PcGamePass,
+}
+
+impl Scope<'_> {
+    fn flag(self) -> Option<&'static str> {
+        match self {
+            Self::Products(ids) if !ids.is_empty() => Some("--product-ids"),
+            Self::PcGamePass => Some("--include-pc-game-pass"),
+            _ => None,
+        }
+    }
+
+    fn supported_by(self, help: &[u8]) -> Self {
+        if self.flag().is_some_and(|flag| std::str::from_utf8(help).is_ok_and(|text|
+            text.lines().any(|line| line.split_whitespace().next() == Some(flag)))) { self } else { Self::Feed }
+    }
+
+    fn append(self, command: &mut std::process::Command) {
+        if let Some(flag) = self.flag() {
+            command.arg(flag);
+            if let Self::Products(ids) = self { command.arg(ids.join(",")); }
+        }
+    }
+}
+
+fn with_verified_display<T>(profile: &std::path::Path, configured: &str, scope: Scope<'_>, allow_renewal: bool, cancelled: impl Fn() -> bool,
     project: impl FnOnce(&str, &str, &Value, &Entitlements<'_>, DateTime<Utc>) -> T,
 ) -> Result<T, VerifyError> {
     use std::os::unix::fs::MetadataExt;
-    use std::os::unix::process::CommandExt;
     use VerifyError::*;
     if cancelled() { return Err(Unavailable); }
     let owner = std::fs::metadata("/proc/self").map_err(|_| Unavailable)?.uid();
@@ -271,24 +325,21 @@ fn with_verified_display<T>(profile: &std::path::Path, configured: &str, allow_r
         if error.kind() == std::io::ErrorKind::NotFound { NotSignedIn } else { Unavailable }
     })?;
     let binary = core_account::cli(owner).map_err(|_| Unavailable)?;
-    let mut capability = core_account::portable_command(profile, &binary);
-    // Keep descriptor-pinned execution but stabilize Clap's help banner.
-    capability.arg0("xodus-cli");
-    let help = core_account::read_bounded_until_cancelled(capability.args(["library", "--help"]),
-        16 * 1024, Duration::from_secs(3), &cancelled).map_err(|_| Unavailable)?;
+    let help = library_help(profile, &binary, &cancelled)?;
     let supports_read_only = library_read_only_capability(&help).ok_or(Unavailable)?;
+    let scope = scope.supported_by(&help);
     if cancelled() { return Err(Unavailable); }
     if !supports_read_only {
         if !allow_renewal { return Err(ProfileBusy); }
         lock_profile(&profile_fd)?;
         lease_owner(profile, &profile_fd)?;
-        let result = with_verified_process(profile, configured, &binary, None, &cancelled, project);
+        let result = with_verified_process(profile, configured, &binary, scope, None, &cancelled, project);
         lease_owner(profile, &profile_fd)?;
         return result;
     }
     let identity = || lease_owner(profile, &profile_fd).map(|_| ());
     identity()?;
-    let value = with_verified_process(profile, configured, &binary, Some((&profile_fd, allow_renewal)), &cancelled, project);
+    let value = with_verified_process(profile, configured, &binary, scope, Some((&profile_fd, allow_renewal)), &cancelled, project);
     identity()?;
     value
 }
@@ -306,7 +357,7 @@ pub(crate) fn install_proof_locked(profile: &std::path::Path, market: &str, bina
 /// All other callers retain their independent entitlement policy.
 pub(crate) fn standalone_install_proof_locked(profile:&std::path::Path, market:&str, binary:&std::fs::File,
     offer:&str, base:&str) -> Result<(String,DateTime<Utc>),VerifyError> {
-    with_verified_locked(profile,market,binary,|account,market,payload,entitlements,now|{
+    with_scope_locked(profile,market,binary,Scope::Products(&[offer,base]),|account,market,payload,entitlements,now|{
         if let (Some((_,a)),Some((_,b)))=(entitlements.access(offer,now),entitlements.access(base,now)) {
             return Some((account.to_owned(),a.min(b)));
         }
@@ -329,17 +380,23 @@ pub(crate) fn lease_owner(profile: &std::path::Path, lease: &std::fs::File) -> R
 /// profile lease. A valid empty library still proves authorized access.
 pub(crate) fn confirm_license_login_locked(profile: &std::path::Path, configured: &str, lease: &std::fs::File) -> Result<LibraryProof, VerifyError> {
     let binary = core_account::cli(lease_owner(profile, lease)?).map_err(|_| VerifyError::Unavailable)?;
-    let proof = with_verified_locked(profile, configured, &binary, project_library)?;
+    let proof = with_scope_locked(profile, configured, &binary, Scope::PcGamePass, project_library)?;
     lease_owner(profile, lease)?;
     Ok(proof)
 }
 
 fn with_verified_locked<T>(profile: &std::path::Path, configured: &str, binary: &std::fs::File,
     project: impl FnOnce(&str, &str, &Value, &Entitlements<'_>, DateTime<Utc>) -> T) -> Result<T, VerifyError> {
-    with_verified_process(profile, configured, binary, None, || false, project)
+    with_verified_process(profile, configured, binary, Scope::Feed, None, || false, project)
 }
 
-fn with_verified_process<T>(profile: &std::path::Path, configured: &str, binary: &std::fs::File,
+fn with_scope_locked<T>(profile: &std::path::Path, configured: &str, binary: &std::fs::File, scope: Scope<'_>,
+    project: impl FnOnce(&str, &str, &Value, &Entitlements<'_>, DateTime<Utc>) -> T) -> Result<T, VerifyError> {
+    let help = library_help(profile, binary, || false).unwrap_or_default();
+    with_verified_process(profile, configured, binary, scope.supported_by(&help), None, || false, project)
+}
+
+fn with_verified_process<T>(profile: &std::path::Path, configured: &str, binary: &std::fs::File, scope: Scope<'_>,
     display_profile: Option<(&std::fs::File, bool)>, cancelled: impl Fn() -> bool,
     project: impl FnOnce(&str, &str, &Value, &Entitlements<'_>, DateTime<Utc>) -> T) -> Result<T, VerifyError> {
     use VerifyError::*;
@@ -355,6 +412,7 @@ fn with_verified_process<T>(profile: &std::path::Path, configured: &str, binary:
         let mut command = core_account::portable_command(profile, binary);
         command.args(["library", "--json", "--market", &market]);
         if read_only { command.arg("--read-only"); }
+        scope.append(&mut command);
         let raw = core_account::read_bounded_until_cancelled(&mut command, LIMIT, Duration::from_secs(50), &cancelled)
             .map_err(|_| Unavailable)?;
         confirm()?;
@@ -389,6 +447,17 @@ fn with_verified_process<T>(profile: &std::path::Path, configured: &str, binary:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_checks_are_only_sent_to_a_supporting_backend() {
+        let products = Scope::Products(&["9AAAAAAAAAAA"]);
+        let library = Scope::PcGamePass;
+        let store_only = b"  --product-ids <PRODUCT_IDS>\n";
+        assert_eq!(products.supported_by(b"  --read-only\n"), Scope::Feed);
+        assert_eq!(products.supported_by(store_only), products);
+        assert_eq!(library.supported_by(store_only), Scope::Feed);
+        assert_eq!(library.supported_by(b"  --include-pc-game-pass\n"), library);
+    }
 
     #[test]
     fn library_backend_help_and_store_binding_are_fail_closed() {

@@ -139,7 +139,9 @@ impl Prepared {
             .filter(|s| content_id(s))
             .ok_or_else(|| invalid("The base game's package binding is unavailable"))?;
         let binary = cli(owner)?;
-        let proof = rights::library_proof_locked(profile, market, &binary)
+        // Recheck the installed game and its offer, not the add-on, via bulk.
+        let offer = saved["offer"].as_str().filter(|id| product_id(id)).unwrap_or(&base);
+        let proof = rights::store_install_library_locked(profile, market, &binary, &[offer, &base])
             .map_err(|_| invalid("Current Store access could not be verified"))?;
         if transfer.is_some_and(|transfer| transfer.account != proof.account) {
             return Err(invalid("The active Store account changed"));
