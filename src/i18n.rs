@@ -271,6 +271,16 @@ pub struct Lang {
     language: String,
 }
 
+fn scale_label(
+    catalog: Option<&std::collections::BTreeMap<String, String>>,
+    fallback: impl FnOnce() -> String,
+) -> String {
+    catalog
+        .and_then(|map| map.get("settings.system_scale"))
+        .cloned()
+        .unwrap_or_else(fallback)
+}
+
 impl Lang {
     pub fn new(language: &str) -> Lang {
         Lang { language: language.to_string() }
@@ -290,6 +300,15 @@ impl Lang {
         t(&self.language, key, values)
     }
 
+    /// Prefer the dedicated scale translation when available.
+    /// Preserve the previous localized label until catalog sync.
+    pub fn system_scale_label(&self) -> String {
+        scale_label(
+            catalogs().by_language.get(&self.language),
+            || self.t("settings.system_language"),
+        )
+    }
+
     /// `uiText(value)` for launcher-owned English messages over IPC.
     pub fn text(&self, value: &str) -> String {
         message(&self.language, value)
@@ -299,6 +318,135 @@ impl Lang {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_followup_catalog_keys_resolve() {
+        let cases = [
+            ("native.searching_78c9d9f6ac", "Searching..."),
+            ("native.search_all_games_7d7f39460b", "Search all games"),
+            ("settings.system_scale", "System default"),
+            ("native.no_steam_profile_found_open_steam_sign_in_bcfba0d690",
+             "No Steam profile found. Open Steam, sign in, then try again."),
+            ("native.choose_sign_in_browser_855ddfd516",
+             "Choose sign-in browser"),
+            ("native.choose_an_installed_sign_in_browser_0e542132ad",
+             "Choose an installed sign-in browser."),
+            ("native.no_supported_sign_in_browser_found_install_b49a5115df",
+             "No supported sign-in browser found. Install Firefox (native, Snap or Flatpak)."),
+            ("native.select_2a78025de6", "Select"),
+        ];
+
+        for (key, expected) in cases {
+            assert_eq!(t("en", key, &[]), expected);
+            assert_eq!(t("xx-YY", key, &[]), expected);
+        }
+    }
+
+    #[test]
+    fn native_followup_steam_error_resolves_by_message() {
+        let text = "No Steam profile found. Open Steam, sign in, then try again.";
+        let key = "native.no_steam_profile_found_open_steam_sign_in_bcfba0d690";
+
+        assert_eq!(
+            catalogs().messages.exact.get(text).map(String::as_str),
+            Some(key)
+        );
+
+        for language in interface_languages() {
+            assert_eq!(message(language, text), t(language, key, &[]));
+        }
+    }
+
+    #[test]
+    fn native_followup_scale_preserves_language_lookup() {
+        assert_eq!(
+            catalogs().messages.exact.get("System default").map(String::as_str),
+            Some("settings.system_language")
+        );
+
+        assert_eq!(t("en", "settings.system_scale", &[]), "System default");
+        assert_eq!(t("en", "settings.system_language", &[]), "System default");
+
+        assert_eq!(
+            t("pl-PL", "settings.system_language", &[]),
+            "Domyślny systemowy"
+        );
+    }
+
+    #[test]
+    fn native_followup_scale_prefers_synced_translation() {
+        let mut catalog = std::collections::BTreeMap::new();
+
+        catalog.insert(
+            "settings.system_language".to_owned(),
+            "Domyślny systemowy".to_owned(),
+        );
+
+        assert_eq!(
+            scale_label(Some(&catalog), || {
+                "Domyślny systemowy".to_owned()
+            }),
+            "Domyślny systemowy"
+        );
+
+        catalog.insert(
+            "settings.system_scale".to_owned(),
+            "Domyślna skala systemu".to_owned(),
+        );
+
+        assert_eq!(
+            scale_label(Some(&catalog), || {
+                panic!("Dedicated translation must take precedence")
+            }),
+            "Domyślna skala systemu"
+        );
+
+        assert_eq!(
+            scale_label(None, || "System default".to_owned()),
+            "System default"
+        );
+    }
+
+    #[test]
+    fn native_followup_scale_preserves_shipped_translations() {
+        let expected = [
+            ("cs", "Podle systému"),
+            ("de", "Systemstandard"),
+            ("en", "System default"),
+            ("es", "Predeterminado del sistema"),
+            ("fi", "System default"),
+            ("fr", "Langue du système"),
+            ("it", "System default"),
+            ("ja", "システムのデフォルト"),
+            ("nl", "System default"),
+            ("pl-PL", "Domyślny systemowy"),
+            ("pt-BR", "Padrão do sistema"),
+            ("ru", "System default"),
+            ("sv", "Systemstandard"),
+            ("zh-CN", "系统默认"),
+            ("zh-Hant", "系統預設"),
+        ];
+
+        assert_eq!(
+            expected.len(),
+            interface_languages().len()
+        );
+
+        for (language, label) in expected {
+            assert!(interface_languages().contains(&language));
+
+            assert_eq!(
+                Lang::new(language).system_scale_label(),
+                label,
+                "{language}"
+            );
+        }
+
+        assert_eq!(
+            Lang::new("xx-YY").system_scale_label(),
+            "System default"
+        );
+    }
 
     #[test]
     fn english_catalog_is_complete_and_keys_resolve() {

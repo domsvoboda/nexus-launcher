@@ -18,6 +18,7 @@ use std::{
 
 const KDIALOG: &str = "/usr/bin/kdialog";
 const PICKER_MODE: &str = "NEXUS_BROWSER_PICKER_KDE";
+const PICKER_LANGUAGE: &str = "NEXUS_BROWSER_PICKER_LANGUAGE";
 const MAX_REPLY: u64 = 16_384;
 const MAX_KDE_CHOICES: usize = 3_000;
 const KDE_CHOICES: &[u8] = b"nexus-kde-v1 ";
@@ -57,45 +58,16 @@ pub(crate) struct Chooser {
     picker: Picker,
 }
 impl Chooser {
-    pub(crate) fn start() -> io::Result<Self> {
+    pub(crate) fn start(language: &str) -> io::Result<Self> {
         let picker = picker(
             std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref(),
             kdialog().is_ok(),
         );
-        let mut command = Command::new(std::env::current_exe()?);
-        command
-            .arg("--native-browser-picker")
-            .env_clear()
-            .env(
-                "PATH",
-                std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()),
-            )
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        if picker == Picker::Kde {
-            command.env(PICKER_MODE, "1");
-        }
-        // Desktop application metadata and toolkit settings, not the browser profile.
-        for key in [
-            "DISPLAY",
-            "WAYLAND_DISPLAY",
-            "XAUTHORITY",
-            "XDG_RUNTIME_DIR",
-            "DBUS_SESSION_BUS_ADDRESS",
-            "HOME",
-            "XDG_CONFIG_HOME",
-            "XDG_DATA_HOME",
-            "XDG_DATA_DIRS",
-            "XDG_CURRENT_DESKTOP",
-            "XDG_SESSION_TYPE",
-            "LANG",
-            "LC_MESSAGES",
-        ] {
-            if let Some(value) = std::env::var_os(key) {
-                command.env(key, value);
-            }
-        }
+        let mut command = picker_command(
+            &std::env::current_exe()?,
+            picker,
+            language,
+        );
         let chooser = Self {
             child: command.spawn()?,
             picker,
@@ -146,7 +118,82 @@ impl Drop for Chooser {
     }
 }
 
+
+fn picker_command(
+    executable: &std::path::Path,
+    picker: Picker,
+    language: &str,
+) -> Command {
+    let mut command = Command::new(executable);
+    command
+        .arg("--native-browser-picker")
+        .env_clear()
+        .env(PICKER_LANGUAGE, supported_language(language))
+        .env(
+            "PATH",
+            std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()),
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if picker == Picker::Kde {
+        command.env(PICKER_MODE, "1");
+    }
+    // Desktop application metadata and toolkit settings, not the browser profile.
+    for key in [
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XAUTHORITY",
+        "XDG_RUNTIME_DIR",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_DATA_DIRS",
+        "XDG_CURRENT_DESKTOP",
+        "XDG_SESSION_TYPE",
+        "LANG",
+        "LC_MESSAGES",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    command
+}
+
+fn supported_language(language: &str) -> &str {
+    if crate::i18n::interface_languages().contains(&language) {
+        language
+    } else {
+        "en"
+    }
+}
+
+struct PickerText {
+    title: String,
+    prompt: String,
+    empty: String,
+    cancel: String,
+    select: String,
+}
+
+impl PickerText {
+    fn new(language: &str) -> Self {
+        let lang = crate::i18n::Lang::new(supported_language(language));
+        Self {
+            title: lang.t("native.choose_sign_in_browser_855ddfd516"),
+            prompt: lang.t("native.choose_an_installed_sign_in_browser_0e542132ad"),
+            empty: lang.t("native.no_supported_sign_in_browser_found_install_b49a5115df"),
+            cancel: lang.t("ui.cancel_19766ed"),
+            select: lang.t("native.select_2a78025de6"),
+        }
+    }
+}
+
 pub(crate) fn entry() -> i32 {
+    let language = std::env::var(PICKER_LANGUAGE).unwrap_or_default();
+    let text = PickerText::new(&language);
     if std::env::var(PICKER_MODE).as_deref() == Ok("1") {
         let rows = crate::core_login_browser::picker_options();
         let choices = rows.iter().map(|(_, key)| key).collect::<Vec<_>>();
@@ -174,7 +221,8 @@ pub(crate) fn entry() -> i32 {
             let _ = command
                 .arg0(KDIALOG)
                 .env_remove(PICKER_MODE)
-                .args(kde_args(&rows))
+                .env_remove(PICKER_LANGUAGE)
+                .args(kde_args(&rows, &text))
                 .exec();
         }
         // Only a failed exec (no KDE window ever started) can go to GTK.
@@ -182,7 +230,7 @@ pub(crate) fn entry() -> i32 {
             return 2;
         }
     }
-    match unsafe { native() } {
+    match unsafe { native(&text) } {
         Ok(Some(id)) => {
             println!("{}", json!({"selected":id}));
             0
@@ -198,15 +246,15 @@ pub(crate) fn entry() -> i32 {
     }
 }
 
-fn kde_args(rows: &[(String, String)]) -> Vec<&str> {
-    let mut args = vec!["--title", "Choose sign-in browser"];
+fn kde_args<'a>(rows: &'a [(String, String)], text: &'a PickerText) -> Vec<&'a str> {
+    let mut args = vec!["--title", text.title.as_str()];
     if rows.is_empty() {
         args.extend([
             "--sorry",
-            "No supported sign-in browser found. Install Firefox (native, Snap or Flatpak).",
+            text.empty.as_str(),
         ]);
     } else {
-        args.extend(["--menu", "Choose an installed sign-in browser.", "--"]);
+        args.extend(["--menu", text.prompt.as_str(), "--"]);
         for (label, id) in rows {
             args.extend([id.as_str(), label.as_str()]);
         }
@@ -274,7 +322,21 @@ fn decode_gtk(raw: &[u8]) -> Result<Option<String>, &'static str> {
 
 // GTK is optional and dynamically loaded from the installed system. Keeping it
 // in a separate process avoids mixing GTK and Slint event loops or bundling GTK.
-unsafe fn native() -> Result<Option<String>, ()> {
+fn button_text(value: &str, english: &str) -> Result<CString, ()> {
+    let label = if value == english {
+        format!("_{english}")
+    } else {
+        value.replace('_', "__")
+    };
+    CString::new(label).map_err(|_| ())
+}
+
+unsafe fn native(text: &PickerText) -> Result<Option<String>, ()> {
+    let title_text = CString::new(text.title.as_str()).map_err(|_| ())?;
+    let prompt_text = CString::new(text.prompt.as_str()).map_err(|_| ())?;
+    let empty_text = CString::new(text.empty.as_str()).map_err(|_| ())?;
+    let cancel_text = button_text(&text.cancel, "Cancel")?;
+    let select_text = button_text(&text.select, "Select")?;
     // GTK registers GLib types/callbacks: retain it until this helper exits.
     let lib =
         std::mem::ManuallyDrop::new(libloading::Library::new("libgtk-3.so.0").map_err(|_| ())?);
@@ -343,7 +405,7 @@ unsafe fn native() -> Result<Option<String>, ()> {
     if dialog.is_null() {
         return Err(());
     }
-    title(dialog, b"Choose sign-in browser\0".as_ptr().cast());
+    title(dialog, title_text.as_ptr());
     modal(dialog, 1);
     size(dialog, 480, 140);
     let rows = crate::core_login_browser::picker_options();
@@ -353,15 +415,11 @@ unsafe fn native() -> Result<Option<String>, ()> {
         return Err(());
     }
     let area = content(dialog);
-    button(dialog, b"_Cancel\0".as_ptr().cast(), -6);
+    button(dialog, cancel_text.as_ptr(), -6);
     if rows.is_empty() {
         pack(
             area,
-            label(
-                b"No supported sign-in browser found. Install Firefox (native, Snap or Flatpak).\0"
-                    .as_ptr()
-                    .cast(),
-            ),
+            label(empty_text.as_ptr()),
             0,
             0,
             10,
@@ -370,7 +428,7 @@ unsafe fn native() -> Result<Option<String>, ()> {
     } else {
         pack(
             area,
-            label(b"Choose an installed sign-in browser.\0".as_ptr().cast()),
+            label(prompt_text.as_ptr()),
             0,
             0,
             10,
@@ -383,7 +441,7 @@ unsafe fn native() -> Result<Option<String>, ()> {
             );
         }
         set_active(chooser, 0);
-        button(dialog, b"_Select\0".as_ptr().cast(), -5);
+        button(dialog, select_text.as_ptr(), -5);
     }
     show_all(dialog);
     let response = run(dialog);
@@ -403,6 +461,131 @@ mod tests {
     use super::*;
 
     #[test]
+    fn picker_command_passes_validated_interface_language() {
+        for mode in [Picker::Kde, Picker::Gtk] {
+            for (requested, expected) in [
+                ("pl-PL", "pl-PL"),
+                ("cs", "cs"),
+                ("de", "de"),
+                ("en", "en"),
+                ("xx-YY", "en"),
+                ("", "en"),
+            ] {
+                let executable =
+                    std::path::Path::new("/inert/nexus");
+
+                let command =
+                    picker_command(executable, mode, requested);
+
+                assert_eq!(
+                    command.get_program(),
+                    executable.as_os_str()
+                );
+
+                assert_eq!(
+                    command.get_args().collect::<Vec<_>>(),
+                    vec![std::ffi::OsStr::new("--native-browser-picker")]
+                );
+
+                let env = command.get_envs()
+                    .collect::<std::collections::BTreeMap<_, _>>();
+
+                assert_eq!(
+                    env.get(std::ffi::OsStr::new(PICKER_LANGUAGE)),
+                    Some(&Some(std::ffi::OsStr::new(expected)))
+                );
+
+                if mode == Picker::Kde {
+                    assert_eq!(
+                        env.get(std::ffi::OsStr::new(PICKER_MODE)),
+                        Some(&Some(std::ffi::OsStr::new("1")))
+                    );
+                } else {
+                    assert!(!env.contains_key(
+                        std::ffi::OsStr::new(PICKER_MODE)
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn picker_language_accepts_only_shipped_catalogs() {
+        for language in crate::i18n::interface_languages() {
+            assert_eq!(supported_language(language), language);
+        }
+
+        for language in ["", "system", "xx-YY", "pl", "PL-pl", "en\n"] {
+            assert_eq!(supported_language(language), "en");
+        }
+
+        let fallback = PickerText::new("xx-YY");
+        let english = PickerText::new("en");
+
+        assert_eq!(fallback.title, english.title);
+        assert_eq!(fallback.prompt, english.prompt);
+        assert_eq!(fallback.empty, english.empty);
+        assert_eq!(fallback.cancel, english.cancel);
+        assert_eq!(fallback.select, english.select);
+    }
+
+    #[test]
+    fn localized_kde_text_preserves_choice_arguments() {
+        let text = PickerText {
+            title: "Wybierz przeglądarkę".into(),
+            prompt: "Wybierz zainstalowaną przeglądarkę.".into(),
+            empty: "Nie znaleziono przeglądarki.".into(),
+            cancel: "Anuluj".into(),
+            select: "Wybierz".into(),
+        };
+
+        let rows = [
+            ("Firefox".into(), "native:firefox:0".into()),
+        ];
+
+        assert_eq!(
+            kde_args(&rows, &text),
+            [
+                "--title",
+                "Wybierz przeglądarkę",
+                "--menu",
+                "Wybierz zainstalowaną przeglądarkę.",
+                "--",
+                "native:firefox:0",
+                "Firefox"
+            ]
+        );
+
+        assert_eq!(
+            kde_args(&[], &text),
+            [
+                "--title",
+                "Wybierz przeglądarkę",
+                "--sorry",
+                "Nie znaleziono przeglądarki."
+            ]
+        );
+    }
+
+    #[test]
+    fn gtk_button_text_preserves_unicode_and_english_mnemonics() {
+        for (value, english, expected) in [
+            ("Cancel", "Cancel", "_Cancel"),
+            ("Select", "Select", "_Select"),
+            ("Anuluj", "Cancel", "Anuluj"),
+            ("Wybierz", "Select", "Wybierz"),
+            ("選択", "Select", "選択"),
+            ("Zrušit", "Cancel", "Zrušit"),
+            ("A_B", "Select", "A__B"),
+        ] {
+            let actual = button_text(value, english).unwrap();
+            assert_eq!(actual.to_str().unwrap(), expected);
+        }
+
+        assert!(button_text("Invalid\0label", "Select").is_err());
+    }
+
+    #[test]
     fn kde_uses_system_chooser_only_on_kde_with_trusted_binary() {
         assert!(picker(Some("KDE"), true) == Picker::Kde);
         assert!(picker(Some("other:Plasma"), true) == Picker::Kde);
@@ -419,7 +602,7 @@ mod tests {
             ("Firefox".into(), "native:firefox:0".into()),
         ];
         assert_eq!(
-            kde_args(&rows),
+            kde_args(&rows, &PickerText::new("en")),
             [
                 "--title",
                 "Choose sign-in browser",
@@ -432,7 +615,7 @@ mod tests {
                 "Firefox"
             ]
         );
-        assert_eq!(kde_args(&[])[2], "--sorry");
+        assert_eq!(kde_args(&[], &PickerText::new("en"))[2], "--sorry");
     }
 
     #[test]
