@@ -1088,6 +1088,39 @@ mod tests {
     #[test]
     fn imported_content_only_exempts_known_shell_resources_in_registration_chunk(){let f=Fixture::new();let dir=Dir::open(&f.data).unwrap().child("fixture").unwrap();f.payload(&dir);let base=Dir::open(&f.base).unwrap();let file=dir.path.join(format!("layout_{CONTENT}.xml"));let original=fs::read_to_string(&file).unwrap();let resources=r#"<Chunk Id="Registration"><FileGroup SourcePath=".\" DestinationPath="\" Include="resources.pri"/><FileGroup SourcePath=".\resources" DestinationPath="\resources" Include="*.*"/></Chunk>"#;fs::write(&file,original.replace("</Package>",&format!("{resources}</Package>"))).unwrap();crate::core_content_files::verify_staged(&base.fd,&dir.fd,owner().unwrap(),BASE,ADDON,"Fixture.Content_pub").unwrap();fs::write(&file,original.replace("</Package>",&format!("{}</Package>",resources.replace("Registration","1000")))).unwrap();assert!(crate::core_content_files::verify_staged(&base.fd,&dir.fd,owner().unwrap(),BASE,ADDON,"Fixture.Content_pub").is_err());fs::write(&file,original.replace("</Package>",&format!("{resources}</Package>"))).unwrap();std::os::unix::fs::symlink("/outside/unread-resource",dir.path.join("resources.pri")).unwrap();assert!(crate::core_content_files::verify_staged(&base.fd,&dir.fd,owner().unwrap(),BASE,ADDON,"Fixture.Content_pub").is_err());f.preserved();}
     #[test]
+    fn imported_content_projection_accepts_group_writable_base_game_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Fixture::new();
+        let uid = owner().unwrap();
+        let id = "ADDON0000001-0123456789abcdef";
+        let root = Dir::open(&f.data).unwrap().child("content").unwrap().child(&content_key(f.game["id"].as_str().unwrap(), &f.base)).unwrap();
+        let stage = root.child(&format!("stage-{id}")).unwrap();
+        f.payload(&stage);
+        let checkpoint = stage.path.join(".nexus-streaming-v1.jsonl");
+        fs::write(&checkpoint, b"{\"schema\":1}\n").unwrap();
+        fs::set_permissions(&checkpoint, fs::Permissions::from_mode(0o600)).unwrap();
+        let info = stage.fd.metadata().unwrap();
+        let data_meta = f.data.metadata().unwrap();
+        let row = json!({
+            "schema":1,"kind":"imported-content","id":id,"game":signature(&f.game),
+            "dataRoot":f.data,"rootDevice":data_meta.dev(),"rootInode":data_meta.ino(),
+            "stage":format!("stage-{id}"),"device":info.dev(),"inode":info.ino(),
+            "productId":ADDON,"metadata":{"productId":ADDON,"contentId":CONTENT,
+                "packageFamilyName":"Fixture.Content_pub","parentProductId":BASE,"title":"Fixture content"},
+            "market":"CZ","bytes":0,"accountSha256":"0".repeat(64),"state":"prepared"
+        });
+        let profile = profile_directory(&f.profile, uid).unwrap();
+        let mut file = tempfile::NamedTempFile::new_in(beneath(&profile)).unwrap();
+        file.write_all(&serde_json::to_vec(&row).unwrap()).unwrap();
+        file.persist(beneath(&profile).join(format!("rust-import-content-{id}.json"))).unwrap();
+        fs::set_permissions(&f.base, fs::Permissions::from_mode(0o775)).unwrap();
+        let rows = projection(&f.profile, &profile, &[f.game.clone()]).unwrap();
+        assert_eq!(rows[0]["status"], "paused");
+        assert_eq!(rows[0]["canResumeRecovered"], true);
+        assert_eq!(rows[0]["committed"], false);
+    }
+
+    #[test]
     #[ignore="explicit real downloaded stage validation, no redownload, marker or publication"]
     fn live_imported_content_existing_stage_validation(){let profile=PathBuf::from(std::env::var_os("NEXUS_CONTENT_ADMISSION_PROFILE").unwrap());let id=std::env::var("NEXUS_CONTENT_ADMISSION_GAME").unwrap();let product=std::env::var("NEXUS_CONTENT_ADMISSION_PRODUCT").unwrap();let path=PathBuf::from(std::env::var_os("NEXUS_CONTENT_EXISTING_STAGE").unwrap());let before=snapshot(&profile).unwrap();let prepared=Reservation::capture(&profile,&id,&product,before["settings"]["market"].as_str().unwrap_or("neutral")).unwrap().admit(None).unwrap();let expected=prepared.binding.root.path.join("content").join(content_key(&id,&prepared.binding.base.path));assert_eq!(path.parent(),Some(expected.as_path()));let stage=Dir::open(&path).unwrap();crate::core_content_files::verify_staged(&prepared.binding.base.fd,&stage.fd,owner().unwrap(),prepared.binding.game["storeId"].as_str().unwrap(),&product,prepared.metadata["packageFamilyName"].as_str().unwrap()).unwrap();assert!(!expected.join(&product).exists());assert!(!path.join(".nexus-content-complete.json").exists());let after=snapshot(&profile).unwrap();assert_eq!(before["games"],after["games"]);assert_eq!(before["settings"],after["settings"]);eprintln!("[import-content-existing] genuine-license=true full-runtime-payload=verified optional-Windows-registration-only=true marker-created=false published=false redownload=false");}
 
