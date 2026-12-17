@@ -243,6 +243,17 @@ fn preview_directory(profile: &Path, owner: u32) -> Result<File, RpcError> {
     Ok(dir)
 }
 
+fn install_products<'a>(offer: &'a str, plan: &'a Value) -> Vec<&'a str> {
+    let mut ids = vec![offer];
+    for id in plan["choices"].as_array().into_iter().flatten()
+        .filter_map(|row| row["productId"].as_str().filter(|id| rights::product_id(id)))
+    {
+        if ids.len() == 32 { break; }
+        if !ids.contains(&id) { ids.push(id); }
+    }
+    ids
+}
+
 pub(super) fn read(
     profile: &Path,
     configured: &str,
@@ -254,9 +265,9 @@ pub(super) fn read(
     let lease = preview_directory(profile, owner)?;
     lease.try_lock().map_err(|_| PROFILE_BUSY)?;
     let binary = core_account::cli(owner).map_err(|_| RESOLVER)?;
-    let proof = rights::library_proof_locked(profile, configured, &binary).map_err(access_error)?;
-    let plan = build_plan(profile, offer, &proof, &lease, owner,
-        || core_package_plan::resolve_pinned(offer, &market, &binary).map_err(|_| RESOLVER),
+    let plan = core_package_plan::resolve_pinned(offer, &market, &binary).map_err(|_| RESOLVER)?;
+    let proof = rights::store_install_library_locked(profile, configured, &binary, &install_products(offer, &plan)).map_err(access_error)?;
+    let plan = build_plan(profile, offer, &proof, &lease, owner, plan,
         |_| {
             let current = core_account::status(profile).map_err(|_| STALE)?;
             if current["stored"] != true || current["username"].as_str() != Some(&proof.account) {
@@ -276,7 +287,7 @@ pub(super) fn read(
 
 fn build_plan(
     profile: &Path, offer: &str, proof: &LibraryProof, profile_dir: &File, owner: u32,
-    resolve: impl FnOnce() -> Result<Value, RpcError>,
+    mut plan: Value,
     check_current: impl Fn(bool) -> Result<(), RpcError>,
 ) -> Result<Value, RpcError> {
     let now=Utc::now();
@@ -285,7 +296,6 @@ fn build_plan(
         let mut members=crate::core_library::bundles::resolve(proof,&[offer],None,now,crate::core_library::catalog_metadata).map_err(|_|RESOLVER)?;
         Some(members.remove(offer).ok_or(DENIED)?)
     }else{None};
-    let mut plan = resolve()?;
     let mut members=std::collections::HashMap::new();
     if let Some(member)=member {members.insert(offer.to_owned(),member);}
     else if proof.purchased_roots.contains_key(offer) {
@@ -424,17 +434,19 @@ fn observe(profile: &Path, configured: &str, market: &str, offer: &str, io: &Pre
         Ok(())
     };
     check_scope()?;
+    let plan = io.local(|| {
+        let binary = core_account::cli(owner).map_err(|_| RESOLVER)?;
+        core_package_plan::resolve_pinned_until_cancelled(offer, market, &binary, || io.cancelled())
+            .map_err(|_| RESOLVER)
+    })?;
+    check_scope()?;
     let (proof, binding) = io.local(|| {
-        rights::display_proof(profile, configured, allow_renewal, || io.cancelled()).map_err(|error| {
+        rights::store_display_proof(profile, configured, &install_products(offer, &plan), allow_renewal, || io.cancelled()).map_err(|error| {
             if error == VerifyError::ProfileBusy { OBSERVE_LICENSE_BUSY } else { access_error(error) }
         })
     })?;
     let binding = binding.ok_or(STALE)?;
-    let value = build_plan(profile, offer, &proof, &dir, owner, || io.local(|| {
-        let binary = core_account::cli(owner).map_err(|_| RESOLVER)?;
-        core_package_plan::resolve_pinned_until_cancelled(offer, market, &binary, || io.cancelled())
-            .map_err(|_| RESOLVER)
-    }), |final_check| {
+    let value = build_plan(profile, offer, &proof, &dir, owner, plan, |final_check| {
         if final_check {
             io.local(|| {
                 rights::display_account_current(profile, &proof.account, Some(&binding), || io.cancelled())
@@ -453,6 +465,12 @@ mod tests {
     const OFFER: &str = "AAA000000001";
     const BASE: &str = "AAA000000002";
     const OTHER: &str = "AAA000000003";
+
+    #[test]
+    fn targeted_preview_checks_offer_and_resolved_base() {
+        let plan = json!({"choices":[{"productId":BASE},{"productId":BASE},{"productId":OFFER},{"productId":"invalid"}]});
+        assert_eq!(install_products(OFFER, &plan), vec![OFFER, BASE]);
+    }
 
     #[test]
     fn fresh_preview_during_play_enqueues_only_the_checked_selection_under_a_held_lease() {

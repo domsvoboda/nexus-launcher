@@ -300,12 +300,12 @@ impl LibraryJobs {
         let configured = market.to_owned();
         self.spawn_access(id, market, move |io| {
             let scope = ProfileScope::capture(&profile);
+            let ids = ids.iter().map(String::as_str).collect::<Vec<_>>();
             let result = (|| {
-                let (proof, binding) = io.local(|| core_entitlements::library_display_proof(&profile, &configured, || io.cancelled()).map_err(LibraryError::Verify))?;
+                let (proof, binding) = io.local(|| core_entitlements::store_display_proof(&profile, &configured, &ids, true, || io.cancelled()).map_err(LibraryError::Verify))?;
                 if scope.as_ref().is_none_or(|scope| !scope.market_current(&profile, &configured)) {
                     return Err(LibraryError::Expired);
                 }
-                let ids = ids.iter().map(String::as_str).collect::<Vec<_>>();
                 io.check()?;
                 let result = core_entitlements::project_store_access(&proof, &configured, &ids, chrono::Utc::now());
                 io.local(|| {

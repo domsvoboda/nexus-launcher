@@ -367,7 +367,7 @@ impl Prepared {
             access.map_err(|_|io::Error::new(io::ErrorKind::InvalidData,crate::core_content_license::Failure::StoreAccessUnverified))?
         }else{
             if addons.len()>32{return Err(invalid("Too many selected add-ons"));}
-            let proof=crate::core_entitlements::library_proof_locked(profile,market,&binary).map_err(|_|invalid("Store access could not be verified"))?;
+            let proof=crate::core_entitlements::store_install_library_locked(profile,market,&binary,&[offer,&base]).map_err(|_|invalid("Store access could not be verified"))?;
             let access=|id:&str|proof.entries.get(id).filter(|(kind,until)|matches!(*kind,"owned"|"gamepass")&&*until>Utc::now()).map(|(_,until)|*until).ok_or_else(||invalid("The selected content needs current Store access"));
             let mut expires=proof.expiry.min(access(offer)?).min(access(&base)?);
             let mut seen=std::collections::HashSet::new();
