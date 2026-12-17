@@ -70,6 +70,10 @@ pub(crate) fn inspect(path: &Path) -> io::Result<Value> {
     }
     let path = path.canonicalize()?;
     let root = directory(&path)?;
+    inspect_opened(&path, &root)
+}
+
+pub(crate) fn inspect_opened(path: &Path, root: &File) -> io::Result<Value> {
     let info = root.metadata()?;
     let owner = fs::metadata("/proc/self")?.uid();
     if !owned_game_data(&info, owner) {
@@ -77,8 +81,8 @@ pub(crate) fn inspect(path: &Path) -> io::Result<Value> {
             "The selected game directory is unavailable or unsafe",
         ));
     }
-    let game_raw = xml(&root, "MicrosoftGame.config")?;
-    let appx_raw = xml(&root, "appxmanifest.xml")?;
+    let game_raw = xml(root, "MicrosoftGame.config")?;
+    let appx_raw = xml(root, "appxmanifest.xml")?;
     if game_raw.is_none() && appx_raw.is_none() {
         return Err(invalid(
             "Choose a folder containing MicrosoftGame.config or appxmanifest.xml",
@@ -129,6 +133,12 @@ pub(crate) fn inspect(path: &Path) -> io::Result<Value> {
         });
     let publisher = attribute("ShellVisuals", "PublisherDisplayName")
         .or_else(|| appx_text("PublisherDisplayName"));
+    let package_name = attribute("Identity", "Name").or_else(|| {
+        appx.as_ref().and_then(|doc| {
+            let identity = doc.root_element().children().find(|node| node.has_tag_name("Identity"))?;
+            text(identity.attribute("Name"), 512)
+        })
+    });
     let store = game
         .as_ref()
         .and_then(|doc| {
@@ -146,7 +156,7 @@ pub(crate) fn inspect(path: &Path) -> io::Result<Value> {
                 && n.attribute("IsDevOnly") != Some("true")
         }) {
             if let Some(name) = node.attribute("Name") {
-                if let Some(actual) = executable(&root, name)? {
+                if let Some(actual) = executable(root, name)? {
                     selected = Some(actual);
                     break;
                 }
@@ -157,7 +167,7 @@ pub(crate) fn inspect(path: &Path) -> io::Result<Value> {
         if let Some(appx) = &appx {
             for node in appx.descendants().filter(|n| n.has_tag_name("Application")) {
                 if let Some(name) = node.attribute("Executable") {
-                    if let Some(actual) = executable(&root, name)? {
+                if let Some(actual) = executable(root, name)? {
                         selected = Some(actual);
                         break;
                     }
@@ -165,9 +175,9 @@ pub(crate) fn inspect(path: &Path) -> io::Result<Value> {
             }
         }
     }
-    let final_container = regular(&root, ".xodus-streaming.msixvc", u64::MAX).is_ok();
-    let temporary = regular(&root, ".xodus-streaming-tmp.msixvc", u64::MAX).is_ok();
-    let interrupted = match fs::symlink_metadata(beneath(&root).join(".nexus-update-incomplete-v1"))
+    let final_container = regular(root, ".xodus-streaming.msixvc", u64::MAX).is_ok();
+    let temporary = regular(root, ".xodus-streaming-tmp.msixvc", u64::MAX).is_ok();
+    let interrupted = match fs::symlink_metadata(beneath(root).join(".nexus-update-incomplete-v1"))
     {
         Ok(_) => true,
         Err(error) if error.kind() == io::ErrorKind::NotFound => false,
@@ -194,11 +204,11 @@ pub(crate) fn inspect(path: &Path) -> io::Result<Value> {
         None
     };
     let id = format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()))[..16].to_owned();
-    Ok(
-        json!({"id":id,"title":title,"path":path,"storeId":store,"publisher":publisher,"executable":selected,
-        "packageName":attribute("Identity","Name"),"installedVersion":attribute("Identity","Version"),"installState":phase,"installMessage":message,
-        "origin":"import","importIdentity":{"device":info.dev(),"inode":info.ino()}}),
-    )
+    let mut game = json!({"id":id,"title":title,"path":path,"storeId":store,"publisher":publisher,"executable":selected,
+        "packageName":package_name,"installedVersion":attribute("Identity","Version"),"installState":phase,"installMessage":message,
+        "origin":"import","importIdentity":{"device":info.dev(),"inode":info.ino()}});
+    if interrupted { game["updateIncomplete"] = true.into(); }
+    Ok(game)
 }
 pub(crate) fn save(profile: &File, state: &Value) -> io::Result<()> {
     let bytes = serde_json::to_vec(state).map_err(|_| invalid("Invalid saved library"))?;
@@ -405,6 +415,11 @@ fn register_row(dir:&File,owner:u32,mut game:Value,local_only:bool)->io::Result<
         }
         // Runtime/prefix identities and user choices are not replaced by a rescan.
         carry_preferences(old, &mut game);
+        if same_import(old, &game) && old["importIdentity"].is_object() {
+            // Existing hide records and installed add-ons still refer to this
+            // historical registration token, not to the current mount.
+            game["importIdentity"] = old["importIdentity"].clone();
+        }
         if local_only && ["storeId","packageName"].iter().all(|key| old[*key]==game[*key]) {
             for key in ["coverUrl","heroUrl"] {if let Some(value)=old.get(key) {game[key]=value.clone();}}
         }
@@ -431,7 +446,9 @@ pub(crate) fn refresh_after_update(dir: &File, owner: u32, captured: &Value, fre
     let mut state = read_state(dir, owner)?;
     let saved = state["games"].as_array_mut().and_then(|rows| rows.iter_mut().find(|g| g["id"] == captured["id"]))
         .ok_or_else(|| invalid("The updated import is no longer registered"))?;
-    if ["id","path","origin","importIdentity","storeId"].iter().any(|key| saved[*key] != fresh[*key]) { return Err(invalid("The updated import identity changed")); }
+    if ["id","path","origin","storeId"].iter().any(|key| saved[*key] != fresh[*key])
+        || saved["importIdentity"] != captured["importIdentity"]
+    { return Err(invalid("The updated import identity changed")); }
     for key in ["installedVersion","installState","installMessage","packageName"] { saved[key] = fresh[key].clone(); }
     saved["executable"] = fresh["executable"].clone();
     save(dir, &state)
@@ -465,10 +482,24 @@ fn imported_update_and_play_history_both_persist_under_shared_profile_lease() {
     assert_eq!(state["games"][0]["installedVersion"],"2.0.0.0");
     assert!(state["gamePreferences"]["other-game"]["lastPlayed"].is_string());
 }
+/// A saved import names the game at its canonical path, not a Linux mount.
+pub(crate) fn same_import(saved: &Value, actual: &Value) -> bool {
+    if saved["path"] != actual["path"] {
+        return false;
+    }
+    let named = ["storeId", "packageName"];
+    if named.iter().any(|&key| saved[key].is_string()) {
+        return named.iter().all(|&key| saved[key].is_null() || saved[key] == actual[key]);
+    }
+    // Older rows without any saved manifest ID cannot identify a game across
+    // mounts. Keep their existing behavior until the user imports it again.
+    saved["importIdentity"].is_object() && saved["importIdentity"] == actual["importIdentity"]
+}
+
 /// An externally completed update may replace the version, but not the
-/// registered directory, game identity or executable used for launch.
+/// registered game or executable used for launch.
 pub(crate) fn same_launch_identity(saved: &Value, actual: &Value) -> bool {
-    if ["id","path","storeId","executable","packageName","importIdentity"].iter().any(|key|actual[*key]!=saved[*key]) {
+    if !same_import(saved, actual) || actual["id"] != saved["id"] || actual["executable"] != saved["executable"] {
         return false;
     }
     actual["installedVersion"] == saved["installedVersion"] || (
@@ -493,32 +524,20 @@ pub(crate) fn project(saved: &Value) -> Option<Value> {
     if crate::core_saved_accounts::license_account(&row["licenseAccount"]).is_none() {
         row.as_object_mut()?.remove("licenseAccount");
     }
-    let owner = fs::metadata("/proc/self").ok()?.uid();
-    let available = directory(path)
-        .and_then(|dir| dir.metadata())
-        .is_ok_and(|info| {
-            owned_game_data(&info, owner)
-                && Some(info.dev()) == saved["importIdentity"]["device"].as_u64()
-                && Some(info.ino()) == saved["importIdentity"]["inode"].as_u64()
-        });
-    if available && fs::symlink_metadata(path.join(".nexus-update-incomplete-v1")).is_ok() {
-        row["updateIncomplete"] = true.into();
-        row["installState"] = "incomplete".into();
-        row["installMessage"] =
-            "An update was interrupted. Resume the update before playing.".into();
-    }
-    if available && saved["installState"]=="ready" && row["installState"]=="ready" {
-        if let Ok(actual)=inspect(path) {
-            if actual["installState"]=="ready" && same_launch_identity(saved,&actual) {
-                row["installedVersion"]=actual["installedVersion"].clone();
-            }
-        }
-    }
-    if !available {
+    let Some(actual) = inspect(path).ok().filter(|actual| same_import(saved, actual)) else {
         row["installState"] = "missing".into();
         row["installMessage"] =
-            "The registered game directory is not available. No files were moved or removed."
-                .into();
+            "The registered game directory is not available. No files were moved or removed.".into();
+        return Some(row);
+    };
+    if actual["updateIncomplete"] == true {
+        row["updateIncomplete"] = true.into();
+    }
+    if actual["installState"] != "ready" {
+        row["installState"] = actual["installState"].clone();
+        row["installMessage"] = actual["installMessage"].clone();
+    } else if saved["installState"] == "ready" && same_launch_identity(saved, &actual) {
+        row["installedVersion"] = actual["installedVersion"].clone();
     }
     Some(row)
 }
@@ -526,6 +545,57 @@ pub(crate) fn project(saved: &Value) -> Option<Value> {
 #[cfg(test)]
 mod executable_lookup_tests {
     use super::*;
+
+    #[test]
+    fn saved_import_is_resolved_by_path_and_manifest_not_saved_device_or_inode() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path();
+        let config = path.join("MicrosoftGame.config");
+        let manifest = |package| format!(r#"<Game><Identity Name="{package}" Version="1.0.0.0"/><StoreId>AAA000000001</StoreId><ExecutableList><Executable TargetDeviceFamily="PC" Name="Game.exe"/></ExecutableList></Game>"#);
+        fs::write(&config, manifest("Fixture.Original")).unwrap();
+        fs::write(path.join("Game.exe"), b"MZ inert fixture").unwrap();
+        fs::write(path.join(".xodus-streaming.msixvc"), b"fixture").unwrap();
+        let mut saved = inspect(path).unwrap();
+        let info = path.metadata().unwrap();
+        saved["importIdentity"] = json!({"device":info.dev().wrapping_add(1),"inode":info.ino().wrapping_add(1)});
+        saved["runtimePrefixIdentity"] = json!({"layout":"game"});
+
+        let observed = project(&saved).unwrap();
+        assert_eq!(observed["installState"], "ready");
+        for key in ["id", "path", "runtimePrefixIdentity", "importIdentity"] {
+            assert_eq!(observed[key], saved[key]);
+        }
+        assert!(crate::core_play::game_path(path, &observed).is_ok());
+
+        fs::write(&config, manifest("Fixture.Other")).unwrap();
+        assert_eq!(project(&saved).unwrap()["installState"], "missing");
+        assert!(crate::core_play::game_path(path, &saved).is_err());
+        // The folder and its live inode never changed; only the game did.
+        assert_eq!(path.metadata().unwrap().ino(), info.ino());
+    }
+
+    #[test]
+    fn appx_only_import_uses_its_package_name_and_keeps_legacy_imports_browsable() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path();
+        let manifest = path.join("appxmanifest.xml");
+        fs::write(&manifest, br#"<Package><Identity Name="Fixture.Appx"/></Package>"#).unwrap();
+        let current = inspect(path).unwrap();
+        assert_eq!(current["packageName"], "Fixture.Appx");
+        assert_eq!(current["installState"], "imported");
+        let mut legacy = current.clone();
+        legacy["packageName"] = Value::Null;
+        assert!(crate::core_folders::game(path, &legacy).is_ok());
+        let info = path.metadata().unwrap();
+        legacy["importIdentity"]["device"] = info.dev().wrapping_add(1).into();
+        assert!(!same_import(&legacy, &current));
+        let mut registered = current.clone();
+        registered["importIdentity"] = legacy["importIdentity"].clone();
+        assert!(same_import(&registered, &current));
+
+        fs::write(&manifest, br#"<Package><Identity Name="Fixture.Other"/></Package>"#).unwrap();
+        assert_eq!(project(&registered).unwrap()["installState"], "missing");
+    }
 
     #[test]
     fn local_registration_uses_only_disjoint_paths_under_a_live_download_lease() {

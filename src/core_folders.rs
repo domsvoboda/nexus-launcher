@@ -44,16 +44,13 @@ pub(crate) fn game(profile: &Path, game: &Value) -> io::Result<Value> {
     }
     if game["origin"] == "import" {
         let dir = directory(path)?;
-        let info = dir.metadata()?;
-        if game["importIdentity"]["device"].as_u64() != Some(info.dev())
-            || game["importIdentity"]["inode"].as_u64() != Some(info.ino())
-        {
+        let actual = crate::core_import::inspect_opened(path, &dir)?;
+        if !crate::core_import::same_import(game, &actual) {
             return Err(invalid(
                 "The imported game folder was replaced. Reimport it before browsing.",
             ));
         }
-        // Browsing damaged or incomplete files is useful and does not execute
-        // them. Require the captured directory, not a ready executable.
+        // Browsing an incomplete game does not require a ready executable.
         projection(id, path, &dir)
     } else {
         let (actual, dir) = crate::core_install_state::folder(profile, id)?;

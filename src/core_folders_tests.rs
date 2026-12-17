@@ -23,13 +23,15 @@ fn runtime_folder_uses_only_the_saved_canonical_directory() {
 }
 
 #[test]
-fn folder_import_keeps_directory_identity_even_when_payload_is_incomplete() {
+fn folder_import_uses_manifest_identity_even_when_payload_is_incomplete() {
     let (_root, profile) = profile();
     let path = profile.join("incomplete-game");
     fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+    fs::write(path.join("MicrosoftGame.config"), br#"<Game><Identity Name="Fixture.Incomplete"/></Game>"#).unwrap();
     fs::write(path.join("original.sav"), b"preserve fixture progress").unwrap();
     let info = fs::metadata(&path).unwrap();
-    let game = json!({"id":"0123456789abcdef","origin":"import","path":path,"installState":"incomplete","importIdentity":{"device":info.dev(),"inode":info.ino()}});
+    let mut game = crate::core_import::inspect(&path).unwrap();
+    game["importIdentity"] = json!({"device":info.dev().wrapping_add(1),"inode":info.ino().wrapping_add(1)});
     let before = game.clone();
     let result = game_folder(&profile, &game);
     assert_eq!(result["folder"], json!(path));
@@ -45,22 +47,21 @@ fn game_folder(profile: &Path, value: &Value) -> Value {
     super::game(profile, value).unwrap()
 }
 #[test]
-fn folder_import_rejects_replaced_directory_symlink_and_unknown_identity() {
+fn folder_import_rejects_a_different_game_symlink_and_missing_manifest() {
     let (_root, profile) = profile();
     let path = profile.join("original-game");
     fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
-    let info = fs::metadata(&path).unwrap();
-    let mut game = json!({"id":"0123456789abcdef","origin":"import","path":path,"importIdentity":{"device":info.dev(),"inode":info.ino()}});
+    fs::write(path.join("MicrosoftGame.config"), br#"<Game><Identity Name="Fixture.Original"/></Game>"#).unwrap();
+    let mut game = crate::core_import::inspect(&path).unwrap();
     let backup = profile.join("kept-game");
     fs::rename(&path, &backup).unwrap();
     fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
     assert!(super::game(&profile, &game).is_err());
+    fs::write(path.join("MicrosoftGame.config"), br#"<Game><Identity Name="Fixture.Other"/></Game>"#).unwrap();
+    assert!(super::game(&profile, &game).is_err());
     let linked = profile.join("linked-game");
     symlink(&backup, &linked).unwrap();
     game["path"] = json!(linked);
-    assert!(super::game(&profile, &game).is_err());
-    game["path"] = json!(backup);
-    game["importIdentity"] = Value::Null;
     assert!(super::game(&profile, &game).is_err());
 }
 #[test]

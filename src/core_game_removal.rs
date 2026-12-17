@@ -444,7 +444,7 @@ fn reviewed_folder(path:PathBuf,folder:File,owner:u32)->io::Result<FolderReview>
 fn imported_folder(profile:&Path,game:&Value)->io::Result<FolderReview> {
     let path=absolute(&game["path"]).ok_or_else(||invalid("The imported installation has no folder"))?.to_owned();
     let inspected=crate::core_import::inspect(&path)?;
-    if ["id","path","importIdentity","storeId","packageName"].iter().any(|key|inspected[*key]!=game[*key]) {
+    if inspected["id"]!=game["id"] || !crate::core_import::same_import(game,&inspected) {
         return Err(invalid("The imported game folder or manifest changed. Reimport it before deleting."));
     }
     let state=crate::core::snapshot_including_hidden(profile)?;
@@ -459,7 +459,7 @@ fn imported_folder(profile:&Path,game:&Value)->io::Result<FolderReview> {
     let owner=fs::metadata("/proc/self")?.uid();
     let folder=descend(crate::core::directory(Path::new("/"))?,path.strip_prefix("/").map_err(|_|invalid("Invalid folder"))?,None)?;
     let info=folder.metadata()?;
-    if game["importIdentity"]["device"]!=info.dev() || game["importIdentity"]["inode"]!=info.ino() {return Err(invalid("The imported game folder changed"));}
+    if inspected["importIdentity"]["device"]!=info.dev() || inspected["importIdentity"]["inode"]!=info.ino() {return Err(invalid("The imported game folder changed"));}
     reviewed_folder(path,folder,owner)
 }
 impl FolderReview {
