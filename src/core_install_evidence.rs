@@ -1,7 +1,7 @@
 //! Optional file provenance for a fresh, successful streaming install. The
 //! pinned SDK journal names package outputs; an ordinary directory scan never
 //! grants provenance to later files, saves, or mods.
-use crate::core::{beneath, descend, invalid};
+use crate::core::{beneath, descend, descend_game_data, invalid, GAME_DATA_FORBIDDEN};
 use nix::fcntl::OFlag;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -23,6 +23,28 @@ const JOURNAL_LIMIT: u64 = 64 * 1024 * 1024;
 const FILE_LIMIT: usize = 120_000;
 const TAIL_LIMIT: usize = 256 * 1024 * 1024;
 const TAIL: usize = 65_536;
+
+#[derive(Clone, Copy)]
+enum Policy {
+    GameData,
+    Private,
+}
+
+impl Policy {
+    fn parent(self, root: &File, relative: &Path, owner: u32) -> io::Result<File> {
+        match self {
+            Self::GameData => descend_game_data(root.try_clone()?, relative, owner),
+            Self::Private => descend(root.try_clone()?, relative, Some(owner)),
+        }
+    }
+
+    fn forbidden(self) -> u32 {
+        match self {
+            Self::GameData => GAME_DATA_FORBIDDEN,
+            Self::Private => 0o022,
+        }
+    }
+}
 
 pub(crate) fn mount_id(file: &File) -> io::Result<u64> {
     let mut data = String::new();
@@ -58,13 +80,9 @@ impl Stamp {
         }
     }
 }
-fn owned_file(root: &File, name: &str, owner: u32, mount: u64) -> io::Result<File> {
+fn owned_file(root: &File, name: &str, owner: u32, mount: u64, policy: Policy) -> io::Result<File> {
     let path = Path::new(name);
-    let parent = descend(
-        root.try_clone()?,
-        path.parent().unwrap_or(Path::new("")),
-        Some(owner),
-    )?;
+    let parent = policy.parent(root, path.parent().unwrap_or(Path::new("")), owner)?;
     if mount_id(&parent)? != mount {
         return Err(invalid("Package output crosses a mount boundary"));
     }
@@ -78,7 +96,7 @@ fn owned_file(root: &File, name: &str, owner: u32, mount: u64) -> io::Result<Fil
     let info = file.metadata()?;
     if !info.is_file()
         || info.uid() != owner
-        || info.mode() & 0o022 != 0
+        || info.mode() & policy.forbidden() != 0
         || info.nlink() != 1
         || mount_id(&file)? != mount
     {
@@ -185,11 +203,12 @@ fn inspect(
     owner: u32,
     executable: &str,
     verify_tails: bool,
+    policy: Policy,
 ) -> io::Result<Inspection> {
     let until = Instant::now() + Duration::from_secs(5);
     let mount = mount_id(root)?;
     let root_stamp = Stamp::read(&root.metadata()?);
-    let mut journal = owned_file(root, JOURNAL, owner, mount)?;
+    let mut journal = owned_file(root, JOURNAL, owner, mount, policy)?;
     let journal_stamp = Stamp::read(&journal.metadata()?);
     let (rows, checkpoint_sha) = checkpoint(&mut journal, until)?;
     if !rows.contains_key(executable) {
@@ -197,7 +216,7 @@ fn inspect(
             "The SDK checkpoint does not include the installed executable",
         ));
     }
-    let container = owned_file(root, CONTAINER, owner, mount)?;
+    let container = owned_file(root, CONTAINER, owner, mount, policy)?;
     let container_stamp = Stamp::read(&container.metadata()?);
     if container_stamp.len == 0 {
         return Err(invalid("The SDK package container is missing"));
@@ -223,7 +242,7 @@ fn inspect(
         if Instant::now() >= until {
             return Err(invalid("The package output review limit was reached"));
         }
-        let mut file = owned_file(root, name, owner, mount)?;
+        let mut file = owned_file(root, name, owner, mount, policy)?;
         let stamp = Stamp::read(&file.metadata()?);
         // Ciphertext keeps the final 4 KiB page, while the checkpoint counts
         // logical bytes. Both layouts use the same logical tail hash.
@@ -270,13 +289,13 @@ fn inspect(
 }
 
 pub(crate) fn capture(root: &File, owner: u32, executable: &str) -> io::Result<Value> {
-    inspect(root, owner, executable, true).map(|current| current.proof)
+    inspect(root, owner, executable, true, Policy::GameData).map(|current| current.proof)
 }
 pub(crate) fn matches_receipt(root: &File, owner: u32, executable: &str, saved: &Value) -> bool {
     saved["schema"] == 1
         && hex(&saved["checkpointSha256"]).is_some()
         && hex(&saved["fileStampSha256"]).is_some()
-        && inspect(root, owner, executable, false).is_ok_and(|current| current.proof == *saved)
+        && inspect(root, owner, executable, false, Policy::GameData).is_ok_and(|current| current.proof == *saved)
 }
 
 pub(crate) fn trash_files(
@@ -291,7 +310,7 @@ pub(crate) fn trash_files(
             "This installation has no verified package file record",
         ));
     }
-    let current = inspect(root, owner, executable, verify_tails)?;
+    let current = inspect(root, owner, executable, verify_tails, Policy::Private)?;
     if current.proof != *saved {
         return Err(invalid("The installed package changed since installation"));
     }
@@ -402,6 +421,30 @@ mod tests {
         .unwrap();
         assert!(capture(&game, owner, EXE).is_err());
         fs::write(path.join(JOURNAL), row(EXE, PAYLOAD) + &row(EXE, b"")).unwrap();
+        assert!(capture(&game, owner, EXE).is_err());
+    }
+
+    #[test]
+    fn install_evidence_allows_owned_group_write_but_deletion_verification_stays_strict() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_root, profile, path) = setup();
+        let dir = crate::core::directory(&profile).unwrap();
+        let owner = dir.metadata().unwrap().uid();
+        write_payload(&path);
+        let nested = path.join("Nested");
+        fs::create_dir(&nested).unwrap();
+        fs::write(nested.join("extra.bin"), b"nested").unwrap();
+        let journal = path.join(JOURNAL);
+        let rows = fs::read_to_string(&journal).unwrap();
+        fs::write(&journal, rows + &row("Nested/extra.bin", b"nested")).unwrap();
+        fs::set_permissions(&nested, fs::Permissions::from_mode(0o775)).unwrap();
+        fs::set_permissions(nested.join("extra.bin"), fs::Permissions::from_mode(0o664)).unwrap();
+        fs::set_permissions(path.join(EXE), fs::Permissions::from_mode(0o664)).unwrap();
+        let game = crate::core::directory(&path).unwrap();
+        let proof = capture(&game, owner, EXE).unwrap();
+        assert!(matches_receipt(&game, owner, EXE, &proof));
+        assert!(trash_files(&game, owner, EXE, &proof, true).is_err());
+        fs::set_permissions(nested.join("extra.bin"), fs::Permissions::from_mode(0o666)).unwrap();
         assert!(capture(&game, owner, EXE).is_err());
     }
 }
