@@ -110,7 +110,7 @@ impl Desktop {
         self.seen.push_back(task.to_owned());
         Some((
             lang.text(heading),
-            if event["kind"]=="content" {format!("{game}. {}",lang.text_cs("Restart the game if it is running.","Pokud hra běží, restartuj ji."))}
+            if event["kind"]=="content" {format!("{game}. {}",lang.t("native.restart_the_game_if_it_is_running_25ddf1afef"))}
             else {lang.text(&format!("{game} has finished downloading."))},
         ))
     }

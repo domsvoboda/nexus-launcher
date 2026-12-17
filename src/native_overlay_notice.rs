@@ -29,17 +29,17 @@ pub(super) const REST: Duration = Duration::from_millis(3960);
 // never stretch the choreography.
 const FRAME: Duration = Duration::from_millis(33);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum NoticeKind {
     Message,
     Invitation,
-    Achievement { score: Option<u16>, czech: bool },
+    Achievement { score: Option<u16>, header: String },
 }
 impl NoticeKind {
     // Only an achievement card travels with Pulse B1 and carries a cue.
-    fn pulse(self) -> Option<(Option<u16>, bool)> {
+    fn pulse(&self) -> Option<(Option<u16>, &str)> {
         match self {
-            Self::Achievement { score, czech } => Some((score, czech)),
+            Self::Achievement { score, header } => Some((*score, header)),
             Self::Message | Self::Invitation => None,
         }
     }
@@ -246,13 +246,6 @@ pub(super) fn notice_scene(row: &Notice) -> Result<(Rc<MinimalSoftwareWindow>, N
     Ok((window, view))
 }
 
-pub(super) fn achievement_header(czech: bool) -> &'static str {
-    if czech {
-        "ODEMČENÝ ÚSPĚCH"
-    } else {
-        "ACHIEVEMENT UNLOCKED"
-    }
-}
 // Gamerscore is not localized by the Xbox client either.
 pub(super) fn achievement_score(score: u16) -> String {
     format!("+{score} G")
@@ -261,11 +254,11 @@ pub(super) fn achievement_score(score: u16) -> String {
 pub(super) fn achievement_scene(
     row: &Notice,
     score: Option<u16>,
-    czech: bool,
+    header: &str,
 ) -> Result<(Rc<MinimalSoftwareWindow>, PulseView)> {
     let window = software_window((PULSE_WIDTH, PULSE_HEIGHT))?;
     let view = PulseView::new()?;
-    view.set_header(achievement_header(czech).into());
+    view.set_header(header.into());
     view.set_achievement_title(row.title.as_str().into());
     view.set_description(row.body.as_str().into());
     view.set_picture(row.avatar.as_ref().map(AvatarPixels::image).unwrap_or_default());
@@ -321,8 +314,8 @@ fn run_wayland(control: &NoticeControl, row: &Notice, process: Option<GuideProce
         return Ok(());
     }
     let launch = match row.kind.pulse() {
-        Some((score, czech)) => {
-            let (window, view) = achievement_scene(row, score, czech)?;
+        Some((score, header)) => {
+            let (window, view) = achievement_scene(row, score, header)?;
             let monitor = registry.bounds(selected.as_ref().map(|(id, _)| *id));
             Launch {
                 window,
@@ -626,9 +619,9 @@ mod tests {
     #[test]
     fn achievement_scene_shows_header_score_and_square_art() {
         let (window, view) = achievement_scene(
-            &row(NoticeKind::Achievement { score: Some(50), czech: false }, Some(avatar())),
+            &row(achievement_kind(Some(50), "en"), Some(avatar())),
             Some(50),
-            false,
+            "ACHIEVEMENT UNLOCKED",
         )
         .unwrap();
         window.set_size(PhysicalSize::new(PULSE_WIDTH, PULSE_HEIGHT));
@@ -644,12 +637,9 @@ mod tests {
 
     #[test]
     fn achievement_without_score_or_cover_stays_neutral() {
-        let (_, view) = achievement_scene(
-            &row(NoticeKind::Achievement { score: None, czech: true }, None),
-            None,
-            true,
-        )
-        .unwrap();
+        let row = row(achievement_kind(None, "cs"), None);
+        let (score, header) = row.kind.pulse().unwrap();
+        let (_, view) = achievement_scene(&row, score, header).unwrap();
         assert_eq!(view.get_header(), "ODEMČENÝ ÚSPĚCH");
         assert!(!view.get_score_shown());
         assert_eq!(view.get_score(), "");
@@ -687,9 +677,9 @@ mod tests {
         // Render the real scene at both ends of the slide. Only one
         // software platform may be installed per process, so this test owns it.
         let (window, view) = achievement_scene(
-            &row(NoticeKind::Achievement { score: Some(10), czech: false }, None),
+            &row(achievement_kind(Some(10), "en"), None),
             Some(10),
-            false,
+            "ACHIEVEMENT UNLOCKED",
         )
         .unwrap();
         let size = (PULSE_WIDTH * PULSE_HEIGHT) as usize;
@@ -715,8 +705,8 @@ mod tests {
         assert_eq!(NoticeKind::Message.pulse(), None);
         assert_eq!(NoticeKind::Invitation.pulse(), None);
         assert_eq!(
-            NoticeKind::Achievement { score: Some(15), czech: true }.pulse(),
-            Some((Some(15), true))
+            achievement_kind(Some(15), "cs").pulse(),
+            Some((Some(15), "ODEMČENÝ ÚSPĚCH"))
         );
     }
 
@@ -731,11 +721,18 @@ mod tests {
         assert!(control.presented());
     }
 
+    fn achievement_kind(score: Option<u16>, language: &str) -> NoticeKind {
+        NoticeKind::Achievement {
+            score,
+            header: crate::i18n::t(language, "social.achievement_unlock_header", &[]),
+        }
+    }
+
     #[test]
-    fn notice_kind_stays_copy_and_debug_and_eq() {
-        let kind = NoticeKind::Achievement { score: Some(20), czech: false };
-        let copy = kind;
+    fn notice_kind_clone_keeps_the_localized_header_and_score() {
+        let kind = achievement_kind(Some(20), "en");
+        let copy = kind.clone();
         assert_eq!(kind, copy);
-        assert_eq!(format!("{kind:?}"), "Achievement { score: Some(20), czech: false }");
+        assert_eq!(copy.pulse(), Some((Some(20), "ACHIEVEMENT UNLOCKED")));
     }
 }

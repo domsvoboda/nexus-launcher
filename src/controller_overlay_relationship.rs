@@ -1,7 +1,7 @@
 //! Relationship controls on the mapped Guide profile. Only a verified peer,
 //! current row/confirmation token, and explicit click can reach the shared
 //! account-bound Core relationship writer.
-use super::{overlay_text, Action, App, Controller, Guide, Value, Wire, SEND};
+use super::{Action, App, Controller, Guide, Value, Wire, SEND};
 use crate::{
     controller::relationship_controller::action_label,
     i18n::Lang,
@@ -70,45 +70,33 @@ impl Guide {
             profile.relationship = RelationshipPanel::default();
             return;
         }
-        let (en, cs) = if pane.write.is_some() || busy {
-            ("Updating Xbox…", "Ukládám změnu na Xboxu…")
+        let key = if pane.write.is_some() || busy {
+            "social.updating_xbox_64469d"
         } else if pane.read.is_some() {
-            ("Checking relationship…", "Ověřuji vztah hráčů…")
+            "social.checking_relationship_81080d"
         } else if pane.uncertain {
-            (
-                "Xbox did not confirm the change. Refresh before trying again.",
-                "Xbox změnu nepotvrdil. Nejdřív obnov stav hráče.",
-            )
+            "native.xbox_did_not_confirm_the_change_refresh_65c5ecb618"
         } else if pane.confirmed && pane.failed_read {
-            (
-                "Xbox confirmed the change, but the new status could not be loaded.",
-                "Xbox změnu potvrdil, nový stav se ale nepodařilo načíst.",
-            )
+            "native.xbox_confirmed_the_change_but_the_new_st_1fe90e8bcc"
         } else if pane.failed_read {
-            (
-                "Xbox relationship is unavailable.",
-                "Stav vztahu na Xboxu není dostupný.",
-            )
+            "native.xbox_relationship_is_unavailable_db68eaaeb5"
         } else if pane.state.is_none() {
-            ("Checking relationship…", "Ověřuji vztah hráčů…")
+            "social.checking_relationship_81080d"
         } else if pane.confirmed {
-            ("Xbox confirmed the change.", "Xbox změnu potvrdil.")
+            "native.xbox_confirmed_the_change_d33efccbff"
         } else {
             match pane.state.as_ref() {
-                Some(state) if state.blocked => ("Blocked", "Zablokováno"),
-                Some(state) if state.favorite => ("Friend · Favourite", "Přítel · Oblíbený"),
-                Some(state) if state.friend => ("Friend", "Přítel"),
+                Some(state) if state.blocked => "social.blocked_18f2a0",
+                Some(state) if state.favorite => "native.friend_favourite_783a36e3a0",
+                Some(state) if state.friend => "social.friend_acd8f6",
                 Some(state) if state.request == Request::Incoming => {
-                    ("Incoming friend request", "Příchozí žádost o přátelství")
+                    "native.incoming_friend_request_a036917ab1"
                 }
                 Some(state) if state.request == Request::Outgoing => {
-                    ("Friend request sent", "Žádost o přátelství odeslána")
+                    "native.friend_request_sent_60d42f7f27"
                 }
-                Some(state) if state.request == Request::Unknown => (
-                    "Friend request status unavailable.",
-                    "Stav žádosti o přátelství není dostupný.",
-                ),
-                _ => ("", ""),
+                Some(state) if state.request == Request::Unknown => "social.friend_request_status_unavailable_45f33b",
+                _ => "",
             }
         };
         let mut choices = if change_enabled
@@ -133,26 +121,20 @@ impl Guide {
         let (confirm_token, confirm_label, confirm_detail) = pane.confirm.map_or_else(
             || (0, String::new(), String::new()),
             |(token, change)| {
-                let (en, cs) = if change == Change::Block {
-                    (
-                        "Xbox will prevent communication and invitations from this player.",
-                        "Xbox zablokuje komunikaci a pozvánky od tohoto hráče.",
-                    )
+                let key = if change == Change::Block {
+                    "native.xbox_will_prevent_communication_and_invi_561fb7a828"
                 } else {
-                    (
-                        "Remove this player from your Xbox friends?",
-                        "Odebrat tohoto hráče z přátel na Xboxu?",
-                    )
+                    "native.remove_this_player_from_your_xbox_friend_daf74fcb6a"
                 };
                 (
                     token,
                     action_label(lang, change),
-                    overlay_text(lang, en, cs),
+                    lang.t(key),
                 )
             },
         );
         let next = RelationshipPanel {
-            status: overlay_text(lang, en, cs),
+            status: lang.t(key),
             choices,
             confirm_token,
             confirm_label,

@@ -1,6 +1,6 @@
 //! Read-only inbox owned by the currently mapped game Guide. Only a unique
 //! supported 1:1 row with a current local token can open a conversation.
-use super::{clean, overlay_text, App, Controller, Guide, Person, Value, Wire};
+use super::{clean, App, Controller, Guide, Person, Value, Wire};
 use crate::{i18n::Lang, native_overlay::InboxRow};
 use std::{
     collections::HashMap,
@@ -61,11 +61,7 @@ impl Guide {
     }
     pub(super) fn show_inbox(&mut self, lang: &Lang) {
         self.panel.inbox.open = true;
-        self.panel.inbox.status = overlay_text(
-            lang,
-            "Loading Xbox conversations…",
-            "Načítám konverzace z Xboxu…",
-        );
+        self.panel.inbox.status = lang.t("native.loading_xbox_conversations_6e7e6aecb1");
         self.inbox.due = Some(Instant::now());
     }
     pub(super) fn retry_inbox(&mut self, lang: &Lang) {
@@ -101,11 +97,7 @@ impl Guide {
     fn inbox_failed(&mut self, lang: &Lang) {
         self.panel.inbox.rows.clear();
         self.inbox.recipients.clear();
-        self.panel.inbox.status = overlay_text(
-            lang,
-            "Xbox conversations could not be loaded.",
-            "Konverzace z Xboxu se nepodařilo načíst.",
-        );
+        self.panel.inbox.status = lang.t("native.xbox_conversations_could_not_be_loaded_d2203bb2ac");
         self.panel.inbox.retry = true;
         self.inbox.due = None;
     }
@@ -160,11 +152,7 @@ impl Guide {
                 })
                 .unwrap_or_default();
             let preview = if token == 0 {
-                overlay_text(
-                    lang,
-                    "This conversation cannot be opened in Guide.",
-                    "Tuto konverzaci nelze otevřít v Guide.",
-                )
+                lang.t("native.this_conversation_cannot_be_opened_in_gu_b828b88b1c")
             } else if row["lastMessage"]["hidden"] == true {
                 lang.t("ui.message_hidden_or_unsupported_d199cb4")
             } else {
@@ -203,11 +191,7 @@ impl Guide {
         self.panel.inbox.status = if self.panel.inbox.rows.is_empty() {
             lang.t("social.no_conversations_in_your_primary_inbox_7a7411")
         } else if rows.len() > 40 {
-            overlay_text(
-                lang,
-                "Showing the first 40 conversations.",
-                "Zobrazuji prvních 40 konverzací.",
-            )
+            lang.t("native.showing_the_first_40_conversations_d4e716a9a4")
         } else {
             String::new()
         };

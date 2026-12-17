@@ -1,6 +1,6 @@
 //! Alternate People views for the owned Guide, using the desktop list contract.
 //! Only displayed, current row tokens can open the exact corresponding profile.
-use super::{clean, overlay_text, Action, App, Controller, Guide, Person, Value, Wire};
+use super::{clean, Action, App, Controller, Guide, Person, Value, Wire};
 use crate::{controller::people_controller::List, i18n::Lang, native_overlay::DirectoryPanel};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -50,7 +50,7 @@ impl Guide {
         self.panel.directory.people.clear();
         self.panel.directory.refresh = false;
         self.panel.directory.status = if self.directory.needs_read {
-            overlay_text(lang, "Loading Xbox people…", "Načítám hráče z Xboxu…")
+            lang.t("native.loading_xbox_people_825ef9d21d")
         } else {
             String::new()
         };
@@ -61,11 +61,7 @@ impl Guide {
         self.reset_directory_read(lang);
     }
     fn directory_failed(&mut self, lang: &Lang) {
-        self.panel.directory.status = overlay_text(
-            lang,
-            "Xbox could not load this list.",
-            "Xbox tento seznam nemohl načíst.",
-        );
+        self.panel.directory.status = lang.t("native.xbox_could_not_load_this_list_e0104a644f");
         self.panel.directory.refresh = true;
     }
     fn directory_result(&mut self, lang: &Lang, rows: &[Value], partial: bool) {
@@ -91,7 +87,7 @@ impl Guide {
                 self.relationship_blocked.insert(peer.to_owned());
             }
             let detail = if blocked {
-                overlay_text(lang, "Blocked", "Zablokováno")
+                lang.t("social.blocked_18f2a0")
             } else {
                 clean(
                     row["reason"]
@@ -113,13 +109,9 @@ impl Guide {
         self.panel.directory.people = people;
         self.panel.directory.refresh = true;
         self.panel.directory.status = if partial || rows.len() > 40 {
-            overlay_text(
-                lang,
-                "Xbox reports that this list is incomplete.",
-                "Xbox hlásí, že seznam není úplný.",
-            )
+            lang.t("native.xbox_reports_that_this_list_is_incomplet_e1679ac2e7")
         } else if self.panel.directory.people.is_empty() {
-            overlay_text(lang, "No players to display.", "Žádní hráči k zobrazení.")
+            lang.t("native.no_players_to_display_c57dee89e1")
         } else {
             String::new()
         };
@@ -239,7 +231,7 @@ pub(super) fn labels(lang: &Lang, available: bool) -> DirectoryPanel {
     DirectoryPanel {
         available,
         labels: List::ALL.into_iter().map(|list| list.label(lang)).collect(),
-        refresh_label: overlay_text(lang, "Refresh", "Obnovit"),
+        refresh_label: lang.t("offline.refresh"),
         ..DirectoryPanel::default()
     }
 }

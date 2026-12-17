@@ -93,16 +93,8 @@ enum Failure {
 impl Failure {
     fn message(self, lang: &crate::i18n::Lang) -> String {
         match self {
-            Self::Open => overlay_text(
-                lang,
-                "Nexus Overlay could not open. Reopen the overlay and try again.",
-                "Nexus Overlay se nepodařilo otevřít. Zkus ho otevřít znovu.",
-            ),
-            Self::Interrupted => overlay_text(
-                lang,
-                "Nexus Overlay closed unexpectedly. Reopen the overlay and try again.",
-                "Nexus Overlay se neočekávaně zavřel. Zkus ho otevřít znovu.",
-            ),
+            Self::Open => lang.t("social.guide_open_failed"),
+            Self::Interrupted => lang.t("social.guide_closed_unexpectedly"),
         }
     }
 }
@@ -255,29 +247,14 @@ enum InviteNote {
 }
 impl InviteNote {
     fn text(self, lang: &crate::i18n::Lang) -> String {
-        let (en, cs) = match self {
-            Self::Sent => (
-                "Xbox accepted the invite. Delivery is not confirmed.",
-                "Xbox přijal pozvánku. Doručení není potvrzené.",
-            ),
-            Self::NotJoinable => (
-                "Xbox did not confirm the invite. Nexus could not verify whether the lobby is joinable through Xbox.",
-                "Xbox pozvánku nepotvrdil. Nexusu se nepodařilo ověřit, jestli se k lobby dá připojit přes Xbox.",
-            ),
-            Self::Failed => (
-                "The game could not send the invitation.",
-                "Hře se nepodařilo odeslat pozvánku.",
-            ),
-            Self::Unconfirmed => (
-                "The game did not confirm delivery. Do not resend yet.",
-                "Hra odeslání nepotvrdila. Pozvánku zatím neopakuj.",
-            ),
-            Self::Unavailable => (
-                "The game is no longer ready for invitations.",
-                "Hra už není připravená na pozvánky.",
-            ),
+        let key = match self {
+            Self::Sent => "native.xbox_accepted_the_invite_delivery_is_not_c_dd8ccf270d",
+            Self::NotJoinable => "native.xbox_did_not_confirm_the_invite_nexus_coul_a34a5d008d",
+            Self::Failed => "native.the_game_could_not_send_the_invitation_a6abdda44d",
+            Self::Unconfirmed => "native.the_game_did_not_confirm_delivery_do_not_0681504643",
+            Self::Unavailable => "native.the_game_is_no_longer_ready_for_invitati_dec2d4c585",
         };
-        overlay_text(lang, en, cs)
+        lang.t(key)
     }
 }
 
@@ -345,13 +322,6 @@ fn people_with_limit(
     projection
 }
 
-fn overlay_text(lang: &crate::i18n::Lang, en: &str, cs: &str) -> String {
-    if lang.code().split('-').next() == Some("cs") {
-        cs.to_owned()
-    } else {
-        lang.text(en)
-    }
-}
 
 fn messages(rows: &[Value], peer: &str, lang: &crate::i18n::Lang) -> Vec<Message> {
     let mut sorted: Vec<_> = rows
@@ -361,11 +331,7 @@ fn messages(rows: &[Value], peer: &str, lang: &crate::i18n::Lang) -> Vec<Message
             let when = chrono::DateTime::parse_from_rfc3339(row["timestamp"].as_str()?).ok()?;
             let mine = row["mine"].as_bool()?;
             let text = if row["hidden"].as_bool() == Some(true) {
-                overlay_text(
-                    lang,
-                    "Message hidden by Xbox.",
-                    "Zprávu skryla služba Xbox.",
-                )
+                lang.t("native.message_hidden_by_xbox_c25317a982")
             } else {
                 row["text"]
                     .as_str()?
@@ -579,13 +545,13 @@ impl Controller {
         let lang = &self.lang;
         let panel = Panel {
             heading: lang.t("ui.friends_bd104d1"),
-            close_label: overlay_text(lang, "Back to game", "Zpět do hry"),
+            close_label: lang.t("native.back_to_game_ed25d3fc83"),
             binding: match &self.guide_shortcut.status {
                 crate::platform::guide_shortcut::Status::Active(binding) => binding.clone(),
                 _ => String::new(),
             },
-            summary: overlay_text(lang, "Loading Xbox friends…", "Načítám přátele z Xboxu…"),
-            chat_label: overlay_text(lang, "Messages", "Zprávy"),
+            summary: lang.t("native.loading_xbox_friends_21b39d59d7"),
+            chat_label: lang.t("native.messages_04d7b48339"),
             inbox: crate::native_overlay::InboxPanel {
                 available: self.implemented(inbox::READ),
                 retry_label: lang.t("social.try_again_d8b839"),
@@ -595,22 +561,18 @@ impl Controller {
             directory: directory::labels(lang, self.implemented(directory::METHOD)),
             profile_available: self.implemented(profile::PEOPLE),
             profile_title: lang.t("social.xbox_player_profile_b05c1d"),
-            own_profile_label: overlay_text(lang, "My profile", "Můj profil"),
-            profile_label: overlay_text(lang, "Profile", "Profil"),
-            profile_back_label: overlay_text(lang, "Back", "Zpět"),
+            own_profile_label: lang.t("native.my_profile_271c62fa2d"),
+            profile_label: lang.t("native.profile_d696a35bdd"),
+            profile_back_label: lang.t("native.back_76900f1bfd"),
             profile_retry_label: lang.t("social.try_again_d8b839"),
             profile_history_label: lang.t("social.games_d9dae7"),
-            message_label: overlay_text(lang, "Message", "Napsat"),
+            message_label: lang.t("ui.message_2f77668"),
             invite_label: lang.t("social.invite_to_game_1da866"),
             incoming_title: lang.t("ui.game_invitations_f9a1a45"),
             accept_label: super::game_invite_controller::join_label(lang),
             compose_label: lang.t("social.type_a_message_00cd58"),
             send_label: lang.t("ui.send_f6f4688"),
-            keyboard_unavailable: overlay_text(
-                lang,
-                "This display does not allow typing here.",
-                "Na tomto displeji nelze psát.",
-            ),
+            keyboard_unavailable: lang.t("native.this_display_does_not_allow_typing_here_8f1111d549"),
             chat_available: self.implemented(CONVERSATION) && self.implemented(SEND),
             ..Panel::default()
         };
@@ -784,11 +746,7 @@ impl Controller {
         match request {
             Ok(id) => guide.chat_request = Some((id, token)),
             Err(_) => {
-                guide.panel.chat.as_mut().unwrap().status = overlay_text(
-                    &self.lang,
-                    "Could not load Xbox messages.",
-                    "Zprávy z Xboxu se nepodařilo načíst.",
-                );
+                guide.panel.chat.as_mut().unwrap().status = self.lang.t("native.could_not_load_xbox_messages_d8f5c6665b");
                 guide.worker.show(guide.panel.clone());
             }
         }
@@ -1094,13 +1052,13 @@ impl Controller {
         let status = match phase {
             "connected" => self
                 .lang
-                .text_cs("Connected to Xbox Party", "Připojeno k Xbox Party"),
+                .t("native.connected_to_xbox_party_7b0d960744"),
             "connecting" => self
                 .lang
-                .text_cs("Connecting to Xbox Party…", "Připojuji se k Xbox Party…"),
+                .t("native.connecting_to_xbox_party_bc6afaeea9"),
             "leaving" => self
                 .lang
-                .text_cs("Leaving Xbox Party…", "Opouštím Xbox Party…"),
+                .t("native.leaving_xbox_party_37c48656a3"),
             _ => title.clone(),
         };
         let mut detail = if !guide.party_error.is_empty() {
@@ -1110,39 +1068,27 @@ impl Controller {
         } else if phase == "connected" {
             if view.and_then(|v| v.flag("inviteResult")) == Some(true) {
                 self.lang
-                    .text_cs("Party invitation sent.", "Pozvánka do Party odeslána.")
+                    .t("native.party_invitation_sent_5fe3a73c84")
             } else if view.and_then(|v| v.flag("inviteResult")) == Some(false) {
-                self.lang.text_cs(
-                    "Xbox did not confirm sending the Party invitation.",
-                    "Xbox nepotvrdil odeslání pozvánky do Party.",
-                )
+                self.lang.t("native.xbox_did_not_confirm_sending_the_party_inv_7c4b9a64f8")
             } else if view.is_some_and(|v| v.bool_or("mic", false)) {
                 self.lang
-                    .text_cs("Your microphone is on.", "Mikrofon je zapnutý.")
+                    .t("native.your_microphone_is_on_0a7dbf5df0")
             } else {
                 self.lang
-                    .text_cs("Your microphone is off.", "Mikrofon je vypnutý.")
+                    .t("native.your_microphone_is_off_43a4c483e5")
             }
         } else if self.party_reads.failed[0] {
-            self.lang.text_cs(
-                "Could not check active Xbox parties.",
-                "Aktivní Xbox Party se nepodařilo ověřit.",
-            )
+            self.lang.t("native.could_not_check_active_xbox_parties_66af580d2d")
         } else if !self.party_reads.existing.is_empty() && matches!(phase, "idle" | "error") {
-            self.lang.text_cs(
-                "Leaving an existing Party also disconnects this account on the other device.",
-                "Opuštění existující Party odpojí tento účet i na druhém zařízení.",
-            )
+            self.lang.t("native.leaving_an_existing_party_also_disconnects_97f7b69a02")
         } else {
-            self.lang.text_cs(
-                "Voice starts with your microphone off.",
-                "Hovor začíná s vypnutým mikrofonem.",
-            )
+            self.lang.t("native.voice_starts_with_your_microphone_off_9a35304418")
         };
         let mut buttons = Vec::new();
         if open {
             if guide.party_draft.is_some() {
-                detail.push_str(&format!("\n{}",self.lang.text_cs("Connect here to review the proposed recipient. No invitation has been sent.","Po připojení tady můžeš zkontrolovat navrženého příjemce. Pozvánka zatím neodešla.")));
+                detail.push_str(&format!("\n{}",self.lang.t("native.connect_here_to_review_the_proposed_recipi_2b0bb76189")));
             }
             buttons.extend(crate::ui::paint::party_actions(self, |peer| {
                 guide
@@ -1164,7 +1110,7 @@ impl Controller {
                         key: format!("send-friend:{}", choice.token).into(),
                         label: format!(
                             "{}: {name}",
-                            self.lang.text_cs("Invite to Party", "Pozvat do Party")
+                            self.lang.t("native.invite_to_party_bf1d98350f")
                         )
                         .into(),
                         enabled: self.party_invite_args(&choice.peer).is_some(),
@@ -1174,7 +1120,7 @@ impl Controller {
                         key: format!("cancel-friend:{}", choice.token).into(),
                         label: self
                             .lang
-                            .text_cs("Cancel recipient selection", "Zrušit výběr příjemce")
+                            .t("native.cancel_recipient_selection_e21dc2091a")
                             .into(),
                         enabled: true,
                         ..Default::default()
@@ -1186,7 +1132,7 @@ impl Controller {
                     key: "cancel-draft".into(),
                     label: self
                         .lang
-                        .text_cs("Cancel recipient selection", "Zrušit výběr příjemce")
+                        .t("native.cancel_recipient_selection_e21dc2091a")
                         .into(),
                     enabled: true,
                     ..Default::default()
@@ -1204,7 +1150,7 @@ impl Controller {
                     key: "choose-recipient".into(),
                     label: self
                         .lang
-                        .text_cs("Choose recipient…", "Vybrat příjemce…")
+                        .t("native.choose_recipient_ebd842c1eb")
                         .into(),
                     enabled: true,
                     ..Default::default()
@@ -1212,13 +1158,13 @@ impl Controller {
             }
             buttons.push(crate::generated::PartyAction {
                 key: "refresh".into(),
-                label: self.lang.text_cs("Refresh", "Obnovit").into(),
+                label: self.lang.t("offline.refresh").into(),
                 enabled: !self.party_reads.loading(),
                 ..Default::default()
             });
         }
         let members_title = if buttons.iter().any(|row| !row.member_name.is_empty()) {
-            self.lang.text_cs("Party members", "Členové Party")
+            self.lang.t("social.party_members_aaf4a3")
         } else {
             String::new()
         };
@@ -1253,10 +1199,7 @@ impl Controller {
         super::party_invitation_controller::Draft::reply(&mut guide.party_draft, id, ok);
         guide.party_request = None;
         if !ok && guide.panel.party.open && guide.worker.mapped() {
-            guide.party_error = self.lang.text_cs(
-                "Xbox Party request unavailable.",
-                "Požadavek Xbox Party není dostupný.",
-            );
+            guide.party_error = self.lang.t("native.xbox_party_request_unavailable_63d5f5a787");
         }
     }
 
@@ -1552,11 +1495,7 @@ impl Controller {
                     || text.chars().count() > 256
                     || text.chars().any(char::is_control)
                 {
-                    chat.status = overlay_text(
-                        &self.lang,
-                        "Enter a message of 1–256 characters.",
-                        "Zadej zprávu o délce 1 až 256 znaků.",
-                    );
+                    chat.status = self.lang.t("native.enter_a_message_of_1_256_characters_7fbf07f750");
                 } else {
                     let args = vec![json!(guide.scope.account), json!(peer), json!(text)];
                     let request = self.send(ui, wire, SEND, args, SEND_REPLY);
@@ -1567,7 +1506,7 @@ impl Controller {
                             guide.send_request = Some((id, token));
                             guide.unconfirmed_token = None;
                             chat.sending = true;
-                            chat.status = overlay_text(&self.lang, "Sending…", "Odesílám…");
+                            chat.status = self.lang.t("native.sending_b8ed5279e8");
                         }
                         Err(_) => {
                             guide.unconfirmed_token = Some(token);
@@ -1642,11 +1581,7 @@ impl Controller {
                 guide.panel.summary = if guide.panel.people.is_empty() {
                     lang.t("ui.no_friends_returned_by_xbox_decddb3")
                 } else if !guide.panel.chat_available {
-                    overlay_text(
-                        lang,
-                        "Xbox messages are unavailable.",
-                        "Zprávy Xbox nejsou dostupné.",
-                    )
+                    lang.t("native.xbox_messages_are_unavailable_f2a59a32dc")
                 } else {
                     format!("{count} {}", lang.t("ui.online_0d21bd5").to_lowercase())
                 };
@@ -1679,11 +1614,7 @@ impl Controller {
                         };
                     }
                 } else if !chat.sending && guide.unconfirmed_token != Some(token) {
-                    chat.status = overlay_text(
-                        lang,
-                        "Could not load Xbox messages.",
-                        "Zprávy z Xboxu se nepodařilo načíst.",
-                    );
+                    chat.status = lang.t("native.could_not_load_xbox_messages_d8f5c6665b");
                 }
             }
             INVITE_REPLY
@@ -1725,7 +1656,7 @@ impl Controller {
                     guide.chat_request = None;
                 } else if ok && result["id"].as_str().is_some_and(|id| !id.is_empty()) {
                     chat.sent = chat.sent.wrapping_add(1);
-                    chat.status = overlay_text(lang, "Message sent.", "Zpráva odeslána.");
+                    chat.status = lang.t("native.message_sent_a3d34439a0");
                     guide.unconfirmed_token = None;
                 } else {
                     guide.unconfirmed_token = Some(token);
@@ -1836,18 +1767,14 @@ impl Guide {
         let available = |token| state == "ready" && self.invite_request.is_none() && present(token);
         let detail = |token| {
             if self.invite_request.is_some() {
-                return overlay_text(
-                    lang,
-                    "Waiting for the game to confirm the invitation…",
-                    "Čekám na potvrzení pozvánky od hry…",
-                );
+                return lang.t("native.waiting_for_the_game_to_confirm_the_invi_11a5b00f2e");
             }
             if let Some((_, note)) = self.invite_note.filter(|(peer, _)| *peer == token) {
                 return note.text(lang);
             }
-            let (en, cs) = match state {
+            let key = match state {
                 "ready" if token == 0 => {
-                    ("Select a friend to invite.", "Vyber kamaráda pro pozvánku.")
+                    "native.select_a_friend_to_invite_7e8950e5fe"
                 }
                 "ready"
                     if self
@@ -1855,59 +1782,23 @@ impl Guide {
                         .peer(token)
                         .is_some_and(|peer| !self.peers.values().any(|id| id == peer)) =>
                 {
-                    (
-                        "Game invitations in Guide require an Xbox friend.",
-                        "Herní pozvánku z Guide lze poslat jen příteli na Xboxu.",
-                    )
+                    "native.game_invitations_in_guide_require_an_xbo_a698279fde"
                 }
-                "ready" if !present(token) => ("This friend is offline.", "Kamarád je offline."),
-                "ready" => (
-                    "An online lobby with an open slot is required.",
-                    "Pozvánka vyžaduje online lobby s volným místem.",
-                ),
-                "waiting-for-game" => (
-                    "Start or join an online lobby to enable invitations.",
-                    "Pro pozvánky otevři ve hře online lobby.",
-                ),
-                "verifying-player" => (
-                    "Verifying the Xbox player for this game…",
-                    "Ověřuji hráče Xbox pro tuto hru…",
-                ),
-                "player-unavailable" => (
-                    "Could not verify the Xbox player. Checking again shortly.",
-                    "Hráče Xbox se nepodařilo ověřit. Zkusím to znovu.",
-                ),
-                "different-player" => (
-                    "The game is using a different Xbox player.",
-                    "Ve hře je přihlášený jiný hráč Xbox.",
-                ),
-                "missing-title" => (
-                    "This game has no verified Xbox title ID.",
-                    "Hra nemá ověřené ID titulu Xbox.",
-                ),
-                "account-changed" => (
-                    "The Xbox account changed. Restart the game.",
-                    "Účet Xbox se změnil. Spusť hru znovu.",
-                ),
-                "bridge-unavailable" => (
-                    "Could not connect to the game's invite service.",
-                    "Službu pozvánek hry se nepodařilo připojit.",
-                ),
-                "sending" => (
-                    "Waiting for the game to confirm the invitation…",
-                    "Čekám na potvrzení pozvánky od hry…",
-                ),
-                "unconfirmed" => (
-                    "Delivery unconfirmed. Restart the game before inviting again.",
-                    "Odeslání nepotvrzeno. Před další pozvánkou restartuj hru.",
-                ),
-                "closed" => ("The game session has closed.", "Herní relace skončila."),
-                _ => (
-                    "The selected runtime does not support game invitations.",
-                    "Vybraný runtime nepodporuje herní pozvánky.",
-                ),
+                "ready" if !present(token) => "native.this_friend_is_offline_d1f31e8307",
+                "ready" => "native.an_online_lobby_with_an_open_slot_is_req_06ebd3fb5f",
+                "waiting-for-game" => "native.start_or_join_an_online_lobby_to_enable_5e8428a262",
+                "verifying-player" => "native.verifying_the_xbox_player_for_this_game_f8a3841836",
+                "player-unavailable" => "native.could_not_verify_the_xbox_player_checkin_1d667e7d1a",
+                "different-player" => "native.the_game_is_using_a_different_xbox_playe_a2ca69e0f8",
+                "missing-title" => "native.this_game_has_no_verified_xbox_title_id_2da12f593b",
+                "account-changed" => "native.the_xbox_account_changed_restart_the_gam_41e13f7474",
+                "bridge-unavailable" => "native.could_not_connect_to_the_game_s_invite_s_612d4a0ebf",
+                "sending" => "native.waiting_for_the_game_to_confirm_the_invi_11a5b00f2e",
+                "unconfirmed" => "native.delivery_unconfirmed_restart_the_game_be_b8d9963380",
+                "closed" => "native.the_game_session_has_closed_8ac5c2dfa3",
+                _ => "native.the_selected_runtime_does_not_support_ga_afdb8fbb0c",
             };
-            overlay_text(lang, en, cs)
+            lang.t(key)
         };
         let left = (available(self.panel.selected), detail(self.panel.selected));
         let right = (available(chat), detail(chat));
@@ -1927,19 +1818,11 @@ impl Guide {
         }
     }
     fn friends_unavailable(&mut self, lang: &crate::i18n::Lang) {
-        self.panel.summary = overlay_text(
-            lang,
-            "Xbox friends are unavailable.",
-            "Přátelé z Xboxu nejsou dostupní.",
-        );
+        self.panel.summary = lang.t("native.xbox_friends_are_unavailable_399227730a");
         // Keep the last validated projection while this same game and account
         // are active; stale data never survives an owner or connection change.
         if self.recipients.filtering_friends() && self.panel.recipient.people.is_empty() {
-            self.panel.recipient.status = overlay_text(
-                lang,
-                "Could not load Xbox friends.",
-                "Přátele z Xboxu se nepodařilo načíst.",
-            );
+            self.panel.recipient.status = lang.t("native.could_not_load_xbox_friends_5617c5459c");
         }
         self.worker.show(self.panel.clone());
     }

@@ -351,23 +351,17 @@ impl Controller {
             .find(|(token, _)| token == &recipients.selected);
         let label = selected
             .map(|(_, name)| name.clone())
-            .unwrap_or_else(|| self.lang.text_cs("Choose a friend", "Vyber přítele"));
+            .unwrap_or_else(|| self.lang.t("social.choose_a_friend_35a26f"));
         let token = selected.map(|(token, _)| token.clone()).unwrap_or_default();
         let status = if recipients.request.is_some() || !recipients.read {
             self.lang.t("ui.loading_ba3bbbe")
         } else if recipients.failed {
-            self.lang.text_cs(
-                "Could not load friends. Refresh to try again.",
-                "Přátele se nepodařilo načíst. Zkus obnovit seznam.",
-            )
+            self.lang.t("native.could_not_load_friends_refresh_to_try_agai_0396682cc1")
         } else if recipients.suggestion_unverified {
-            self.lang.text_cs(
-                "That player is not an eligible friend for this Party.",
-                "Tento hráč není v aktuálním seznamu přátel, které lze pozvat do Party.",
-            )
+            self.lang.t("native.that_player_is_not_an_eligible_friend_for_4fd1fae6b0")
         } else if options.is_empty() {
             self.lang
-                .text_cs("No friends available to invite.", "Není koho pozvat.")
+                .t("native.no_friends_available_to_invite_83bc1c7439")
         } else {
             String::new()
         };
@@ -413,7 +407,7 @@ impl Controller {
         };
         self.picker = Some(PickerState {
             kind: PICKER.into(),
-            title: self.lang.text_cs("Choose a friend", "Vyber přítele"),
+            title: self.lang.t("social.choose_a_friend_35a26f"),
             options: view
                 .options
                 .into_iter()

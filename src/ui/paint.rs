@@ -76,11 +76,11 @@ fn queue_cover(ctrl: &mut Controller, task: &snapshot::DownloadVm, games: &[Game
 
 fn preview_state(t: &crate::i18n::Lang, task: &snapshot::DownloadVm) -> String {
     match task.status.as_str() {
-        "queued" => t.text_cs("Queued", "Ve frontě"),
-        "paused" => t.text_cs("Paused", "Pozastaveno"),
-        _ if task.cancelling => t.text_cs("Cancelling", "Ruší se"),
-        _ if matches!(task.phase.as_str(), "finalizing" | "complete") => t.text_cs("Installing", "Instaluje se"),
-        _ => t.text_cs("Downloading", "Stahuje se"),
+        "queued" => t.t("ui.queued_661ff40"),
+        "paused" => t.t("ui.paused_e159b06"),
+        _ if task.cancelling => t.t("native.cancelling_20d55e8c33"),
+        _ if matches!(task.phase.as_str(), "finalizing" | "complete") => t.t("native.installing_8749b1693f"),
+        _ => t.t("ui.downloading_37b3455"),
     }
 }
 
@@ -89,16 +89,15 @@ fn queue_preview_row(t: &crate::i18n::Lang, task: &snapshot::DownloadVm, cover: 
     let current = task.downloaded_bytes.filter(|n| n.is_finite() && *n >= 0.0);
     let total = task.total_bytes.filter(|n| n.is_finite() && *n > 0.0);
     let detail = if queued {
-        t.text_cs("Waiting to start", "Čeká na spuštění")
+        t.t("ui.waiting_to_start_f5e5f81")
     } else if let Some(total) = total {
-        let current = current.map(snapshot::size_text).unwrap_or_else(|| t.text_cs("Size pending", "Velikost zatím neznámá"));
+        let current = current.map(snapshot::size_text).unwrap_or_else(|| t.t("ui.size_pending_aedf846"));
         format!("{} / {}", current, snapshot::size_text(total))
     } else if let Some(current) = current {
         let size = snapshot::size_text(current);
-        if t.code().split('-').next() == Some("cs") { format!("Staženo {size}") }
-        else { t.t_values("ui.downloaded_6d09ba2", &[("size", &size)]) }
+        t.t_values("ui.downloaded_6d09ba2", &[("size", &size)])
     } else {
-        t.text_cs("Size not reported yet", "Velikost zatím neznámá")
+        t.t("ui.size_not_reported_yet_0686eec")
     };
     let progress = task.progress.filter(|value| !queued && value.is_finite()).map(|value| value.clamp(0., 100.));
     let marker = if task.running() && !task.cancelling {
@@ -120,7 +119,7 @@ fn paint_queue_preview(ctrl: &mut Controller, ui: &App, t: &crate::i18n::Lang, s
     active.sort_by_key(|task| !task.running());
     ui.set_queue_active(ctrl.page == "downloads");
     ui.set_queue_preview_count(active.len().min(i32::MAX as usize) as i32);
-    ui.set_queue_preview_more(t.text_cs("Open Install Queue to see all items", "Všechny položky najdeš ve frontě instalací").into());
+    ui.set_queue_preview_more(t.t("native.open_install_queue_to_see_all_items_02220267ac").into());
     let rows: Vec<_> = active.iter().take(QUEUE_PREVIEW_LIMIT).map(|task| {
         queue_preview_row(t, task, queue_cover(ctrl, task, games))
     }).collect();
@@ -166,12 +165,8 @@ pub fn paint(ctrl: &mut Controller, ui: &App) {
 
     // ------------------------------------------------------------- sidebar
     let t = ctrl.lang().clone();
-    ui.set_pad_hint_label(t.text_cs(
-        "D-pad / Left stick: Move   •   A: Select   •   B: Back   •   X: Options   •   Y: Search   •   View: Social   •   LB / RB: Pages   •   Right stick: Scroll",
-        "D-pad / Levá páčka: Pohyb   •   A: Vybrat   •   B: Zpět   •   X: Možnosti   •   Y: Hledat   •   View: Social   •   LB / RB: Stránky   •   Pravá páčka: Posun").into());
-    ui.set_pad_hint_social_label(t.text_cs(
-        "D-pad / Left stick: Move   •   A: Select   •   B: Back   •   View: Close Social   •   Right stick: Scroll",
-        "D-pad / Levá páčka: Pohyb   •   A: Vybrat   •   B: Zpět   •   View: Zavřít Social   •   Pravá páčka: Posun").into());
+    ui.set_pad_hint_label(t.t("native.d_pad_left_stick_move_a_select_b_back_x_op_61e13601b1").into());
+    ui.set_pad_hint_social_label(t.t("native.d_pad_left_stick_move_a_select_b_back_view_5d60b7c03d").into());
     let snapshot = ctrl.snapshot().clone();
     let games = snapshot::games(&snapshot);
     let auth = AuthVm::from_json(&snapshot);
@@ -246,7 +241,7 @@ pub fn paint(ctrl: &mut Controller, ui: &App) {
     ui.set_notices_unsupported(unavailable.join(" ").into());
     let rows = notices.into_iter().enumerate().map(|(index,n)|crate::generated::Notice{key:n.key.into(),target:n.target.into(),kind:n.kind.into(),title:if n.title.is_empty(){t.t("notifications.player")}else{n.title}.into(),detail:if n.kind=="message"{t.t("notifications.message")}else{t.t_values("notifications.update",&[("version",n.detail.as_str())])}.into(),unread:n.unread,focus_id:15100+index as i32,dismiss_id:21000+index as i32}).collect();
     ui.set_notices(sync_control_rows(ui.get_notices(),rows,|a,b| a.key == b.key && a.target == b.target && a.kind == b.kind));
-    ui.set_notices_dismiss_label(t.text_cs("Remove notification", "Odebrat oznámení").into());
+    ui.set_notices_dismiss_label(t.t("native.remove_notification_6d34d82942").into());
 
     // -------------------------------------------------------------- topbar
     ui.set_query(ctrl.search.clone().into());
@@ -316,7 +311,7 @@ pub fn paint(ctrl: &mut Controller, ui: &App) {
             "ready" => t.t("ui.ready_5fa7aac"),
             "staged" => {
                 tone = "amber";
-                t.text_cs("Installed, launch unavailable", "Nainstalováno, spuštění není dostupné")
+                t.t("native.installed_launch_unavailable_924ef27e33")
             }
             "incomplete" => {
                 tone = "amber";
@@ -328,16 +323,16 @@ pub fn paint(ctrl: &mut Controller, ui: &App) {
             }
         };
         primary = if history_only {
-            overline = t.text_cs("Played on Xbox", "Hráno na Xboxu");
+            overline = t.t("native.played_on_xbox_bcd2f7cfe8");
             body.clear();
             state.clear();
             if game.store_id.is_some() {
                 primary_mode = "details";
-                t.text_cs("Open game details", "Otevřít podrobnosti hry")
+                t.t("native.open_game_details_699620a7a1")
             } else {
                 primary_mode = "store";
                 primary_enabled = ctrl.implemented("catalog-search");
-                t.text_cs("Search Store", "Hledat v Obchodě")
+                t.t("native.search_store_818b8eeefa")
             }
         } else if ctrl.game_busy(&game.id) {
             primary_mode = "stop";
@@ -439,7 +434,7 @@ pub fn paint(ctrl: &mut Controller, ui: &App) {
     ui.set_gamepass_busy(gamepass.phase == crate::controller::GamepassPhase::Loading);
     ui.set_gamepass_error(if gamepass.shelf.is_none(){gamepass.error.clone().unwrap_or_default()}else{String::new()}.into());
     ui.set_gamepass_stale(if gamepass.phase == crate::controller::GamepassPhase::Stale && gamepass.shelf.is_some() {
-        t.text_cs("Last loaded", "Naposledy načtené")
+        t.t("native.last_loaded_0c72b4cc5d")
     } else { String::new() }.into());
     ui.set_gamepass_title(t.text("Recently added to Game Pass").into());
     ui.set_gamepass_badge(t.t("ui.game_pass_5c83b40").into());
@@ -495,11 +490,11 @@ fn paint_content(ctrl: &mut Controller, ui: &App) {
     ui.set_content_game_title(game.as_ref().map(|game| game.title.clone()).unwrap_or_default().into());
     let can_install = ctrl.implemented("install-game-content");
     ui.set_content_policy(if can_install { String::new() }
-        else { t.text_cs("Add-on installation is unavailable.","Instalace doplňků není dostupná.") }.into());
+        else { t.t("native.add_on_installation_is_unavailable_2e742b8a8b") }.into());
     ui.set_content_loading_label(if content.waiting_for_transfer {
         if ctrl.library_install_active() {
-            t.text_cs("Waiting for the active transfer to finish before checking add-ons.","Doplňky ověříme, jakmile skončí probíhající přenos.")
-        } else { t.text_cs("Add-ons will be checked after you close the game.","Doplňky se ověří po ukončení hry.") }
+            t.t("native.waiting_for_the_active_transfer_to_finish_7be999ea95")
+        } else { t.t("native.add_ons_will_be_checked_after_you_close_th_66f313ab3f") }
     } else {t.t("ui.checking_account_licenses_and_packages_1ace530")}.into());
     ui.set_content_error(t.text(&content.error.clone().unwrap_or_default()).into());
     ui.set_content_runtime_warning(
@@ -589,7 +584,7 @@ fn paint_social(ctrl: &mut Controller, ui: &App) {
     ui.set_social_profile_is_own(own_profile);
     ui.set_social_profile_message_label(t.t("social.send_message_93a26b").into());
     ui.set_social_profile_party_session(ctrl.profile_party_invite_session(&social.profile_target).unwrap_or_default().into());
-    ui.set_social_profile_party_label(t.text_cs("Invite to Party", "Pozvat do Party").into());
+    ui.set_social_profile_party_label(t.t("native.invite_to_party_bf1d98350f").into());
     ctrl.paint_relationship(ui);
     ctrl.paint_people_list(ui);
     ui.set_social_choosing_chat(social.choosing_chat);
@@ -739,7 +734,7 @@ fn paint_social(ctrl: &mut Controller, ui: &App) {
     ui.set_chat_pop_out_enabled(selected.as_ref().is_some_and(|peer| ctrl.can_pop_chat(peer)));
     ui.set_chat_pop_out_peer(selected.clone().unwrap_or_default().into());
     ui.set_profile_pop_out_enabled(ctrl.can_pop_chat(&social.profile_target));
-    ui.set_pop_out_chat_label(if t.code().split('-').next()==Some("cs"){"Otevřít chat v okně".into()}else{t.t("social.pop_out_chat_b325ca").into()});
+    ui.set_pop_out_chat_label(t.t("social.pop_out_chat_b325ca").into());
     let peer_art=ctrl.peek_avatar(person.and_then(|p|p.text("avatarUrl")).or_else(||peer_profile.and_then(|p|p.text("avatarUrl"))));
     ui.set_social_chat_avatar(peer_art.clone().unwrap_or_default());ui.set_social_chat_avatar_loaded(peer_art.is_some());
     ui.set_social_chat_subtitle(t.t("social.chats_ef5b40").into());
@@ -760,46 +755,46 @@ fn paint_social(ctrl: &mut Controller, ui: &App) {
     let retry=voice.is_some_and(|v|v.bool_or("retryLeave",false));
     let actions=party_actions(ctrl,|id|ctrl.party_friend_name(id).or_else(||social.friends.as_ref().and_then(|rows|rows.items("").iter().find(|row|row.text("xuid")==Some(id)))
         .and_then(|row|row.text("gamertag")).map(str::to_owned)));
-    ui.set_social_party_members_title(if actions.iter().any(|row|!row.member_name.is_empty()) {t.text_cs("Party members", "Členové Party").into()} else {Default::default()});
+    ui.set_social_party_members_title(if actions.iter().any(|row|!row.member_name.is_empty()) {t.t("social.party_members_aaf4a3").into()} else {Default::default()});
     let session=voice.and_then(|v|v.text("session")).unwrap_or("");
     let same_session=ui.get_social_party_session().as_str()==session;
     ui.set_social_party_actions(sync_control_rows(ui.get_social_party_actions(),actions,|a,b| same_session && a.key == b.key && a.label == b.label));
     ui.set_social_party_session(session.into());
     ui.set_social_party_error(voice.and_then(|v|v.text("error")).map(|s|t.text(s)).unwrap_or_default().into());
     ui.set_social_party_status(match phase {
-        "connecting"=>t.text_cs("Connecting to Xbox Party…","Připojuji se k Xbox Party…"),
-        "connected"=>t.text_cs("Connected to Xbox Party","Připojeno k Xbox Party"),
-        "leaving"=>t.text_cs("Leaving Xbox Party…","Opouštím Xbox Party…"),
+        "connecting"=>t.t("native.connecting_to_xbox_party_bc6afaeea9"),
+        "connected"=>t.t("native.connected_to_xbox_party_7b0d960744"),
+        "leaving"=>t.t("native.leaving_xbox_party_37c48656a3"),
         _=>t.t("social.party_dfa82f"),
     }.into());
     let mut voice_note=if voice.is_none() {
-        t.text_cs("Joining parties and voice chat are not available yet.", "Připojení k Party a hlasový chat zatím nejsou dostupné.")
+        t.t("native.joining_parties_and_voice_chat_are_not_ava_a529117133")
     } else if phase=="connected" && mic {
-        t.text_cs("Your microphone is on.","Mikrofon je zapnutý.")
+        t.t("native.your_microphone_is_on_0a7dbf5df0")
     } else if phase=="connected" {
-        t.text_cs("Your microphone is off.","Mikrofon je vypnutý.")
+        t.t("native.your_microphone_is_off_43a4c483e5")
     } else if !party.existing.is_empty() && matches!(phase,"idle"|"error") && !retry {
-        t.text_cs("Leaving an existing Party also disconnects this account on the other device.","Opuštění existující Party odpojí tento účet i na druhém zařízení.")
+        t.t("native.leaving_an_existing_party_also_disconnects_97f7b69a02")
     } else {
-        t.text_cs("Voice starts with your microphone off.","Hovor začíná s vypnutým mikrofonem.")
+        t.t("native.voice_starts_with_your_microphone_off_9a35304418")
     };
     if ctrl.party_recipient_waits_for_connection() {
         voice_note.push('\n');
-        voice_note.push_str(&t.text_cs("Connect here to review the proposed recipient. No invitation has been sent.","Po připojení tady můžeš zkontrolovat navrženého příjemce. Pozvánka zatím neodešla."));
+        voice_note.push_str(&t.t("native.connect_here_to_review_the_proposed_recipi_2b0bb76189"));
     }
     ui.set_social_party_voice_note(voice_note.into());
-    ui.set_social_party_refresh_label(t.text_cs("Refresh", "Obnovit").into());
+    ui.set_social_party_refresh_label(t.t("offline.refresh").into());
     ui.set_social_party_refresh_ready(party_available && !party.loading());
     ui.set_social_party_active_summary(if matches!(phase,"connecting"|"connected"|"leaving") || retry {
         String::new()
     } else if !party_available {
-        t.text_cs("Xbox Party status is unavailable.", "Stav Xbox Party není dostupný.")
+        t.t("native.xbox_party_status_is_unavailable_426653a87e")
     } else if party.failed[0] {
-        t.text_cs("Could not check active Xbox parties.", "Aktivní Xbox Party se nepodařilo ověřit.")
+        t.t("native.could_not_check_active_xbox_parties_66af580d2d")
     } else {
         match party.active {
-            Some(0) => t.text_cs("No active Xbox party on this account.", "Tento účet není v žádné aktivní Xbox Party."),
-            Some(_) => t.text_cs("This Xbox account is already in a party.", "Tento účet Xbox už je v Party."),
+            Some(0) => t.t("native.no_active_xbox_party_on_this_account_15ae89407b"),
+            Some(_) => t.t("native.this_xbox_account_is_already_in_a_party_24239d692e"),
             None => t.t("ui.loading_ba3bbbe"),
         }
     }.into());
@@ -809,24 +804,24 @@ fn paint_social(ctrl: &mut Controller, ui: &App) {
         .filter(|row| row.number("expiresAt").is_some_and(|at| at > now))
         .filter_map(|row| row.text("gamertag").map(Into::into))
         .collect();
-    ui.set_social_party_invitations_title(t.text_cs("Party invitations", "Pozvánky do Party").into());
+    ui.set_social_party_invitations_title(t.t("native.party_invitations_d98dc8cc73").into());
     ui.set_social_party_invite_summary(if !party_available || party.failed[1] {
-        t.text_cs("Could not load Xbox Party invitations.", "Pozvánky do Xbox Party se nepodařilo načíst.")
+        t.t("native.could_not_load_xbox_party_invitations_ff577df4ed")
     } else if party.invites.is_none() {
         t.t("ui.loading_ba3bbbe")
     } else if invitations.is_empty() {
-        t.text_cs("No active Party invitations.", "Žádné platné pozvánky do Party.")
+        t.t("native.no_active_party_invitations_816bbb2fae")
     } else { String::new() }.into());
     ui.set_social_party_invitations(model(invitations));
     let recipients=ctrl.party_recipient_view();
     ui.set_social_party_recipient_open(recipients.is_some());
-    ui.set_social_party_recipient_title(t.text_cs("Invite an Xbox friend", "Pozvat přítele z Xboxu").into());
-    ui.set_social_party_recipient_send(t.text_cs("Invite", "Pozvat").into());
+    ui.set_social_party_recipient_title(t.t("social.invite_an_xbox_friend_0f5ccf").into());
+    ui.set_social_party_recipient_send(t.t("social.invite_1fd9ae").into());
     ui.set_social_party_recipient_can_choose(recipients.as_ref().is_some_and(|v|v.can_choose));
     ui.set_social_party_recipient_can_send(recipients.as_ref().is_some_and(|v|v.can_send));
     if let Some(view)=recipients {
         let selected=view.options.iter().position(|(token,_)|token==&view.selected).map_or(0,|index|index as i32+1);
-        let (mut keys,mut names)=(vec![slint::SharedString::default()],vec![slint::SharedString::from(t.text_cs("Choose a friend","Vyber přítele"))]);
+        let (mut keys,mut names)=(vec![slint::SharedString::default()],vec![slint::SharedString::from(t.t("social.choose_a_friend_35a26f"))]);
         for (token,name) in view.options {keys.push(token.into());names.push(name.into());}
         ui.set_social_party_recipient_keys(sync_model(ui.get_social_party_recipient_keys(),keys));
         ui.set_social_party_recipient_names(sync_model(ui.get_social_party_recipient_names(),names));
@@ -855,19 +850,19 @@ pub(crate) fn party_actions(ctrl:&Controller, friend_name:impl Fn(&str)->Option<
         actions.push(crate::generated::PartyAction{key:key.into(),label:label.into(),focus_id,enabled,member_name:name.into(),member_detail:detail.into()});
     };
     let detail=|row:&Json,status:String|if row.text("role")==Some("owner") {
-        format!("{} · {status}",t.text_cs("Owner","Vlastník"))
+        format!("{} · {status}",t.t("social.owner_4b1b8a"))
     }else{status};
     if let Some(voice)=voice {
         if retry || matches!(phase,"connected"|"connecting") {
-            action("leave",if retry {t.text_cs("Retry Leave","Zkusit opustit znovu")} else {t.text_cs("Leave Party","Opustit Party")},9461,!ctrl.party_leave_pending(),None);
+            action("leave",if retry {t.t("native.retry_leave_b5bff870b5")} else {t.t("native.leave_party_080aba5354")},9461,!ctrl.party_leave_pending(),None);
         } else if matches!(phase,"idle"|"error") {
             if party.existing.is_empty() {
-                action("start",t.text_cs("Start a Party","Založit Party"),9460,party.active==Some(0)&&!pending&&!party.loading(),None);
+                action("start",t.t("native.start_a_party_f2b92eef4f"),9460,party.active==Some(0)&&!pending&&!party.loading(),None);
             } else {
                 for (i,key) in party.existing.iter().enumerate() {
                     let i=i as i32;
-                    let connect=t.text_cs("Connect here","Připojit se tady");
-                    let leave=t.text_cs("Leave existing Party","Opustit existující Party");
+                    let connect=t.t("social.connect_here_e56500");
+                    let leave=t.t("native.leave_existing_party_6dcace7f49");
                     let suffix=if party.existing.len()>1 {format!(" ({})",i+1)}else{String::new()};
                     action(&format!("connect-existing:{key}"),format!("{connect}{suffix}"),16200+2*i,!pending&&!party.loading(),None);
                     action(&format!("leave-existing:{key}"),format!("{leave}{suffix}"),16201+2*i,!pending&&!party.loading(),None);
@@ -880,24 +875,24 @@ pub(crate) fn party_actions(ctrl:&Controller, friend_name:impl Fn(&str)->Option<
                 for (index,invite) in inbox.items("").iter().take(100).enumerate() {
                     let (Some(key),Some(name))=(invite.text("selection").filter(|key|crate::core_party_service::valid_selection(key)),invite.text("gamertag")) else{continue;};
                     if !invite.number("expiresAt").is_some_and(|when|when>now){continue;}
-                    let join=t.text_cs("Join Party from","Přijmout pozvánku do Party od");
+                    let join=t.t("native.join_party_from_18da5e7e16");
                     action(&format!("accept-invite:{key}"),format!("{join} {name}"),16400+index as i32,!pending&&!party.loading(),None);
                 }
             }
         }
         if phase=="connected" {
-            action(if mic{"mic-off"}else{"mic-on"},if mic{t.text_cs("Turn microphone off","Vypnout mikrofon")}else{t.text_cs("Turn microphone on","Zapnout mikrofon")},9462,!audio_pending,None);
+            action(if mic{"mic-off"}else{"mic-on"},if mic{t.t("social.microphone_disable")}else{t.t("social.microphone_enable")},9462,!audio_pending,None);
             if let Some(me)=voice.child("selfMember").filter(|row|matches!(row,Json::Object(_))) {
-                let status=if mic{t.text_cs("Microphone on","Mikrofon zapnutý")}else{t.text_cs("Microphone off","Mikrofon vypnutý")};
-                action("",String::new(),0,false,Some((t.text_cs("You","Ty"),detail(me,status))));
+                let status=if mic{t.t("social.microphone_on")}else{t.t("social.microphone_off")};
+                action("",String::new(),0,false,Some((t.t("social.party_you"),detail(me,status))));
             }
             for (i,peer) in voice.items("peers").iter().take(128).enumerate() {
                 let Some(id)=peer.text("xuid").filter(|id|crate::core_social::xuid(id)) else {continue;};
                 let name=friend_name(id).map(|name|name.chars().filter(|c|!c.is_control()).take(64).collect::<String>())
-                    .filter(|name|!name.trim().is_empty()).unwrap_or_else(||t.text_cs("Xbox player","Hráč Xboxu"));
+                    .filter(|name|!name.trim().is_empty()).unwrap_or_else(||t.t("notifications.player"));
                 let muted=peer.bool_or("muted",false);
-                let verb=if muted{t.text_cs("Unmute","Zrušit ztlumení")}else{t.text_cs("Mute","Ztlumit")};
-                let status=if muted{t.text_cs("Muted for you","U tebe ztlumený")}else{t.text_cs("Not muted locally","U tebe neztlumený")};
+                let verb=if muted{t.t("native.unmute_ce4ee4efc5")}else{t.t("native.mute_8dd6857baf")};
+                let status=if muted{t.t("native.muted_for_you_14b81036ef")}else{t.t("native.not_muted_locally_8bf30c6c23")};
                 action(&format!("{}:{id}",if muted{"unmute"}else{"mute"}),verb,16000+i as i32,!audio_pending,Some((name,detail(peer,status))));
             }
         }
@@ -948,7 +943,7 @@ pub(crate) fn chat_messages(conversation: Option<&Json>, pending: Option<(&str,&
     if let Some((id,text))=pending {
         messages.push(crate::generated::SocialMessage {
             id:format!("local-sending:{id}").into(), text:text.into(), mine:true, filtered:false,
-            time:lang.text_cs("Sending…","Odesílá se…").into(),
+            time:lang.t("native.sending_b8ed5279e8").into(),
         });
     }
     model(messages)
@@ -972,10 +967,10 @@ fn account_storage_note(ctrl: &Controller, auth: &AuthVm) -> String {
 fn backend_bootstrap_status(ctrl:&Controller) -> String {
     let t=ctrl.lang();
     match ctrl.snapshot().text("backendBootstrap") {
-        Some("installing") => t.text_cs("Installing Nexus Backend before sign-in…", "Před přihlášením se instaluje Nexus Backend…"),
-        Some("no-release") => t.text_cs("No compatible Nexus Backend is published on the native channel yet.", "Na nativním kanálu zatím není vydaný kompatibilní Nexus Backend."),
-        Some("failed") => t.text_cs("Nexus Backend could not be installed or verified. Check your connection and restart Nexus to retry.", "Nexus Backend se nepodařilo nainstalovat nebo ověřit. Zkontroluj připojení a restartuj Nexus."),
-        _ => t.text_cs("Nexus Backend is unavailable. Microsoft sign-in cannot start.", "Nexus Backend není dostupný. Přihlášení k Microsoftu nelze spustit."),
+        Some("installing") => t.t("native.installing_nexus_backend_before_sign_in_93a73e0f00"),
+        Some("no-release") => t.t("native.no_compatible_nexus_backend_is_published_o_fa86373de7"),
+        Some("failed") => t.t("native.nexus_backend_could_not_be_installed_or_ve_b8bca4cb2f"),
+        _ => t.t("native.nexus_backend_is_unavailable_microsoft_sig_97b38e32e9"),
     }
 }
 
@@ -1000,7 +995,7 @@ fn paint_offline_permissions(ctrl:&Controller,ui:&App,t:&crate::i18n::Lang) {
     let (status,error)=ctrl.offline_permissions_info();
     let enabled=status.and_then(|row|row["enabled"].as_bool());
     ui.set_settings_offline_visible(ctrl.offline_permissions_visible());
-    ui.set_settings_offline_title(t.text_cs("Offline permissions", "Oprávnění pro hraní offline").into());
+    ui.set_settings_offline_title(t.t("native.offline_permissions_742214735e").into());
     ui.set_settings_offline_status(enabled.map(|enabled|t.t(if enabled{"offline.on"}else{"offline.off"})).unwrap_or_default().into());
     ui.set_settings_offline_tone(if enabled==Some(true) {"ready"}else{"off"}.into());
     ui.set_settings_offline_refresh(t.t("offline.refresh").into());
@@ -1101,10 +1096,10 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
     ui.set_detail_cloud_expanded(cloud.is_some()&&detail.cloud_expanded);
     ui.set_detail_cloud_finishing(cloud.as_ref().is_some_and(|v|v.status==Status::Finishing));
     ui.set_detail_cloud_review_label(if cloud.as_ref().is_some_and(|v|v.review)&&ctrl.can_acknowledge_cloud_warning() {
-        t.text_cs("Acknowledge for next launch","Potvrdit pro příští spuštění").into()
+        t.t("native.acknowledge_for_next_launch_c9b3c2f7df").into()
     }else{Default::default()});
     ui.set_detail_cloud_compare_label(if cloud.as_ref().is_some_and(|v|v.status==Status::Resolver) {
-        t.text_cs("How to compare saves","Jak porovnat uložené pozice").into()
+        t.t("native.how_to_compare_saves_05b9686c22").into()
     }else{Default::default()});
     if !detail.open {
         ui.set_gallery_open(false);
@@ -1216,7 +1211,7 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
         Some(game) => {
             let label = match game.install_state.as_str() {
                 "ready" => t.t("ui.installed_f8b32f4"),
-                "staged" => t.text_cs("Installed, launch unavailable", "Nainstalováno, spuštění není dostupné"),
+                "staged" => t.t("native.installed_launch_unavailable_924ef27e33"),
                 "incomplete" => t.t("ui.incomplete_75f33cd"),
                 "imported" => t.t("ui.imported_321f179"),
                 _ => t.t("ui.not_installed_d177cdc"),
@@ -1242,15 +1237,15 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
     ui.set_detail_play_mode(if launch_busy { "stop" } else if installed { "play" } else { "install" }.into());
     ui.set_detail_play_label(if operation.is_some_and(|op|op.text("status")==Some("finalizing")){t.text("Finishing saves...")}else if launch_busy { t.t("ui.stop_cae7d57") } else if installed { t.t("ui.play_436e610") }
         else if queued { t.t("ui.in_install_queue_7c818f2") } else if ctrl.detail_checks_package() { t.text("Check packages") }
-        else if ctrl.detail_bundle_install() { t.text_cs("Verify and install","Ověřit a instalovat") }
-        else if ctrl.detail_subscription_base().is_some() { t.text_cs("Install base game","Instalovat základní hru") }
+        else if ctrl.detail_bundle_install() { t.t("ui.verify_and_install_27d773b") }
+        else if ctrl.detail_subscription_base().is_some() { t.t("native.install_base_game_0d86450a4f") }
         else { t.t("ui.install_569ca49") }.into());
     let staged = game.as_ref().is_some_and(|game| game.install_state == "staged");
     ui.set_detail_play_enabled(!staged && (can_stop || ctrl.can_launch_detail() || ctrl.can_install_detail()));
     ui.set_detail_play_busy(launch_busy && !can_stop);
     let update = if installed && !launch_busy {ctrl.game_update_button(&detail.id)} else {None};
     ui.set_detail_update_enabled(update.as_ref().is_some_and(|item|item.enabled));
-    ui.set_detail_update_label(update.map(|item|if item.action=="apply-game-update"&&item.label==t.t("ui.update_game_60a47ea"){t.text_cs("Update","Aktualizovat")}else{item.label}).unwrap_or_default().into());
+    ui.set_detail_update_label(update.map(|item|if item.action=="apply-game-update"&&item.label==t.t("ui.update_game_60a47ea"){t.t("native.update_c1c1009d3f")}else{item.label}).unwrap_or_default().into());
     ui.set_detail_manage_visible(ctrl.detail_has_manage_menu());
     ui.set_detail_activity_available(ctrl.implemented("game-activity"));
     let (operation_title, operation_phase, operation_tone) = operation
@@ -1290,7 +1285,7 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
         .and_then(|date|crate::domain::json::format_detail_datetime(date,t.code())).unwrap_or_else(||
             t.t(if detail.activity_loading && detail.activity.is_none() {"ui.loading_ba3bbbe"}else{"ui.unavailable_ca18449"}));
     let note = match activity.text("status") {
-        _ if activity.bool_or("cached",false) => t.text_cs("Last verified Xbox activity","Naposledy ověřená aktivita na Xboxu"),
+        _ if activity.bool_or("cached",false) => t.t("native.last_verified_xbox_activity_066d091a8c"),
         _ if detail.activity_loading && detail.activity.is_none() => String::new(),
         Some("signed-out") => t.t("ui.sign_in_to_view_xbox_activity_8f133b5"),
         Some("unsupported") => t.text("Xbox activity is unavailable for this Store product."),
@@ -1299,9 +1294,9 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
         Some("unavailable") => t.t("ui.xbox_has_no_activity_available_for_this_game_1316723"),
         _ => String::new(),
     };
-    ui.set_detail_activity_label(t.text_cs("Time played", "Odehraný čas").into());
+    ui.set_detail_activity_label(t.t("native.time_played_3e320e2ffc").into());
     ui.set_detail_activity_value(value.into());
-    ui.set_detail_last_played_label(if local_is_newer {t.text_cs("Last played on this device","Naposledy hráno na tomto zařízení")}else{t.t("ui.last_played_63abe4e")}.into());
+    ui.set_detail_last_played_label(if local_is_newer {t.t("native.last_played_on_this_device_ffbd601bd9")}else{t.t("ui.last_played_63abe4e")}.into());
     ui.set_detail_last_played_value(last_played.into());
     ui.set_detail_activity_note(note.into());
     ui.set_detail_activity_loading(detail.activity_loading);
@@ -1323,7 +1318,7 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
     if let Some(hint) = vc {
         let value = match hint.text("vcStatus") {
             Some("ready") => format!("{} {}", t.text("Ready"), hint.text("vcVersion").unwrap_or("")).trim_end().to_owned(),
-            Some("needs-runtime") if hint.flag("vcAutoInstall") == Some(true) => t.text_cs("Installed as needed on Play", "Doplní se automaticky při spuštění"),
+            Some("needs-runtime") if hint.flag("vcAutoInstall") == Some(true) => t.t("native.installed_as_needed_on_play_ef0f473ed8"),
             Some("needs-runtime") if hint.flag("vcBlocksPlay") == Some(true) => t.text("Required before Play"),
             Some("needs-runtime") => t.text("Optional update available"),
             Some("not-required") => t.text("Not required"),
@@ -1331,10 +1326,10 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
         };
         fact("Microsoft VC++".into(), value);
         let elytra = match hint.text("elytraStatus") {
-            Some("installed") => t.text_cs("Installed in the Proton prefix", "Nainstalováno v prefixu Proton"),
-            Some("install-on-play") => t.text_cs("Installed as needed on Play", "Doplní se automaticky při spuštění"),
-            Some("runtime-required") => t.text_cs("Requires a managed Proton runtime", "Vyžaduje spravovaný runtime Proton"),
-            Some("unavailable") => t.text_cs("Installation could not be verified", "Instalaci se nepodařilo ověřit"),
+            Some("installed") => t.t("native.installed_in_the_proton_prefix_8a5ccd0b82"),
+            Some("install-on-play") => t.t("native.installed_as_needed_on_play_ef0f473ed8"),
+            Some("runtime-required") => t.t("native.requires_a_managed_proton_runtime_bcafe0fd2f"),
+            Some("unavailable") => t.t("native.installation_could_not_be_verified_0433f511f7"),
             _ => String::new(),
         };
         fact("Elytra".into(), elytra);
@@ -1415,7 +1410,7 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
         }
         if cached {
             summary.push_str(" · ");
-            summary.push_str(&t.text_cs("last verified", "naposledy ověřeno"));
+            summary.push_str(&t.t("native.last_verified_de1eec4178"));
         }
     }
     ui.set_detail_achievements_summary(summary.into());
@@ -1425,11 +1420,10 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
     } else if detail.achievements_loading && status.is_none() {
         t.t("ui.loading_xbox_achievements_cb468cf")
     } else if refresh_failed {
-        t.text_cs("Xbox could not be refreshed. Showing the last verified list.",
-            "Xbox se nepodařilo obnovit. Zobrazujeme naposledy ověřený seznam.")
+        t.t("native.xbox_could_not_be_refreshed_showing_the_la_0a602f27d8")
     } else if cached {
         if items.is_empty() {
-            t.text_cs("Last verified Xbox achievements", "Naposledy ověřené achievementy na Xboxu")
+            t.t("native.last_verified_xbox_achievements_25e251133c")
         } else { String::new() }
     } else if !items.is_empty() {
         if partial { t.t("ui.incomplete_list_counts_and_gamerscore_describe_l_87878b8") } else { String::new() }
@@ -1437,7 +1431,7 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
         match status {
             Some("signed-out") => t.t("ui.sign_in_to_view_your_xbox_achievements_970a464"),
             Some("unsupported") => t.text("Xbox achievements are unavailable for this Store product."),
-            Some("retrying") => t.text_cs("Xbox has not answered yet. Retrying…", "Xbox zatím neodpověděl. Zkouším to znovu…"),
+            Some("retrying") => t.t("native.xbox_has_not_answered_yet_retrying_5f8266dd48"),
             Some("error") => t.t("ui.xbox_achievements_could_not_be_loaded_try_refres_4abc110"),
             Some("available" | "unavailable") if partial => t.t("ui.the_achievement_list_is_incomplete_try_refreshin_876bc80"),
             Some("available" | "unavailable") => t.t("ui.no_xbox_achievements_are_available_for_this_game_9615682"),
@@ -1449,7 +1443,7 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
     ui.set_detail_achievements_refresh_visible(supported);
     ui.set_detail_achievements_loading(detail.achievements_loading);
     ui.set_detail_achievements_view_all(if items.is_empty() { String::new() }
-        else { t.text_cs("View all", "Zobrazit vše") }.into());
+        else { t.t("native.view_all_30a64216ea") }.into());
     let mut row = |item: &Json, index: usize, hidden: bool, load_art: bool| {
         let icon = if hidden || !load_art { None } else { ctrl.peek_art(item.text("iconUrl")) };
         crate::generated::AchievementRow {
@@ -1490,10 +1484,9 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
         ui.set_achievements_dialog_close(t.t("ui.close_7d9eb7a").into());
         ui.set_achievements_dialog_reveal(t.t("ui.reveal_details_e929755").into());
         let dialog_note = if refresh_failed {
-            t.text_cs("Xbox could not be refreshed. Showing the last verified list.",
-                "Xbox se nepodařilo obnovit. Zobrazujeme naposledy ověřený seznam.")
+            t.t("native.xbox_could_not_be_refreshed_showing_the_la_0a602f27d8")
         } else if cached {
-            t.text_cs("Last verified Xbox achievements", "Naposledy ověřené achievementy na Xboxu")
+            t.t("native.last_verified_xbox_achievements_25e251133c")
         } else if partial {
             t.t("ui.only_part_of_the_achievement_list_is_available_c_676ba89")
         } else { String::new() };
@@ -1570,8 +1563,8 @@ fn paint_queue(ctrl: &mut Controller, ui: &App) {
     ui.set_queue_clear_finished(t.t("ui.clear_finished_2a16b4f").into());
     let finished = tasks.iter().any(|task| task.terminal());
     ui.set_queue_updates(ctrl.queue_updates);
-    ui.set_queue_downloads_label(t.text_cs("Downloads","Stahování").into());
-    ui.set_queue_updates_label(t.text_cs("Updates","Aktualizace").into());
+    ui.set_queue_downloads_label(t.t("ui.downloads_d5fdc1a").into());
+    ui.set_queue_updates_label(t.t("native.updates_22e2bada8f").into());
     let cleanup_busy = ctrl.queue_cleanup_pending() || !ctrl.companion_note.is_empty()
         || snapshot.flag(crate::core_game_content::INSTALL_ACTIVE) == Some(true)
         || tasks.iter().any(|task| task.cancelling);
@@ -1579,12 +1572,12 @@ fn paint_queue(ctrl: &mut Controller, ui: &App) {
     ui.set_queue_clear_enabled(finished && !cleanup_busy && tasks.iter().all(|task| {
         task.active() || (task.terminal() && !task.control_pending)
     }));
-    ui.set_queue_empty_title(if ctrl.queue_updates{t.text_cs("No game updates","Žádné aktualizace her")}else{t.t("ui.nothing_in_the_queue_ef2b1ef")}.into());
-    ui.set_queue_empty_detail(if ctrl.queue_updates{t.text_cs("Available updates appear here.","Dostupné aktualizace se zobrazí tady.")}else{t.t("ui.installations_started_from_store_will_appear_her_a8638da")}.into());
+    ui.set_queue_empty_title(if ctrl.queue_updates{t.t("native.no_game_updates_8428b0a11b")}else{t.t("ui.nothing_in_the_queue_ef2b1ef")}.into());
+    ui.set_queue_empty_detail(if ctrl.queue_updates{t.t("native.available_updates_appear_here_a2a78eaf3d")}else{t.t("ui.installations_started_from_store_will_appear_her_a8638da")}.into());
     ui.set_queue_progress_note(if !ctrl.implemented("start-install") {
         t.text("Starting new downloads is not available in this build.")
     } else if ctrl.game_delays_installs() && tasks.iter().any(|task|task.status=="queued") {
-        t.text_cs("Downloads that overlap the running game wait until it closes.","Přenosy, které by zasáhly do spuštěné hry, počkají na její ukončení.")
+        t.t("native.downloads_that_overlap_the_running_game_wa_bc222c6726")
     } else if snapshot.flag("downloadProgressSupported") == Some(false) {
         t.t("ui.update_the_nexus_backend_in_settings_for_numeric_0385fd0")
     } else { String::new() }.into());
@@ -1604,7 +1597,7 @@ fn paint_queue(ctrl: &mut Controller, ui: &App) {
             let cover=ctrl.peek_art(url.as_deref());
             crate::generated::GameUpdateRow {
             id:game.id.clone().into(), title:game.title.clone().into(),version:version.into(),
-            label:action.as_ref().filter(|item|item.action=="preview-update").map(|item|item.label.clone()).unwrap_or_else(||t.text_cs("Update","Aktualizovat")).into(),
+            label:action.as_ref().filter(|item|item.action=="preview-update").map(|item|item.label.clone()).unwrap_or_else(||t.t("native.update_c1c1009d3f")).into(),
             enabled:action.is_some_and(|item|item.enabled), focus_id:22000+i as i32,
             cover_loaded:cover.is_some(), cover:cover.unwrap_or_default(),
         }}).collect::<Vec<_>>()
@@ -1624,24 +1617,24 @@ fn paint_queue(ctrl: &mut Controller, ui: &App) {
         let progress = if complete { Some(100.0) } else { task.progress };
         let detail = if task.destination.is_empty() {task.product_id.clone()}else{format!("{} · {}", task.product_id, task.destination)};
         let mut phase = if let Some(error)=&task.error {t.text(error)} else if paused && !task.recovered {
-            t.text_cs("Paused","Pozastaveno")
+            t.t("ui.paused_e159b06")
         } else { match task.phase.as_str() {
-            "addon-waiting"=>t.text_cs("Waiting to install","Čeká na instalaci"),
-            "addon-preparing"=>t.text_cs("Preparing add-on installation","Připravuji instalaci doplňku"),
-            "addon-not-started"=>t.text_cs("Add-on not started. Select Resume to install it.","Instalace doplňku nezačala. Spustíte ji tlačítkem Pokračovat."),
-            "initializing"=>t.text_cs("Preparing download","Připravuji stahování"),
-            "metadata"=>t.text_cs("Reading package metadata","Načítám metadata balíčku"),
-            "downloading" if task.msixvc2 => t.text_cs("Downloading game files", "Stahuji soubory hry"),
-            "downloading" if task.reused_bytes.is_some()=>t.text_cs("Updating files from local data and downloads","Aktualizuji soubory z místních dat a stahování"),
-            "downloading" if task.kind.as_deref()==Some("content")=>t.text_cs("Downloading and extracting add-on files","Stahuji a rozbaluji doplněk"),
-            "downloading"=>t.text_cs("Downloading and extracting game files","Stahuji a rozbaluji soubory hry"),
-            "finalizing"|"complete" if !complete=>t.text_cs("Finalizing installation","Dokončuji instalaci"),
+            "addon-waiting"=>t.t("native.waiting_to_install_6e22aa4f4b"),
+            "addon-preparing"=>t.t("native.preparing_add_on_installation_77b8fbcaaa"),
+            "addon-not-started"=>t.t("native.add_on_not_started_select_resume_to_instal_2fd3866d88"),
+            "initializing"=>t.t("native.preparing_download_4aed751022"),
+            "metadata"=>t.t("native.reading_package_metadata_180907991a"),
+            "downloading" if task.msixvc2 => t.t("native.downloading_game_files_b97afc0fe0"),
+            "downloading" if task.reused_bytes.is_some()=>t.t("native.updating_files_from_local_data_and_downloa_fd4da9b671"),
+            "downloading" if task.kind.as_deref()==Some("content")=>t.t("native.downloading_and_extracting_add_on_files_52063a2fbe"),
+            "downloading"=>t.t("native.downloading_and_extracting_game_files_a6522af083"),
+            "finalizing"|"complete" if !complete=>t.t("native.finalizing_installation_92b09d4f30"),
             _=>t.text(&task.phase),
         }};
         if recovering { phase = t.text("Checking saved download…"); }
         if complete {
             phase = if task.msixvc2 {
-                t.text_cs("Installed, launch unavailable", "Nainstalováno, spuštění není dostupné")
+                t.t("native.installed_launch_unavailable_924ef27e33")
             } else {
                 t.t("message.installation_complete_2cee7aa")
             };
@@ -1652,8 +1645,8 @@ fn paint_queue(ctrl: &mut Controller, ui: &App) {
         }
         let breakdown=match (task.reused_bytes,task.network_bytes) {
             (Some(reused),Some(network))=>Some(t.t_values("downloads.reused_and_network",&[("reused",&snapshot::size_text(reused)),("network",&snapshot::size_text(network))])),
-            (Some(reused),None)=>Some(format!("{} {}",snapshot::size_text(reused),t.text_cs("reused locally","z místních dat"))),
-            (None,Some(network))=>Some(format!("{} {}",snapshot::size_text(network),t.text_cs("downloaded","staženo"))),
+            (Some(reused),None)=>Some(format!("{} {}",snapshot::size_text(reused),t.t("native.reused_locally_5e1a45a0f7"))),
+            (None,Some(network))=>Some(format!("{} {}",snapshot::size_text(network),t.t("native.downloaded_b7a8a844a6"))),
             (None,None)=>None,
         };
         if let Some(breakdown)=breakdown{phase.push_str(&format!(" · {breakdown}"));}
@@ -1759,9 +1752,9 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     ui.set_settings_libraries_title(t.text("Game libraries").into());
     ui.set_settings_library_add(t.text("Add library").into());
     ui.set_settings_library_default(t.text("Make default").into());
-    ui.set_settings_library_default_badge(t.text_cs("Default", "Výchozí").into());
+    ui.set_settings_library_default_badge(t.t("native.default_21b111cbfe").into());
     ui.set_settings_library_remove(t.text("Remove location").into());
-    ui.set_settings_library_restore(t.text_cs("Use built-in library", "Použít vestavěnou knihovnu").into());
+    ui.set_settings_library_restore(t.t("native.use_built_in_library_a63043a18a").into());
     ui.set_settings_libraries_help(t.text("Choose a library for each installation. Removing a location never moves or deletes its games.").into());
     let locations = snapshot.child("gameLibraries");
     ui.set_settings_library_restore_visible(locations.is_some_and(|view|view.flag("builtinHidden")==Some(true)));
@@ -1769,7 +1762,7 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
         let is_default=row.bool_or("default",false);
         let available=row.bool_or("available",false);
         let name=row.text("name").unwrap_or("Game library");
-        let name=if row.text("id")==Some("default") {t.text_cs("Built-in library","Vestavěná knihovna")}else{t.text(name)};
+        let name=if row.text("id")==Some("default") {t.t("native.built_in_library_a637a5a8c4")}else{t.text(name)};
         let capacity=if !available {t.text("Drive or folder unavailable")}else{
             let free=package_bytes(row,"availableBytes").map(snapshot::size_text).unwrap_or_else(||t.text("Unavailable"));
             let total=package_bytes(row,"totalBytes").map(snapshot::size_text).unwrap_or_else(||t.text("Unavailable"));
@@ -1788,9 +1781,9 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     ui.set_settings_scale_value(scale_value.into());
     ui.set_settings_scale_visible(ctrl.supports_setting(crate::core_settings::ui::SCALE));
     ui.set_settings_scale_enabled(ctrl.supports_setting(crate::core_settings::ui::SCALE) && !ctrl.interface_saving());
-    ui.set_settings_scale_label(t.text_cs("Interface scale","Měřítko rozhraní").into());
-    ui.set_settings_scale_note(t.text_cs("Scale changes apply the next time you open Nexus.","Změna měřítka se použije při příštím otevření Nexusu.").into());
-    ui.set_settings_interface_title(t.text_cs("Interface settings","Nastavení rozhraní").into());
+    ui.set_settings_scale_label(t.t("native.interface_scale_6ba5218d81").into());
+    ui.set_settings_scale_note(t.t("native.scale_changes_apply_the_next_time_you_open_00d999d70b").into());
+    ui.set_settings_interface_title(t.t("native.interface_settings_a49c5f67dc").into());
     ui.set_settings_interface_saving(ctrl.interface_saving());
     ui.set_settings_tray_editable(ctrl.supports_setting("closeToTray"));
     ui.set_settings_shader_enabled(ctrl.shader_cache_editable());
@@ -1811,30 +1804,29 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     ui.set_settings_launcher_check_enabled(ctrl.can_check_component_updates());
     ui.set_settings_launcher_check_busy(ctrl.component_update_check_pending());
     ui.set_settings_update_all_visible(ctrl.component_update_ready());
-    ui.set_settings_update_all_label(t.text_cs("Update all", "Aktualizovat vše").into());
+    ui.set_settings_update_all_label(t.t("updates.action").into());
     ui.set_settings_launcher_steam_label(t.text("Add launcher to Steam").into());
     ui.set_settings_launcher_steam_enabled(ctrl.launcher_steam_available());
     ui.set_settings_launcher_steam_busy(ctrl.steam_shortcut_pending());
-    ui.set_settings_launcher_quit_label(t.text_cs("Quit Nexus", "Ukončit Nexus").into());
-    ui.set_settings_auto_steam_label(t.text_cs("Import installed games to Steam", "Importovat nainstalované hry do Steamu").into());
-    ui.set_settings_auto_steam_help(t.text_cs("Automatically imports games into your Steam Library after you install them in Nexus.", "Po instalaci hry v Nexusu ji automaticky přidá do knihovny Steamu.").into());
+    ui.set_settings_launcher_quit_label(t.t("native.quit_nexus_0d3adc18e9").into());
+    ui.set_settings_auto_steam_label(t.t("native.import_installed_games_to_steam_09d3c687de").into());
+    ui.set_settings_auto_steam_help(t.t("native.automatically_imports_games_into_your_stea_07bfe35bc1").into());
     ui.set_settings_auto_steam_on(snapshot.child("settings").and_then(|s|s.flag(crate::core_settings::AUTO_STEAM))==Some(true));
     ui.set_settings_auto_steam_enabled(ctrl.supports_setting(crate::core_settings::AUTO_STEAM));
     let auto_update=crate::core_settings::AUTO_GAME_UPDATES;
-    ui.set_settings_auto_update_label(t.text_cs("Automatically update games", "Automaticky aktualizovat hry").into());
-    ui.set_settings_auto_update_help(t.text_cs("Downloads available updates when Nexus is idle and no game is running.", "Stahuje dostupné aktualizace, když je Nexus nečinný a neběží žádná hra.").into());
+    ui.set_settings_auto_update_label(t.t("native.automatically_update_games_d9586c132e").into());
+    ui.set_settings_auto_update_help(t.t("native.downloads_available_updates_when_nexus_is_f658b72d8a").into());
     ui.set_settings_auto_update_on(snapshot.child("settings").and_then(|s|s.flag(auto_update))==Some(true));
     ui.set_settings_auto_update_enabled(ctrl.supports_setting(auto_update)&&ctrl.implemented("update-installed-game"));
-    ui.set_settings_controller_title(t.text_cs("Controllers", "Ovladače").into());
-    ui.set_settings_controller_help(t.text_cs("Defaults for all games. Override them in each game's launch tools.",
-        "Výchozí nastavení pro všechny hry. Výjimky lze nastavit v možnostech spuštění jednotlivých her.").into());
+    ui.set_settings_controller_title(t.t("native.controllers_baebf11e83").into());
+    ui.set_settings_controller_help(t.t("native.defaults_for_all_games_override_them_in_ea_721ea6a0ec").into());
     let controller_rows = [(DUAL_SENSE, 6126), (DUAL_SHOCK_4, 6127)].into_iter().map(|(key, focus_id)| crate::generated::ToggleRow {
         key: key.into(), label: ctrl.controller_label(key).into(), detail: controller_help(&t, key).into(),
         checked: ctrl.controller_default(key), enabled: ctrl.controller_default_editable(key), as_switch: true, focus_id,
     }).collect();
     ui.set_settings_controller_defaults(sync_model(ui.get_settings_controller_defaults(), controller_rows));
     ui.set_settings_launcher_version(env!("CARGO_PKG_VERSION").into());
-    ui.set_settings_release_notes_label(t.text_cs("What's new", "Co je nového").into());
+    ui.set_settings_release_notes_label(t.t("native.what_s_new_135e912e89").into());
     let overline = t.t("auth.store_account");
     ui.set_settings_account_overline(overline.into());
     let account_name = if auth.player.is_some() { auth.username.as_deref() }
@@ -1845,8 +1837,8 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     let player_name = auth.player.as_deref().map(|player| match auth.gamertag.as_deref().filter(|tag| *tag != player) {
         Some(tag) => format!("{tag} · {player}"), None => player.to_owned(),
     });
-    ui.set_settings_account_player_role(player_name.map(|name| t.text_cs("Xbox player: {name}", "Hráč Xbox: {name}").replace("{name}", &name)).unwrap_or_default().into());
-    ui.set_settings_player_title(t.text_cs("Separate player account", "Samostatný hráčský účet").into());
+    ui.set_settings_account_player_role(player_name.map(|name| t.t_values("auth.active_player", &[("name", name.as_str())])).unwrap_or_default().into());
+    ui.set_settings_player_title(t.t("native.separate_player_account_ea392685ec").into());
     ui.set_settings_player_detail(t.t("ui.player_account_help_1d6f365").into());
     let account_busy = ctrl.account_busy();
     let can_cancel = ctrl.can_cancel_sign_in();
@@ -1875,7 +1867,7 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     ui.set_settings_saved_player_actions_enabled(!account_busy);
     ui.set_settings_saved_player_use_allowed(ctrl.implemented(crate::core_saved_players::USE));
     ui.set_settings_saved_player_forget_allowed(ctrl.implemented(crate::core_saved_players::FORGET));
-    ui.set_settings_saved_player_use_label(t.text_cs("Use", "Použít").into());
+    ui.set_settings_saved_player_use_label(t.t("native.use_c36d819e7b").into());
     let active_player=auth.player.as_deref().unwrap_or_default();
     let active_store=auth.username.as_deref().unwrap_or_default();
     let same_account=ui.get_settings_saved_active_account().as_str()==active_store && ui.get_settings_saved_player_active().as_str()==active_player;
@@ -1914,7 +1906,7 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     let native_sdk_check = ctrl.implemented(crate::core_components::BACKEND_CHECK);
     ui.set_settings_portable_visible(portable.is_some() || native_sdk_check);
     ui.set_settings_native_sdk_check(native_sdk_check);
-    ui.set_settings_portable_title(t.text_cs("Nexus Backend", "Nexus Backend").into());
+    ui.set_settings_portable_title(t.t("native.nexus_backend_f1ea5b26bb").into());
     ui.set_settings_portable_detail(if snapshot.text("backendBootstrap").is_some_and(|s|s!="ready") {backend_bootstrap_status(ctrl)} else {match (snapshot.flag("nativeBackendUnavailable"),snapshot.text("nativeBackendVersion")) {
         (Some(true),_)=>t.text("Unavailable"),
         (_,Some(version))=>version.to_owned(),
@@ -1939,20 +1931,20 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     ui.set_settings_backend_check_busy(ctrl.backend_release_check_pending());
     ui.set_settings_backend_update_visible(ctrl.pending_backend_update().is_some());
     ui.set_settings_backend_update_enabled(ctrl.backend_update_enabled());
-    ui.set_settings_backend_folder_label(if snapshot.flag("nativeBackendManaged")==Some(true) && ctrl.implemented(crate::domain::wire::BACKEND_FOLDER) {t.text_cs("Open backend folder","Otevřít složku backendu").into()} else {Default::default()});
+    ui.set_settings_backend_folder_label(if snapshot.flag("nativeBackendManaged")==Some(true) && ctrl.implemented(crate::domain::wire::BACKEND_FOLDER) {t.t("native.open_backend_folder_8fef997a99").into()} else {Default::default()});
     ui.set_settings_backend_folder_enabled(ctrl.backend_folder_available());
-    ui.set_settings_backend_diagnostics_label(t.text_cs("Open diagnostic log", "Otevřít diagnostický log").into());
+    ui.set_settings_backend_diagnostics_label(t.t("ui.open_diagnostic_log_56966bb").into());
     ui.set_settings_backend_diagnostics_visible(ctrl.implemented("read-backend-diagnostic-log"));
     ui.set_settings_backend_diagnostics_enabled(ctrl.backend_diagnostics_available());
     ui.set_settings_backend_import(t.t("backend.install_from_archive").into());
-    ui.set_settings_backend_update(if component_updates {t.text_cs("Update", "Aktualizovat")} else if backend.available() { t.t("ui.update_backend_bddcd8b") } else { t.t("ui.install_backend_73e7239") }.into());
+    ui.set_settings_backend_update(if component_updates {t.t("native.update_c1c1009d3f")} else if backend.available() { t.t("ui.update_backend_bddcd8b") } else { t.t("ui.install_backend_73e7239") }.into());
     ui.set_settings_runtime_title("Nexus Runtime".into());
     ui.set_settings_runtime_detail(Default::default());
     ui.set_settings_runtime_location_label(t.text("Choose runtime folder").into());
     ui.set_settings_runtime_root_enabled(ctrl.can_choose_runtime_root());
-    ui.set_settings_runtime_open_label(t.text_cs("Open runtime folder", "Otevřít složku runtimů").into());
+    ui.set_settings_runtime_open_label(t.t("native.open_runtime_folder_6b79c9554d").into());
     ui.set_settings_runtime_open_enabled(ctrl.runtime_folder_available());
-    ui.set_settings_runtime_check_label(t.text_cs("Check releases", "Zkontrolovat vydání").into());
+    ui.set_settings_runtime_check_label(t.t("native.check_releases_d312730469").into());
     ui.set_settings_runtime_check_enabled(ctrl.can_check_runtime_release());
     ui.set_settings_runtime_check_busy(ctrl.runtime_release_pending().unwrap_or("").into());
     ui.set_settings_runtime_check_visible(ctrl.implemented("runtime-family-check"));
@@ -1977,7 +1969,7 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
             let version = state.and_then(|item| item.text("version")).or_else(|| installed.text("version"));
             if let Some(version) = version { lines.push(t.t_values("runtime.families_version", &[("version", version)])); }
             else if let Some(build) = installed.text("buildId").filter(|s| s.len()==64 && s.bytes().all(|b|b.is_ascii_hexdigit())) {
-                lines.push(format!("{} {}", t.text_cs("Build", "Sestavení"), &build[..12]));
+                lines.push(format!("{} {}", t.t("native.build_bdd254b65b"), &build[..12]));
             }
         }
         if let Some(review)=ctrl.runtime_release_review(id) {
@@ -2009,27 +2001,24 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
             if let Some(error) = state.text("error") { lines.push(t.text(error)); }
         }
         let install_label=ctrl.runtime_install_offer(id).map(|offer|if installed.is_some() || offer.text("planId").is_some() {
-            t.text_cs("Update", "Aktualizovat")
+            t.t("native.update_c1c1009d3f")
         } else {t.t("ui.install_569ca49")});
         crate::generated::RuntimeFamilyRow {id:id.into(),title:title.into(),detail:lines.join("\n").into(),status:status.into(),tone:tone.into(),
             install_label:install_label.unwrap_or_default().into(),install_enabled:ctrl.can_install_runtime_release(id) }
     }).collect();
     ui.set_settings_runtime_families(sync_control_rows(ui.get_settings_runtime_families(),families,|a,b|
         a.id == b.id && a.install_label == b.install_label));
-    ui.set_settings_storage_title(t.text_cs("Advanced", "Pokročilé").into());
+    ui.set_settings_storage_title(t.t("native.advanced_9f088dbebd").into());
     ui.set_settings_save_import_visible(ctrl.implemented(crate::core_save_import::PREVIEW)
         && ctrl.implemented(crate::core_save_import::APPLY));
     ui.set_settings_save_import_enabled(ctrl.can_review_save_import() && !ui.get_booting());
-    ui.set_settings_save_import_label(t.text_cs("Import saved data", "Importovat uložená data").into());
-    ui.set_settings_save_import_help(t.text_cs(
-        "Check for saves from the previous Electron launcher before copying anything.",
-        "Najde uložená data z předchozího launcheru v Electronu. Než se cokoli zkopíruje, zobrazí se náhled.",
-    ).into());
+    ui.set_settings_save_import_label(t.t("native.import_saved_data_990c259380").into());
+    ui.set_settings_save_import_help(t.t("native.check_for_saves_from_the_previous_electr_19d326aa08").into());
     ui.set_settings_install_root_label(t.t("ui.default_game_location_5e830cb").into());
-    ui.set_settings_market_label(t.text_cs("Store region", "Region obchodu").into());
-    ui.set_settings_market_help(t.text_cs("Controls which Microsoft Store catalog Nexus uses. Keep neutral unless you need a specific region, such as US or GB (UK).", "Určuje katalog Microsoft Store. Nech neutral, pokud nepotřebuješ konkrétní region, třeba US nebo GB (Spojené království).").into());
-    ui.set_settings_parallel_label(t.text_cs("Parallel download streams", "Souběžné přenosy při stahování").into());
-    ui.set_settings_parallel_help(t.text_cs("Number of connections used to download one game. The default is 4; change it only if downloads are slow or unstable.", "Počet spojení pro stahování jedné hry. Výchozí hodnota je 4; měň ji jen při pomalém nebo nestabilním stahování.").into());
+    ui.set_settings_market_label(t.t("native.store_region_56b156b0e0").into());
+    ui.set_settings_market_help(t.t("native.controls_which_microsoft_store_catalog_nex_537c523574").into());
+    ui.set_settings_parallel_label(t.t("native.parallel_download_streams_47de3078fc").into());
+    ui.set_settings_parallel_help(t.t("native.number_of_connections_used_to_download_one_5141f8fea8").into());
     ui.set_settings_runtime_root_label(t.t("ui.versioned_runtime_directory_3764480").into());
     ui.set_settings_wine_label(t.t("ui.wine_proton_binary_2b08a4a").into());
     ui.set_settings_save(t.t("ui.save_1509f56").into());
@@ -2037,7 +2026,7 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     ui.set_settings_shader_detail(t.t("ui.limit_mesa_and_nvidia_driver_caches_per_game_13f5b89").into());
     ui.set_settings_shader_label(t.t("ui.driver_cache_limit_gib_acf77d9").into());
     ui.set_settings_save_shader(t.t("ui.save_cache_limit_a1d0333").into());
-    ui.set_settings_bandwidth_title(t.text_cs("Limit download speed", "Omezit rychlost stahování").into());
+    ui.set_settings_bandwidth_title(t.t("native.limit_download_speed_947aae8865").into());
     ui.set_settings_bandwidth_detail(t.t("ui.limit_the_combined_game_download_speed_across_al_baea745").into());
     ui.set_settings_bandwidth_label(t.t("ui.download_speed_limit_mib_s_1b1cf51").into());
     ui.set_settings_save_bandwidth(t.t("ui.save_download_limit_8abf702").into());
@@ -2051,24 +2040,24 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
         let status = match &shortcut.status {
             Status::Waiting => t.text("Approve the shortcut in your desktop settings."),
             Status::Active(key) => format!("{}: {key}", t.text("Global shortcut")),
-            Status::Unassigned => t.text_cs("No shortcut is assigned.", "Zkratka není nastavená."),
+            Status::Unassigned => t.t("native.no_shortcut_is_assigned_0aa4daee2b"),
             Status::Failed if shortcut.opted_in() => t.text("Shortcut could not be restored. Turn it off and back on to retry."),
             Status::Failed => t.text("The desktop did not enable the shortcut. Check permissions and retry."),
             Status::Stopping => t.text("Closing the desktop shortcut session…"),
             Status::Off if available => t.t("settings.guide_off"),
             Status::Off => match ctrl.guide_display.status {
-                crate::native_overlay::DisplayCapability::Checking => t.text_cs("Checking Guide display support…","Ověřuji podporu zobrazení Guide…"),
-                crate::native_overlay::DisplayCapability::MissingLayerShell => t.text_cs("This Wayland compositor does not support the layer needed by Guide.","Tomuto kompozitoru Wayland chybí vrstva potřebná pro Guide."),
-                crate::native_overlay::DisplayCapability::Unavailable => t.text_cs("The Wayland connection for Guide could not be verified.","Připojení Wayland pro Guide se nepodařilo ověřit."),
-                crate::native_overlay::DisplayCapability::NoWayland => t.text_cs("The in-game Guide needs a supported Wayland compositor or a local X11 display.","Herní Guide potřebuje podporovaný kompozitor Wayland nebo místní displej X11."),
-                crate::native_overlay::DisplayCapability::X11Unavailable => t.text_cs("The local X11 display could not support the Guide window.","Místní displej X11 nepodporuje okno Guide nebo není dostupný."),
-                crate::native_overlay::DisplayCapability::Ready|crate::native_overlay::DisplayCapability::X11Ready => t.text_cs("The launcher service is not ready for Guide.","Služba launcheru zatím není připravená pro Guide."),
+                crate::native_overlay::DisplayCapability::Checking => t.t("native.checking_guide_display_support_fe8b3a7486"),
+                crate::native_overlay::DisplayCapability::MissingLayerShell => t.t("native.this_wayland_compositor_does_not_support_t_8e1d143855"),
+                crate::native_overlay::DisplayCapability::Unavailable => t.t("native.the_wayland_connection_for_guide_could_not_7900fe3ebe"),
+                crate::native_overlay::DisplayCapability::NoWayland => t.t("native.the_in_game_guide_needs_a_supported_waylan_31a00fddd2"),
+                crate::native_overlay::DisplayCapability::X11Unavailable => t.t("native.the_local_x11_display_could_not_support_th_73c2b33707"),
+                crate::native_overlay::DisplayCapability::Ready|crate::native_overlay::DisplayCapability::X11Ready => t.t("native.the_launcher_service_is_not_ready_for_guid_9fb44f7b69"),
             },
         };
         let save = available && shortcut.draft.is_some() && shortcut.can_record() && !shortcut.recording;
-        let status = if save { t.text_cs("Save to apply the recorded shortcut.", "Uložením použiješ nahranou zkratku.") } else { status };
+        let status = if save { t.t("native.save_to_apply_the_recorded_shortcut_9f24f66019") } else { status };
         ui.set_settings_guide_shortcut_status(if shortcut.preference_problem || shortcut.side_save_failed { format!("{status} {}", t.text("Preference could not be saved.")) } else { status }.into());
-        ui.set_settings_guide_shortcut_label(t.text_cs("Save shortcut", "Uložit zkratku").into());
+        ui.set_settings_guide_shortcut_label(t.t("native.save_shortcut_5a88d622eb").into());
         ui.set_settings_guide_shortcut_enabled(save);
         ui.set_settings_guide_on(shortcut.enabled());
         ui.set_settings_guide_switch_enabled(available && shortcut.status != Status::Stopping && !shortcut.recording);
@@ -2076,15 +2065,15 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
         ui.set_settings_guide_controls_label(t.t("settings.guide_controls").into());
         ui.set_settings_guide_keyboard_label(t.t("settings.guide_shortcut").into());
         ui.set_settings_guide_keyboard_help(if shortcut.desktop_editor {
-            t.text_cs("Your desktop manages this shortcut. Confirm the change in its settings.", "Zkratku spravuje pracovní prostředí. Změnu potvrď v jeho nastavení.")
+            t.t("native.your_desktop_manages_this_shortcut_confi_4de08471a2")
         } else {
-            t.text_cs("Press a new key combination, then save it here.", "Stiskni novou kombinaci kláves a ulož ji tady.")
+            t.t("native.press_a_new_key_combination_then_save_it_72eb73d1fa")
         }.into());
         ui.set_settings_guide_side_label(t.t("settings.guide_side").into());
         ui.set_settings_guide_side_value(t.t(if shortcut.side == crate::native_overlay::Side::Right { "settings.guide_right" } else { "settings.guide_left" }).into());
         ui.set_settings_guide_side_enabled(available && !shortcut.recording);
-        ui.set_settings_guide_shortcut_binding(if shortcut.recording { t.text("Press a shortcut, or Esc to cancel") } else if shortcut.binding().is_empty() { t.text_cs("Not assigned", "Nenastavená") } else { shortcut.binding().to_owned() }.into());
-        ui.set_settings_guide_shortcut_record(if shortcut.recording { t.text_cs("Cancel", "Zrušit") } else { t.text_cs("Change shortcut", "Změnit zkratku") }.into());
+        ui.set_settings_guide_shortcut_binding(if shortcut.recording { t.text("Press a shortcut, or Esc to cancel") } else if shortcut.binding().is_empty() { t.t("native.not_assigned_13075c2336") } else { shortcut.binding().to_owned() }.into());
+        ui.set_settings_guide_shortcut_record(if shortcut.recording { t.t("settings.guide_cancel_recording") } else { t.t("native.change_shortcut_908fd5139a") }.into());
         ui.set_settings_guide_shortcut_record_enabled(available && (shortcut.can_record() || shortcut.can_edit_on_desktop()));
     }
     ui.set_settings_verbose_label(t.t("ui.verbose_game_logs_58e750b").into());
@@ -2284,9 +2273,9 @@ fn paint_store(ctrl: &mut Controller, ui: &App) {
         } else if is_queued {
             t.t("ui.in_install_queue_7c818f2")
         } else if bundle {
-            t.text_cs("Verify and install","Ověřit a instalovat")
+            t.t("ui.verify_and_install_27d773b")
         } else if base.is_some() {
-            t.text_cs("Install base game","Instalovat základní hru")
+            t.t("native.install_base_game_0d86450a4f")
         } else {
             t.t("ui.install_569ca49")
         };
@@ -2336,11 +2325,9 @@ fn paint_store(ctrl: &mut Controller, ui: &App) {
 
 fn controller_help(t: &crate::i18n::Lang, key: &str) -> String {
     if key == DUAL_SENSE {
-        t.text_cs("Use SDL input if a DualSense is not detected in-game. Advanced haptics and adaptive triggers may be unavailable.",
-            "Pokud hra nerozpozná DualSense, použij vstup přes SDL. Pokročilá haptika a adaptivní triggery nemusí fungovat.")
+        t.t("native.use_sdl_input_if_a_dualsense_is_not_detect_41b29bca7f")
     } else {
-        t.text_cs("Use SDL input if a DualShock 4 is not detected. Also applies to third-party dongles that identify as DualShock 4 (054c:09cc).",
-            "Pokud hra nerozpozná DualShock 4, použij vstup přes SDL. Platí i pro adaptéry jiných výrobců, které se hlásí jako DualShock 4 (054c:09cc).")
+        t.t("native.use_sdl_input_if_a_dualshock_4_is_not_dete_83ddddc156")
     }
 }
 
@@ -2362,10 +2349,10 @@ fn paint_overlays(ctrl: &mut Controller, ui: &App) {
     if let Some(draft) = &ctrl.game_settings {
         ui.set_game_settings_name(draft.title.clone().into());
         let cloud_disable_supported=ctrl.game_cloud_disable_supported(&draft.runtime);
-        ui.set_game_settings_cloud_saves_label(t.text_cs("Disable cloud saves", "Vypnout ukládání do cloudu").into());
+        ui.set_game_settings_cloud_saves_label(t.t("native.disable_cloud_saves_9215049ff6").into());
         ui.set_game_settings_cloud_saves_enabled(cloud_disable_supported || draft.cloud_saves_disabled);
         ui.set_game_settings_cloud_saves_detail(if cloud_disable_supported {
-            t.text_cs("Applies to Xbox Game Saves from the next launch, not to the game's own cloud services.","Od příštího spuštění vypne synchronizaci přes Xbox Game Saves, ne vlastní cloud hry.")
+            t.t("native.applies_to_xbox_game_saves_from_the_next_l_6eed57f0bf")
         } else {String::new()}.into());
         ui.set_game_settings_cloud_saves_disabled(draft.cloud_saves_disabled);
         let tools = &draft.launch_tools;
@@ -2415,7 +2402,7 @@ fn paint_overlays(ctrl: &mut Controller, ui: &App) {
         ui.set_game_settings_runtime_label(t.t("runtime.game_runtime").into());
         ui.set_game_settings_runtime_scanning(ctrl.runtime_choices_loading());
         ui.set_game_settings_runtime_hint(if imported_runtime {
-            t.text_cs("This game keeps its imported runtime location and family.","Tato hra používá původní složku a variantu importovaného runtime.")
+            t.t("native.this_game_keeps_its_imported_runtime_locat_edb4ad81e7")
         } else {t.text("Install managed runtimes in Settings. Changing the family keeps the existing game prefix and saves.")}.into());
         ui.set_game_settings_name_label(t.t("ui.display_name_2b7f6a8").into());
         ui.set_game_settings_locale_label(t.t("ui.game_language_2334975").into());
@@ -2428,17 +2415,17 @@ fn paint_overlays(ctrl: &mut Controller, ui: &App) {
         ui.set_game_settings_locale_options(sync_model(ui.get_game_settings_locale_options(),locale_options));
         ui.set_game_settings_locale(locale.into());
         ui.set_game_settings_locale_scanning(scanning);
-        ui.set_game_settings_locale_hint(t.text_cs("Choosing a language does not download language packs.", "Volba jazyka nestahuje jazykové balíčky.").into());
+        ui.set_game_settings_locale_hint(t.t("native.choosing_a_language_does_not_download_lang_794fde1879").into());
     }
     ui.set_dialog_report_editor(ctrl.diagnostic_editor_visible());
     ui.set_dialog_editor_key(ctrl.dialog.as_ref().filter(|d|d.kind=="diagnostic-report").map(|d|d.target.clone()).unwrap_or_default().into());
     ui.set_dialog_editor_note(t.text("Automatic redaction is best effort. Review and remove private details before sharing. Maximum 4 MiB.").into());
-    ui.set_dialog_folder_label(if ctrl.diagnostic_folder_target().is_some() { t.text_cs("Show log folder", "Otevřít složku logu").into() } else { "".into() });
+    ui.set_dialog_folder_label(if ctrl.diagnostic_folder_target().is_some() { t.t("native.show_log_folder_71a721474b").into() } else { "".into() });
     ui.set_dialog_folder_enabled(ctrl.diagnostic_folder_available());
     let save_preview=ctrl.dialog.as_ref().is_some_and(|d|d.kind=="save-import-preview");
     ui.set_dialog_save_import_path(if save_preview {ctrl.save_import_path.as_str().into()}else{Default::default()});
-    ui.set_dialog_save_import_destination(t.text_cs("DESTINATION IN NEXUS","CÍLOVÁ SLOŽKA V NEXUSU").into());
-    ui.set_dialog_save_import_note(t.text_cs("Close the previous launcher and any games before importing. Linked folders outside the prefix stay in place.", "Před importem zavři předchozí launcher a všechny spuštěné hry. Odkazované složky mimo prefix zůstanou na svém místě.").into());
+    ui.set_dialog_save_import_destination(t.t("native.destination_in_nexus_e87ba85cb2").into());
+    ui.set_dialog_save_import_note(t.t("native.close_the_previous_launcher_and_any_games_986de18484").into());
     let location_step=ctrl.dialog.as_ref().is_some_and(|d|d.kind=="package-location");
     let content_open=ctrl.dialog.as_ref().is_some_and(|d|matches!(d.kind.as_str(),"package-content"|"package-location"))&&ctrl.install_content_selection().is_some();
     match &ctrl.dialog {
@@ -2461,16 +2448,16 @@ fn paint_overlays(ctrl: &mut Controller, ui: &App) {
             ui.set_dialog_show_confirm(dialog.confirm.is_some());
             ui.set_dialog_confirm_danger(dialog.kind == "delete-files-confirm");
             let deletion_checkbox=dialog.kind=="cancel-download" && dialog.danger.is_some();
-            ui.set_dialog_delete_check_label(if deletion_checkbox {t.text_cs("Permanently delete this incomplete installation","Trvale smazat tuto neúplnou instalaci").into()}else{Default::default()});
+            ui.set_dialog_delete_check_label(if deletion_checkbox {t.t("native.permanently_delete_this_incomplete_install_aec7847ea0").into()}else{Default::default()});
             ui.set_dialog_delete_checked(deletion_checkbox&&ctrl.cancel_delete_checked);
             let download_cancel=dialog.kind=="cancel-download";
             let delete_hint=deletion_checkbox && ctrl.cancel_delete_needs_confirmation && !dialog.busy;
             ui.set_dialog_progress_note(if download_cancel && dialog.busy {
-                if ctrl.cancel_download_deleting && ctrl.cancel_delete_is_prepared() {t.text_cs("Checking the folder before deleting downloaded files…","Ověřuji složku před smazáním stažených souborů…").into()}
-                else if ctrl.cancel_download_deleting {t.text_cs("Stopping the download before deleting its files…","Zastavuji stahování před smazáním souborů…").into()}
-                else {t.text_cs("Cancelling the download…","Ruším stahování…").into()}
+                if ctrl.cancel_download_deleting && ctrl.cancel_delete_is_prepared() {t.t("native.checking_the_folder_before_deleting_downlo_4b2c723731").into()}
+                else if ctrl.cancel_download_deleting {t.t("native.stopping_the_download_before_deleting_its_1c266b13ca").into()}
+                else {t.t("native.cancelling_the_download_42eb523eea").into()}
             }else{Default::default()});
-            ui.set_dialog_delete_hint(if delete_hint {t.text_cs("Tick the box to confirm permanent deletion.","Zaškrtni políčko pro potvrzení trvalého smazání.").into()}else{Default::default()});
+            ui.set_dialog_delete_hint(if delete_hint {t.t("native.tick_the_box_to_confirm_permanent_deletion_776cfc10ec").into()}else{Default::default()});
             ui.set_dialog_show_danger(dialog.danger.is_some());
             let manual_import = dialog.kind == "import-path";
             ui.set_dialog_import_path(manual_import);
@@ -2494,7 +2481,7 @@ fn paint_overlays(ctrl: &mut Controller, ui: &App) {
             let size=|bytes:Option<f64>|bytes.map(snapshot::size_text).unwrap_or_else(||t.text("Unavailable"));
             // A catalog size can describe only a descriptor, not the payload it references.
             if download.is_some() && installed.is_none() {
-                format!("{}: {} · {}",t.text_cs("Store reports","Store uvádí"),size(download),t.text_cs("Total size unavailable","Celková velikost není k dispozici"))
+                format!("{}: {} · {}",t.t("native.store_reports_864f5eebe7"),size(download),t.t("native.total_size_unavailable_dacfce1aa8"))
             } else {
                 format!("{}: {} · {}: {}",t.text("Download"),size(download),t.text("Installed"),size(installed))
             }
@@ -2510,8 +2497,8 @@ fn paint_overlays(ctrl: &mut Controller, ui: &App) {
         }
         let (total,known)=ctrl.install_space();
         let mut summary=if let Some(bytes)=total {format!("{}: {}",t.text("Estimated disk space"),snapshot::size_text(bytes))}
-            else if known>0.0 {format!("{}: {}",t.text_cs("Minimum disk space","Minimální místo na disku"),snapshot::size_text(known))}
-            else {t.text_cs("The Store did not report a package size.","Store neposkytl velikost balíku.")};
+            else if known>0.0 {format!("{}: {}",t.t("native.minimum_disk_space_01ea7ac940"),snapshot::size_text(known))}
+            else {t.t("native.the_store_did_not_report_a_package_size_dc915816f8")};
         summary.push_str(&format!("\n{}: {}",t.text("Selected add-ons"),selected.len()));
         let mut detail=t.text("The base game is required. Only add-ons with current Store access and a matching PC package can be selected.");
         if let Some(note)=plan.text("addonsUnavailable"){detail.push_str(&format!("\n{}",t.text(note)));}
@@ -2520,14 +2507,14 @@ fn paint_overlays(ctrl: &mut Controller, ui: &App) {
     }
     if content_open && location_step {
         let mut rows=Vec::new();
-        let mut location_name=t.text_cs("Choose a library","Vyber knihovnu");
+        let mut location_name=t.t("native.choose_a_library_c2f98126ed");
         let mut location_detail=String::new();
         if let Some((libraries,selected))=ctrl.install_library_selection(){
             for row in libraries.items("locations"){
                 let id=row.text("id").unwrap_or("");
                 let free=package_bytes(row,"availableBytes").map(snapshot::size_text).unwrap_or_else(||t.text("Unavailable"));
                 let available=row.bool_or("available",false);
-                let capacity=if available{format!("{}: {free}",t.text("Free space"))}else{t.text_cs("Offline","Nedostupná")};
+                let capacity=if available{format!("{}: {free}",t.text("Free space"))}else{t.t("offline.header")};
                 let title=t.text(row.text("name").unwrap_or("Game library"));
                 let detail=format!("{}\n{capacity}",row.text("path").unwrap_or(""));
                 if id==selected {location_name=title.clone();location_detail=detail.clone();}
@@ -2645,8 +2632,8 @@ fn paint_library(ctrl: &mut Controller, ui: &App, snapshot: &Json, games: &[Game
                 t.text("Account library is unavailable. Installed games remain available.")
             }
         } else if deferred {
-            if ctrl.library_install_active() { t.text_cs("Library refresh pending until installation finishes.", "Knihovna se obnoví po dokončení instalace.") }
-            else { t.text_cs("Library will refresh after you close the game.", "Knihovna se obnoví po ukončení hry.") }
+            if ctrl.library_install_active() { t.t("native.library_refresh_pending_until_installation_647b864327") }
+            else { t.t("native.library_will_refresh_after_you_close_the_g_43d422ab51") }
         } else {
             String::new()
         }
@@ -2723,7 +2710,7 @@ fn paint_library(ctrl: &mut Controller, ui: &App, snapshot: &Json, games: &[Game
             _ => t.t("ui.local_installation_e5d8322"),
         };
         let (status, tone) = match game.install_state.as_str() {
-            "staged" => (t.text_cs("Installed, launch unavailable", "Nainstalováno, spuštění není dostupné"), "amber"),
+            "staged" => (t.t("native.installed_launch_unavailable_924ef27e33"), "amber"),
             "incomplete" => (t.t("ui.incomplete_75f33cd"), "amber"),
             "imported" => (t.t("ui.imported_321f179"), "grey"),
             _ => {
@@ -2749,7 +2736,7 @@ fn paint_library(ctrl: &mut Controller, ui: &App, snapshot: &Json, games: &[Game
         let publisher = product.text("publisher").unwrap_or(id).to_string();
         let access = match product.text("access") {
             Some("owned") => t.t("ui.owned_17b760c"),
-            Some("bundle") => t.text_cs("Owned bundle","Koupený balík"),
+            Some("bundle") => t.t("native.owned_bundle_bea84e2c6f"),
             Some("gamepass") => t.t("ui.game_pass_5c83b40"),
             _ => t.t("ui.other_access_542b2ae"),
         };
@@ -2760,8 +2747,8 @@ fn paint_library(ctrl: &mut Controller, ui: &App, snapshot: &Json, games: &[Game
         let label = if unsupported { t.t("ui.store_page_9c667df") }
             else if queued { t.t("ui.in_install_queue_7c818f2") }
             else if preparing { t.t("ui.preparing_5d1fa38") }
-            else if !installable {t.text_cs("Check support","Ověřit podporu")}
-            else if product.text("access")==Some("bundle") {t.text_cs("Verify and install","Ověřit a instalovat")}
+            else if !installable {t.t("native.check_support_8e1821f88e")}
+            else if product.text("access")==Some("bundle") {t.t("ui.verify_and_install_27d773b")}
             else { t.t("ui.install_569ca49") };
         let can_install = available && ctrl.library_can_preview_package(product);
         let mut row = card_row(id, title, &publisher, &access, None, false, &label, "", 2700 + index as i32, 0);

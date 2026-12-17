@@ -1,6 +1,6 @@
 //! Read-only profile navigation on the existing mapped Guide. No separate
 //! window or raw account identifiers in the view. Relationship actions live in the sibling module.
-use super::{overlay_text, Action, App, Controller, Fields, Guide, PartyRecipient, Value, Wire};
+use super::{Action, App, Controller, Fields, Guide, PartyRecipient, Value, Wire};
 use crate::{
     i18n::Lang,
     native_overlay::{Person, ProfilePane, OWN_PROFILE},
@@ -54,24 +54,16 @@ fn score(value: &Value) -> Option<u64> {
 fn load_message(lang: &Lang, phase: Phase) -> String {
     match phase {
         Phase::Details => lang.t("social.loading_xbox_profile_ffd580"),
-        Phase::History => overlay_text(lang, "Loading Xbox games…", "Načítám hry z Xboxu…"),
+        Phase::History => lang.t("native.loading_xbox_games_21f1a9159d"),
         Phase::Done => String::new(),
     }
 }
 fn mark_failure(panel: &mut ProfilePane, phase: Phase, lang: &Lang) {
     panel.retry = true;
     match phase {
-        Phase::Details => panel.status = overlay_text(
-            lang,
-            "Xbox could not load this profile. The player’s privacy settings may limit access.",
-            "Profil Xboxu se nepodařilo načíst. Přístup může omezovat nastavení soukromí hráče.",
-        ),
+        Phase::Details => panel.status = lang.t("native.xbox_could_not_load_this_profile_the_pla_9d4cf8a26b"),
         Phase::History => {
-            panel.history_status = overlay_text(
-                lang,
-                "Xbox could not load this player’s games.",
-                "Hry tohoto hráče se nepodařilo načíst.",
-            )
+            panel.history_status = lang.t("native.xbox_could_not_load_this_player_s_games_45b39cabae")
         }
         Phase::Done => (),
     }
@@ -185,7 +177,7 @@ impl Controller {
         pane.party = visit.party_offer.as_ref().map(|(token, _)| {
             (
                 *token,
-                self.lang.text_cs("Invite to Party", "Pozvat do Party"),
+                self.lang.t("native.invite_to_party_bf1d98350f"),
             )
         });
         guide.worker.show(guide.panel.clone());
@@ -437,17 +429,9 @@ impl Controller {
                         })
                         .collect();
                     pane.history_status = if rows.len() > 32 || result["truncated"] == true {
-                        overlay_text(
-                            lang,
-                            "Showing a partial Xbox game history.",
-                            "Zobrazuji část herní historie Xboxu.",
-                        )
+                        lang.t("native.showing_a_partial_xbox_game_history_8271d6125f")
                     } else if pane.history.is_empty() {
-                        overlay_text(
-                            lang,
-                            "No Xbox games were returned.",
-                            "Xbox nevrátil žádné hry.",
-                        )
+                        lang.t("native.no_xbox_games_were_returned_c4eaa54067")
                     } else {
                         String::new()
                     };

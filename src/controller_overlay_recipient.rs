@@ -1,7 +1,7 @@
 //! Shared, opt-in gamertag lookup for People profiles and new conversations.
 //! A selected row never submits a write channel.
 use super::{
-    clean, overlay_text, Action, App, Controller, Guide, PartyRecipient, Person, Value, Wire,
+    clean, Action, App, Controller, Guide, PartyRecipient, Person, Value, Wire,
 };
 use crate::{i18n::Lang, native_overlay::RecipientPanel};
 use serde_json::json;
@@ -90,7 +90,7 @@ impl Guide {
             self.recipients.rows.clear();
             self.panel.recipient.people.clear();
             self.panel.recipient.status =
-                overlay_text(lang, "Use up to 64 characters.", "Použij nejvýše 64 znaků.");
+                lang.t("native.use_up_to_64_characters_5ae57cb230");
             return;
         };
         let query = query.to_lowercase();
@@ -132,24 +132,16 @@ impl Guide {
         self.recipients.rows = rows;
         self.panel.recipient.people = people;
         self.panel.recipient.status = if self.panel.recipient.people.is_empty() {
-            overlay_text(lang, "No matching friends.", "Žádní odpovídající přátelé.")
+            lang.t("native.no_matching_friends_20823a67bc")
         } else if more {
-            overlay_text(
-                lang,
-                "Type a name to narrow the list.",
-                "Zadej jméno pro zúžení seznamu.",
-            )
+            lang.t("native.type_a_name_to_narrow_the_list_33530c08db")
         } else {
             String::new()
         };
     }
     fn recipient_error(&mut self, lang: &Lang) {
         self.panel.recipient.busy = false;
-        self.panel.recipient.status = overlay_text(
-            lang,
-            "Xbox search could not be completed. Try again.",
-            "Hledání na Xboxu se nepodařilo dokončit. Zkus to znovu.",
-        );
+        self.panel.recipient.status = lang.t("native.xbox_search_could_not_be_completed_try_a_155ab47abf");
     }
 }
 impl Controller {
@@ -203,7 +195,7 @@ impl Controller {
                 if guide.panel.recipient.people.is_empty() {
                     guide.next_refresh = Instant::now();
                     guide.panel.recipient.status =
-                        overlay_text(lang, "Loading Xbox friends…", "Načítám přátele z Xboxu…");
+                        lang.t("native.loading_xbox_friends_21b39d59d7");
                 }
             }
             Action::CancelNewChat(id) if *id == visit && visit > 0 => {
@@ -227,20 +219,12 @@ impl Controller {
                     && guide.panel.recipient.search_available =>
             {
                 let Some(query) = trimmed(text).filter(|query| query.chars().count() >= 2) else {
-                    guide.panel.recipient.status = overlay_text(
-                        lang,
-                        "Enter 2 to 64 characters to search Xbox.",
-                        "Pro hledání na Xboxu zadej 2 až 64 znaků.",
-                    );
+                    guide.panel.recipient.status = lang.t("native.enter_2_to_64_characters_to_search_xbox_d7856a7754");
                     guide.worker.show(guide.panel.clone());
                     return true;
                 };
                 if self.pending_labels.values().any(|label| label == REPLY) {
-                    guide.panel.recipient.status = overlay_text(
-                        lang,
-                        "Wait for the previous search, then try again.",
-                        "Počkej na předchozí hledání a zkus to znovu.",
-                    );
+                    guide.panel.recipient.status = lang.t("native.wait_for_the_previous_search_then_try_ag_d391691514");
                     guide.worker.show(guide.panel.clone());
                     return true;
                 }
@@ -250,7 +234,7 @@ impl Controller {
                 guide.panel.recipient.people.clear();
                 guide.panel.recipient.busy = true;
                 guide.panel.recipient.status =
-                    overlay_text(lang, "Searching Xbox…", "Hledám na Xboxu…");
+                    lang.t("native.searching_xbox_3fd076e287");
                 let request = self
                     .send(ui, wire, SEARCH, vec![json!("search"), json!(query)], REPLY)
                     .ok();
@@ -348,17 +332,9 @@ impl Controller {
             guide.panel.recipient.people = projected.people;
             guide.panel.recipient.busy = false;
             guide.panel.recipient.status = if guide.panel.recipient.people.is_empty() {
-                overlay_text(
-                    &self.lang,
-                    "No Xbox players found.",
-                    "Nebyli nalezeni žádní hráči Xboxu.",
-                )
+                self.lang.t("native.no_xbox_players_found_fbd01e00f5")
             } else if result["truncated"] == true || rows.len() > 40 {
-                overlay_text(
-                    &self.lang,
-                    "Showing part of the Xbox results.",
-                    "Zobrazuji část výsledků Xboxu.",
-                )
+                self.lang.t("native.showing_part_of_the_xbox_results_380997a6dd")
             } else {
                 String::new()
             };
@@ -373,8 +349,8 @@ pub(super) fn labels(lang: &Lang, search_available: bool) -> RecipientPanel {
         search_available,
         title: lang.t("social.new_chat_db1838"),
         profile_title: lang.t("social.find_an_xbox_player_1a269c"),
-        party_title: overlay_text(lang, "Choose Party recipient", "Vyber příjemce do Party"),
-        back: overlay_text(lang, "Back", "Zpět"),
+        party_title: lang.t("native.choose_party_recipient_262147478c"),
+        back: lang.t("native.back_76900f1bfd"),
         placeholder: lang.t("social.search_gamertags_f72069"),
         search: lang.t("social.search_xbox_b4c198"),
         ..RecipientPanel::default()
