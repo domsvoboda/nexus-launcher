@@ -82,7 +82,8 @@ impl View {
         }
         if let Some(code) = &self.code {
             detail.push_str("\n");
-            detail.push_str(&t.text_cs("Error code: ", "Kód chyby: "));
+            detail.push_str(&t.text_cs("Error code:", "Kód chyby:"));
+            detail.push(' ');
             detail.push_str(code);
         }
         (label, heading, detail)
@@ -292,6 +293,39 @@ mod tests {
         json!({"auth":{"stored":true,"username":"store-fixture","player":"player-fixture"},
              "games":[{"id":"one","path":"/inert/one"},{"id":"two","path":"/inert/two"}],"gameOperation":op})
     }
+
+    #[test]
+    fn cloud_error_code_preserves_czech_and_separator() {
+        let mut view = View {
+            status: Status::Unavailable,
+            warning: "Fixture warning".into(),
+            review: true,
+            reason: Some("provider-start"),
+            code: Some("0x80072EE2".into()),
+            ended: true,
+        };
+
+        for (language, expected) in [
+            ("en", "Error code: 0x80072EE2"),
+            ("cs", "Kód chyby: 0x80072EE2"),
+            ("cs-CZ", "Kód chyby: 0x80072EE2"),
+        ] {
+            let lang = crate::i18n::Lang::new(language);
+            let (_, _, detail) = view.copy(&lang);
+            assert_eq!(detail.lines().last(), Some(expected), "{language}");
+        }
+
+        view.code = None;
+
+        for language in ["en", "cs", "cs-CZ"] {
+            let lang = crate::i18n::Lang::new(language);
+            let (_, _, detail) = view.copy(&lang);
+            assert!(!detail.contains("0x80072EE2"));
+            assert!(!detail.contains("Error code:"));
+            assert!(!detail.contains("Kód chyby:"));
+        }
+    }
+
     #[test]
     fn warnings_stay_with_exact_game_after_another_launch_and_ack_is_current_only() {
         let mut history = History::default();

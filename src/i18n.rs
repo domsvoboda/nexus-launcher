@@ -382,4 +382,58 @@ mod tests {
         assert_eq!(catalogs().messages.exact.get("Store region").map(String::as_str), Some("native.store_region_56b156b0e0"));
         assert_eq!(message("xx-YY", "Store region"), "Store region");
     }
+
+    #[test]
+    fn native_ui_messages_are_available_for_translation() {
+        let cases = [
+            ("Cancel recipient selection", "native.cancel_recipient_selection_e21dc2091a"),
+            ("Choose recipient…", "native.choose_recipient_ebd842c1eb"),
+            ("Error code:", "native.error_code_2c35f669a9"),
+            ("Force quit launcher", "native.force_quit_launcher_014255b845"),
+            ("Hide to tray", "native.hide_to_tray_fac215487b"),
+            ("Microsoft sign-in is unavailable.", "native.microsoft_sign_in_is_unavailable_f8452baa63"),
+            ("Microsoft sign-in needs a graphical session.", "native.microsoft_sign_in_needs_a_graphical_sessio_fc075dd3f1"),
+            ("No friends available to invite.", "native.no_friends_available_to_invite_83bc1c7439"),
+            ("Show Nexus Launcher", "native.show_nexus_launcher_09ea96edde"),
+            ("Sign in opens the system browser chooser.", "native.sign_in_opens_the_system_browser_chooser_9160e27407"),
+            ("The selected browser is unavailable. Choose another explicitly.", "native.the_selected_browser_is_unavailable_choose_b2d21f0031"),
+            ("This build cannot add a Microsoft Store account through your browser yet.", "native.this_build_cannot_add_a_microsoft_store_ac_e901f0346c"),
+            ("Waiting for launcher operations to finish…", "native.waiting_for_launcher_operations_to_finish_00293edd49"),
+        ];
+
+        for (text, key) in cases {
+            assert_eq!(
+                catalogs().messages.exact.get(text).map(String::as_str),
+                Some(key),
+                "{text}"
+            );
+            assert_eq!(t("en", key, &[]), text);
+            assert_eq!(message("xx-YY", text), text);
+        }
+    }
+
+    #[test]
+    fn active_player_catalog_interpolates_existing_translations() {
+        let cases = [
+            ("en", "Xbox player: TestPlayer"),
+            ("de", "Xbox Profil: TestPlayer"),
+            ("it", "Giocatore Xbox: TestPlayer"),
+            ("pt-BR", "Jogador: TestPlayer"),
+            ("pl-PL", "Gracz Xbox: TestPlayer"),
+            ("fi", "Xbox-pelaaja: TestPlayer"),
+            ("nl", "Xbox speler: TestPlayer"),
+            ("ru", "Игрок Xbox: TestPlayer"),
+            ("sv", "Xbox-spelare: TestPlayer"),
+            ("xx-YY", "Xbox player: TestPlayer"),
+        ];
+
+        for (language, expected) in cases {
+            let lang = Lang::new(language);
+            assert_eq!(
+                lang.t_values("auth.active_player", &[("name", "TestPlayer")]),
+                expected,
+                "{language}"
+            );
+        }
+    }
 }
