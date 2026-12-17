@@ -37,22 +37,15 @@ impl List {
         }
     }
     pub(crate) fn label(self, lang: &crate::i18n::Lang) -> String {
-        let (en, cs) = match self {
-            Self::Friends => ("Friends", "Přátelé"),
-            Self::Recent => ("Recent players", "Nedávní hráči"),
-            Self::Suggested => ("Suggested players", "Doporučení hráči"),
-            Self::Incoming => ("Incoming friend requests", "Příchozí žádosti"),
-            Self::Sent => ("Sent friend requests", "Odeslané žádosti"),
-            Self::Blocked => ("Blocked players", "Blokovaní hráči"),
+        let key = match self {
+            Self::Friends => "ui.friends_bd104d1",
+            Self::Recent => "native.recent_players_4ce9332441",
+            Self::Suggested => "native.suggested_players_e043f6cb75",
+            Self::Incoming => "native.incoming_friend_requests_48cee381d5",
+            Self::Sent => "native.sent_friend_requests_22c06fafb1",
+            Self::Blocked => "native.blocked_players_fe9b29c1d3",
         };
-        text(lang, en, cs)
-    }
-}
-fn text(lang: &crate::i18n::Lang, en: &str, cs: &str) -> String {
-    if lang.code().split('-').next() == Some("cs") {
-        cs.into()
-    } else {
-        lang.text(en)
+        lang.t(key)
     }
 }
 
@@ -122,7 +115,7 @@ impl Controller {
         let list = self.social.lists.list;
         self.picker = Some(PickerState {
             kind: PICKER.into(),
-            title: text(&self.lang, "People list", "Seznam hráčů"),
+            title: self.lang.t("social.people_list_8dcadc"),
             options: List::ALL
                 .into_iter()
                 .map(|entry| {
@@ -253,7 +246,7 @@ impl Controller {
         );
         ui.set_people_list_label(
             if enabled && !self.social.search.trim().is_empty() {
-                text(lang, "Search results", "Výsledky hledání")
+                lang.t("social.search_results_e978b0")
             } else {
                 pane.list.label(lang)
             }
@@ -261,7 +254,7 @@ impl Controller {
         );
         ui.set_people_list_empty(
             if active {
-                text(lang, "Nobody in this list.", "V tomto seznamu nikdo není.")
+                lang.t("native.nobody_in_this_list_f0478140c6")
             } else {
                 String::new()
             }
@@ -269,17 +262,9 @@ impl Controller {
         );
         ui.set_people_list_status(
             if active && pane.failed {
-                text(
-                    lang,
-                    "Xbox could not load this list.",
-                    "Tento seznam se z Xboxu nepodařilo načíst.",
-                )
+                lang.t("native.xbox_could_not_load_this_list_e0104a644f")
             } else if active && pane.truncated {
-                text(
-                    lang,
-                    "Xbox reports that this list is incomplete.",
-                    "Xbox hlásí, že seznam není úplný.",
-                )
+                lang.t("native.xbox_reports_that_this_list_is_incomplet_e1679ac2e7")
             } else {
                 String::new()
             }
@@ -289,6 +274,6 @@ impl Controller {
             active && !pane.failed && (pane.request.is_some() || pane.rows.is_none() || pane.dirty),
         );
         ui.set_people_list_retry(active && pane.failed);
-        ui.set_people_list_retry_label(text(lang, "Try again", "Zkusit znovu").into());
+        ui.set_people_list_retry_label(lang.t("social.try_again_d8b839").into());
     }
 }

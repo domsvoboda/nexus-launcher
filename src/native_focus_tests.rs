@@ -5087,6 +5087,28 @@ fn compiled_saved_players_follow_confirmed_management_and_current_roles() {
     assert!(!ui.get_settings_player_card_visible() && ui.get_settings_saved_player_names().row_count() == 0);
     assert_eq!(ui.get_settings_account_player_role(), "Xbox player: inert-player-b");
     assert_eq!(ui.get_settings_account_title(), store_b);
+
+    for (language, resolved, expected) in [
+        ("de", "de", "Xbox Profil: inert-player-b"),
+        ("it", "it", "Giocatore Xbox: inert-player-b"),
+        ("pl-PL", "pl-PL", "Gracz Xbox: inert-player-b"),
+        ("fi", "fi", "Xbox-pelaaja: inert-player-b"),
+        ("nl", "nl", "Xbox speler: inert-player-b"),
+        ("ru", "ru", "Игрок Xbox: inert-player-b"),
+        ("cs", "cs", "Hráč Xbox: inert-player-b"),
+        ("cs-CZ", "cs", "Hráč Xbox: inert-player-b"),
+        ("en", "en", "Xbox player: inert-player-b"),
+    ] {
+        let mut localized = closed.clone();
+        localized["settings"]["interfaceLanguage"] = language.into();
+        put(&localized);
+        draw();
+        assert_eq!(ctrl.borrow().lang().code(), resolved);
+        assert_eq!(ui.get_settings_account_player_role(), expected);
+        assert!(ui.get_settings_language_options().iter().any(|label| label == "čeština"));
+        assert!(frames.try_recv().is_err());
+    }
+
     for action in ["settings-player-sign-in", "settings-player-sign-out"] {
         ctrl.borrow_mut().intent(&ui, &wire, "fixture", &crate::domain::connection::Connection::Ready, action, "", "");
     }

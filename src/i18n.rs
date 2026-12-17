@@ -14,6 +14,7 @@ macro_rules! catalog {
 }
 
 pub const LANGUAGES: &[(&str, &str)] = &[
+    ("cs", catalog!("cs")),
     ("de", catalog!("de")),
     ("en", catalog!("en")),
     ("es", catalog!("es")),
@@ -209,9 +210,6 @@ pub fn message(language: &str, text: &str) -> String {
     if text.is_empty() || text.len() > 12_000 || text.contains('\n') || text.contains('\r') {
         return text.to_string();
     }
-    if language.split('-').next()==Some("cs") && text==crate::core_party_media::OUTPUT_UNAVAILABLE {
-        return "Zvukový výstup Party není dostupný. Zkontroluj výstupní zařízení systému a pak se znovu připoj k Party.".into();
-    }
     let normalized = text.replace('\u{2014}', ",");
     let catalogs = catalogs();
     if let Some(key) = catalogs.messages.exact.get(&normalized) {
@@ -292,11 +290,6 @@ impl Lang {
         t(&self.language, key, values)
     }
 
-    /// A local Czech translation for native text not yet in the shared catalog.
-    pub fn text_cs(&self, english: &str, czech: &str) -> String {
-        if self.language.split('-').next() == Some("cs") { czech.into() } else { self.text(english) }
-    }
-
     /// `uiText(value)` for launcher-owned English messages over IPC.
     pub fn text(&self, value: &str) -> String {
         message(&self.language, value)
@@ -370,6 +363,20 @@ mod tests {
     }
 
     #[test]
+    fn czech_catalog_resolves_for_system_and_has_english_fallback() {
+        assert!(interface_languages().contains(&"cs"));
+        assert_eq!(resolve(Some("cs-CZ"), &[]), "cs");
+        let czech = resolve(Some("system"), &["cs-CZ".into(), "en".into()]);
+        assert_eq!(czech, "cs");
+        assert_eq!(t(&czech, "ui.home_3a78695", &[]), "Domů");
+        for (key, english) in &catalogs().by_language["en"] {
+            if !catalogs().by_language["cs"].contains_key(key) {
+                assert_eq!(&t(&czech, key, &[]), english, "{key}");
+            }
+        }
+    }
+
+    #[test]
     fn japanese_catalog_resolves_for_system_locale() {
         let japanese = resolve(Some("system"), &["ja-JP".into()]);
         assert_eq!(japanese, "ja");
@@ -398,5 +405,60 @@ mod tests {
     fn native_store_region_text_is_available_for_translation() {
         assert_eq!(catalogs().messages.exact.get("Store region").map(String::as_str), Some("native.store_region_56b156b0e0"));
         assert_eq!(message("xx-YY", "Store region"), "Store region");
+    }
+
+    #[test]
+    fn native_ui_messages_are_available_for_translation() {
+        let cases = [
+            ("Cancel recipient selection", "native.cancel_recipient_selection_e21dc2091a"),
+            ("Choose recipient…", "native.choose_recipient_ebd842c1eb"),
+            ("Error code:", "native.error_code_2c35f669a9"),
+            ("Force quit launcher", "native.force_quit_launcher_014255b845"),
+            ("Hide to tray", "native.hide_to_tray_fac215487b"),
+            ("Microsoft sign-in is unavailable.", "native.microsoft_sign_in_is_unavailable_f8452baa63"),
+            ("Microsoft sign-in needs a graphical session.", "native.microsoft_sign_in_needs_a_graphical_sessio_fc075dd3f1"),
+            ("No friends available to invite.", "native.no_friends_available_to_invite_83bc1c7439"),
+            ("Show Nexus Launcher", "native.show_nexus_launcher_09ea96edde"),
+            ("Sign in opens the system browser chooser.", "native.sign_in_opens_the_system_browser_chooser_9160e27407"),
+            ("The selected browser is unavailable. Choose another explicitly.", "native.the_selected_browser_is_unavailable_choose_b2d21f0031"),
+            ("This build cannot add a Microsoft Store account through your browser yet.", "native.this_build_cannot_add_a_microsoft_store_ac_e901f0346c"),
+            ("Waiting for launcher operations to finish…", "native.waiting_for_launcher_operations_to_finish_00293edd49"),
+        ];
+
+        for (text, key) in cases {
+            assert_eq!(
+                catalogs().messages.exact.get(text).map(String::as_str),
+                Some(key),
+                "{text}"
+            );
+            assert_eq!(t("en", key, &[]), text);
+            assert_ne!(t("cs", key, &[]), text, "{key}");
+            assert_eq!(message("xx-YY", text), text);
+        }
+    }
+
+    #[test]
+    fn active_player_catalog_interpolates_existing_translations() {
+        let cases = [
+            ("en", "Xbox player: TestPlayer"),
+            ("de", "Xbox Profil: TestPlayer"),
+            ("it", "Giocatore Xbox: TestPlayer"),
+            ("pt-BR", "Jogador: TestPlayer"),
+            ("pl-PL", "Gracz Xbox: TestPlayer"),
+            ("fi", "Xbox-pelaaja: TestPlayer"),
+            ("nl", "Xbox speler: TestPlayer"),
+            ("ru", "Игрок Xbox: TestPlayer"),
+            ("sv", "Xbox-spelare: TestPlayer"),
+            ("xx-YY", "Xbox player: TestPlayer"),
+        ];
+
+        for (language, expected) in cases {
+            let lang = Lang::new(language);
+            assert_eq!(
+                lang.t_values("auth.active_player", &[("name", "TestPlayer")]),
+                expected,
+                "{language}"
+            );
+        }
     }
 }

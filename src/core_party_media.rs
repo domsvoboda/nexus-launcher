@@ -570,7 +570,8 @@ mod tests {
             assert!(!output_unavailable(&error));
             assert!(!error.to_string().contains("system output device"));
         }
-        assert!(crate::i18n::message("cs-CZ", OUTPUT_UNAVAILABLE).contains("výstupní zařízení"));
+        let language = crate::i18n::resolve(Some("cs-CZ"), &[]);
+        assert!(crate::i18n::message(&language, OUTPUT_UNAVAILABLE).contains("výstupní zařízení"));
     }
 
     #[test]

@@ -757,7 +757,7 @@ pub fn top_status(snapshot: &Json, t: &crate::i18n::Lang) -> Option<(String, Str
     // Native Core publishes the reviewed plan into componentUpdates; legacy
     // fixture snapshots without that field retain the previous projection.
     if snapshot.flag("componentRestartRequired")==Some(true) {
-        return Some((t.t("ui.restart_available_cad1527"),t.text_cs("Restart Nexus to finish the component updates.","Restartuj Nexus pro dokončení aktualizací.")));
+        return Some((t.t("ui.restart_available_cad1527"),t.t("native.restart_nexus_to_finish_the_component_upda_4ad417b779")));
     }
     if snapshot.child("componentUpdates").is_some() {
         let plan=pending_component_plan(snapshot)?;

@@ -143,6 +143,7 @@ impl Fields for Json {
 /// for the shipped catalogs.
 pub fn language_display_name(language: &str) -> String {
     match language {
+        "cs" => return crate::i18n::t("cs", "language.name.cs", &[]),
         "de" => "Deutsch",
         "en" => "English",
         "es" => "español",

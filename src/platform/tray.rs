@@ -47,17 +47,13 @@ impl TrayPage {
     }
 
     fn label(self, lang: &Lang) -> String {
-        let (key, czech) = match self {
-            Self::Home => ("ui.home_3a78695", "Domů"),
-            Self::Library => ("ui.my_library_d931dba", "Moje knihovna"),
-            Self::Store => ("ui.store_ee7da93", "Obchod"),
-            Self::Settings => ("ui.settings_74a883a", "Nastavení"),
+        let key = match self {
+            Self::Home => "ui.home_3a78695",
+            Self::Library => "ui.my_library_d931dba",
+            Self::Store => "ui.store_ee7da93",
+            Self::Settings => "ui.settings_74a883a",
         };
-        if lang.code().split('-').next() == Some("cs") {
-            czech.into()
-        } else {
-            lang.t(key)
-        }
+        lang.t(key)
     }
 }
 
@@ -147,16 +143,16 @@ impl ksni::Tray for Tray {
             MenuItem::Separator,
             action(
                 self.lang
-                    .text_cs("Show Nexus Launcher", "Zobrazit Nexus Launcher"),
+                    .t("native.show_nexus_launcher_09ea96edde"),
                 TrayIntent::Show,
             ),
             action(
                 self.lang
-                    .text_cs("Hide to tray", "Skrýt do systémové lišty"),
+                    .t("native.hide_to_tray_fac215487b"),
                 TrayIntent::Hide,
             ),
             MenuItem::Separator,
-            action(self.lang.text_cs("Quit", "Ukončit"), TrayIntent::Quit),
+            action(self.lang.t("native.quit_b3eb37acb6"), TrayIntent::Quit),
         ]);
         items
     }
@@ -333,7 +329,7 @@ mod tests {
             TrayIntent::Open(TrayPage::Home)
         );
         assert_eq!(wakes.load(Ordering::Relaxed), expected.len() + 1);
-        tray.lang = Lang::new("cs-CZ");
+        tray.lang = Lang::new(&crate::i18n::resolve(Some("cs-CZ"), &[]));
         let labels = tray
             .menu()
             .into_iter()

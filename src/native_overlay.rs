@@ -2740,6 +2740,7 @@ mod tests {
         );
         worker.reap().unwrap();
         for kind in [NoticeKind::Message, NoticeKind::Invitation] {
+            let expected_clicks = if kind == NoticeKind::Message { 1 } else { 2 };
             let toast = NoticeWorker::start(
                 Notice {
                     kind,
@@ -2756,8 +2757,7 @@ mod tests {
             let log = std::env::var_os("NEXUS_OVERLAY_TEST_GAME_LOG").unwrap();
             wait_until(|| {
                 std::fs::read_to_string(&log).is_ok_and(|s| {
-                    s.matches("game button 272 1").count()
-                        >= if kind == NoticeKind::Message { 1 } else { 2 }
+                    s.matches("game button 272 1").count() >= expected_clicks
                 })
             });
             toast.stop();

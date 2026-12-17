@@ -395,9 +395,9 @@ pub(super) fn run_notice(
     if control.stopped() {
         return Ok(());
     }
-    let (window, view, shape, background) = match notice.kind {
-        super::NoticeKind::Achievement { score, czech } => {
-            let (window, view) = super::notice::achievement_scene(notice, score, czech)?;
+    let (window, view, shape, background) = match &notice.kind {
+        super::NoticeKind::Achievement { score, header } => {
+            let (window, view) = super::notice::achievement_scene(notice, *score, header)?;
             (window, super::notice::SlideView::Pulse(view), Shape::Pulse, 0x107c10u32)
         }
         super::NoticeKind::Message | super::NoticeKind::Invitation => {
