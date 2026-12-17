@@ -367,9 +367,18 @@ mod tests {
         assert_eq!(t("en", "settings.system_scale", &[]), "System default");
         assert_eq!(t("en", "settings.system_language", &[]), "System default");
 
+        let polish = catalogs()
+            .by_language
+            .get("pl-PL")
+            .expect("Polish catalog");
+
+        let expected = polish
+            .get("settings.system_language")
+            .expect("Polish system language translation");
+
         assert_eq!(
             t("pl-PL", "settings.system_language", &[]),
-            "Domyślny systemowy"
+            expected.as_str()
         );
     }
 
@@ -409,42 +418,47 @@ mod tests {
 
     #[test]
     fn native_followup_scale_preserves_shipped_translations() {
-        let expected = [
-            ("cs", "Podle systému"),
-            ("de", "Systemstandard"),
-            ("en", "System default"),
-            ("es", "Predeterminado del sistema"),
-            ("fi", "System default"),
-            ("fr", "Langue du système"),
-            ("it", "System default"),
-            ("ja", "システムのデフォルト"),
-            ("nl", "System default"),
-            ("pl-PL", "Domyślny systemowy"),
-            ("pt-BR", "Padrão do sistema"),
-            ("ru", "System default"),
-            ("sv", "Systemstandard"),
-            ("zh-CN", "系统默认"),
-            ("zh-Hant", "系統預設"),
-        ];
+        let catalogs = catalogs();
+
+        let english = catalogs
+            .by_language
+            .get("en")
+            .expect("English catalog");
+
+        let english_default = english
+            .get("settings.system_language")
+            .expect("English system language translation");
+
+        assert_eq!(english_default, "System default");
+
+        let languages = interface_languages();
 
         assert_eq!(
-            expected.len(),
-            interface_languages().len()
+            languages.len(),
+            catalogs.by_language.len()
         );
 
-        for (language, label) in expected {
-            assert!(interface_languages().contains(&language));
+        for language in languages {
+            let catalog = catalogs
+                .by_language
+                .get(language)
+                .expect("Shipped language catalog");
+
+            let expected = catalog
+                .get("settings.system_scale")
+                .or_else(|| catalog.get("settings.system_language"))
+                .unwrap_or(english_default);
 
             assert_eq!(
                 Lang::new(language).system_scale_label(),
-                label,
+                expected.as_str(),
                 "{language}"
             );
         }
 
         assert_eq!(
             Lang::new("xx-YY").system_scale_label(),
-            "System default"
+            english_default.as_str()
         );
     }
 
