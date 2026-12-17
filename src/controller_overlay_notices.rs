@@ -1,5 +1,5 @@
 //! System-triggered, read-only previews scoped to the current owned game and Xbox account.
-use super::{overlay_text, Controller, Scope, Value};
+use super::{Controller, Scope, Value};
 use crate::domain::json::{Fields, Json};
 use crate::native_overlay::{AvatarPixels, Notice, NoticeKind, NoticeWorker};
 use crate::{generated::App, wire::Wire};
@@ -356,7 +356,7 @@ impl Controller {
     fn resolve_notice_sender(&mut self, peer: &str, name: Option<String>) {
         let verified = name.is_some();
         let title = name
-            .unwrap_or_else(|| overlay_text(&self.lang, "New Xbox message", "Nová zpráva z Xboxu"));
+            .unwrap_or_else(|| self.lang.t("native.new_xbox_message_bfb8d5e211"));
         for (key, card) in &mut self.game_notices.queued {
             if matches!(key,Key::Message{peer: sender,..}if sender==peer)
                 && (card.title.is_empty() || verified)
@@ -524,12 +524,9 @@ impl Controller {
         });
         for (id, sender) in invites {
             let title = display_name(&sender)
-                .unwrap_or_else(|| overlay_text(&self.lang, "Xbox player", "Hráč Xboxu"));
+                .unwrap_or_else(|| self.lang.t("notifications.player"));
             let Some(game) = super::super::game_invite_controller::game_title(&self.snapshot) else { continue };
-            let body = self.lang.text_cs(
-                &format!("Invited you to play {game}"),
-                &format!("Zve tě do hry {game}"),
-            );
+            let body = self.lang.t_values("native.invited_you_to_play_game_e88d19b520", &[("game", &game)]);
             self.game_notices.record(
                 Key::Incoming(id),
                 Notice {

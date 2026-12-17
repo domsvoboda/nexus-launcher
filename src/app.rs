@@ -1177,10 +1177,10 @@ impl Host {
         let lang=controller.lang();
         controller.dialog=Some(crate::controller::DialogState{
             kind:"quit-active-download".into(),target:id.into(),
-            title:lang.text_cs("Unfinished download","Nedokončené stahování"),
-            detail:lang.text_cs("Nexus will stop resumable downloads and keep their files. Operations that cannot be interrupted safely will finish first.","Nexus zastaví stahování, u kterých lze později pokračovat, a ponechá jejich soubory. Operace, které nelze bezpečně přerušit, nejprve dokončí."),
-            cancel:lang.text_cs("Keep Nexus open","Nechat Nexus otevřený"),
-            confirm:Some(lang.text_cs("Quit Nexus","Ukončit Nexus")),danger:None,busy:false,
+            title:lang.t("native.unfinished_download_0af5f6e0ae"),
+            detail:lang.t("native.nexus_will_stop_resumable_downloads_and_ke_82ce6009b4"),
+            cancel:lang.t("native.keep_nexus_open_397fd21d73"),
+            confirm:Some(lang.t("native.quit_nexus_0d3adc18e9")),danger:None,busy:false,
         });
         controller.paint(ui);
     }

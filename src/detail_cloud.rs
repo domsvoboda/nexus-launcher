@@ -30,59 +30,44 @@ impl View {
     pub(crate) fn copy(&self, t: &crate::i18n::Lang) -> (String, String, String) {
         use Status::*;
         let label = match self.status {
-            Finishing => t.text_cs("Finishing cloud saves…", "Dokončují se cloudové savy…"),
-            Conflict | Resolver => t.text_cs("Cloud save conflict", "Konflikt cloudových savů"),
+            Finishing => t.t("native.finishing_cloud_saves_64e7ccde11"),
+            Conflict | Resolver => t.t("native.cloud_save_conflict_d760764277"),
             Unavailable | Failed | SyncFailed => {
-                t.text_cs("Cloud save failed", "Uložení do cloudu selhalo")
+                t.t("native.cloud_save_failed_45bcbf6793")
             }
             Upload | Other => {
-                t.text_cs("Cloud save not confirmed", "Uložení do cloudu nepotvrzeno")
+                t.t("native.cloud_save_not_confirmed_9a4f9a56c3")
             }
         };
         let heading = match self.status {
-            Conflict | Resolver => t.text_cs(
-                "Local and cloud saves differ",
-                "Místní a cloudový postup se liší",
-            ),
-            Unavailable if self.reason == Some("provider-start") => t.text_cs(
-                "Cloud synchronization did not start",
-                "Synchronizace s cloudem se nespustila",
-            ),
-            Unavailable => t.text_cs(
-                "Cloud synchronization was unavailable",
-                "Synchronizace s cloudem nebyla dostupná",
-            ),
-            Failed => t.text_cs("Final upload failed", "Závěrečné nahrání selhalo"),
-            SyncFailed => t.text_cs(
-                "Final cloud sync failed",
-                "Závěrečná synchronizace s cloudem selhala",
-            ),
+            Conflict | Resolver => t.t("native.local_and_cloud_saves_differ_96e2990684"),
+            Unavailable if self.reason == Some("provider-start") => t.t("native.cloud_synchronization_did_not_start_9c7f77fcd3"),
+            Unavailable => t.t("native.cloud_synchronization_was_unavailable_62e1134471"),
+            Failed => t.t("native.final_upload_failed_f7d209a904"),
+            SyncFailed => t.t("native.final_cloud_sync_failed_e1ccdd4e6e"),
             _ => label.clone(),
         };
         let mut detail=match (self.status,self.reason) {
-            (Finishing,_)=>t.text_cs("Nexus is waiting for the game and cloud service to finish. The upload is not yet confirmed.","Nexus čeká na ukončení hry a cloudové služby. Nahrání ještě není potvrzené."),
-            (Unavailable,Some("provider-start"))=>t.text_cs("The cloud save provider failed to start when the game opened.","Při spuštění hry se nepodařilo spustit službu cloudových savů."),
-            (Unavailable,Some("provider-disabled"))=>t.text_cs("The runtime disabled the cloud save provider during play.","Runtime během hraní vypnul službu cloudových savů."),
-            (Unavailable,_)=>t.text_cs("No cloud save provider was available for this play.","Během hraní nebyla dostupná služba cloudových savů."),
-            (Failed,_)=>t.text_cs("The cloud save provider reported an error during the final upload.","Služba cloudových savů nahlásila chybu při závěrečném nahrávání."),
-            (SyncFailed,_)=>t.text_cs("The final synchronization reported an error. Nexus could not confirm that the latest progress uploaded.","Závěrečná synchronizace nahlásila chybu. Nexus nemohl potvrdit nahrání nejnovějšího postupu."),
-            (Upload,Some("file-provider"))=>t.text_cs("The file save provider reported an error. Nexus could not confirm the upload.","Poskytovatel ukládání souborů nahlásil chybu. Nexus nemohl potvrdit nahrání."),
-            (Upload,Some("provider-release"))=>t.text_cs("The cloud save provider reported an error during shutdown. Nexus could not confirm the upload.","Služba cloudových savů nahlásila chybu při ukončování. Nexus nemohl potvrdit nahrání."),
-            (Upload,Some("runtime-drain"))=>t.text_cs("The runtime reported an error while waiting for cloud saves to finish.","Runtime nahlásil chybu při čekání na dokončení cloudových savů."),
-            (Upload,Some("finalization"))=>t.text_cs("Nexus could not verify the outcome of the cloud save operation.","Nexus nemohl ověřit výsledek ukládání do cloudu."),
-            (Upload,Some("forced-stop"))=>t.text_cs("The game was forcibly stopped before Nexus could confirm the upload.","Hra byla nuceně ukončena dřív, než Nexus mohl potvrdit nahrání."),
+            (Finishing,_)=>t.t("native.nexus_is_waiting_for_the_game_and_cloud_se_4b45996f6c"),
+            (Unavailable,Some("provider-start"))=>t.t("native.the_cloud_save_provider_failed_to_start_wh_7d84ce9751"),
+            (Unavailable,Some("provider-disabled"))=>t.t("native.the_runtime_disabled_the_cloud_save_provid_60dd7e9c68"),
+            (Unavailable,_)=>t.t("native.no_cloud_save_provider_was_available_for_t_fbca3375a0"),
+            (Failed,_)=>t.t("native.the_cloud_save_provider_reported_an_error_592dd25d16"),
+            (SyncFailed,_)=>t.t("native.the_final_synchronization_reported_an_erro_95293138b8"),
+            (Upload,Some("file-provider"))=>t.t("native.the_file_save_provider_reported_an_error_n_e987003656"),
+            (Upload,Some("provider-release"))=>t.t("native.the_cloud_save_provider_reported_an_error_3851e76813"),
+            (Upload,Some("runtime-drain"))=>t.t("native.the_runtime_reported_an_error_while_waitin_4cc59bdba2"),
+            (Upload,Some("finalization"))=>t.t("native.nexus_could_not_verify_the_outcome_of_the_d6dc8f3e2c"),
+            (Upload,Some("forced-stop"))=>t.t("native.the_game_was_forcibly_stopped_before_nexus_c6d6171204"),
             _=>t.text(&self.warning),
         };
         if self.ended && self.status == Unavailable {
             detail.push(' ');
-            detail.push_str(&t.text_cs(
-                "The latest progress may not have uploaded when the game closed.",
-                "Nejnovější postup se při ukončení hry možná neodeslal.",
-            ));
+            detail.push_str(&t.t("native.the_latest_progress_may_not_have_uploaded_9b7df5fdfb"));
         }
         if let Some(code) = &self.code {
             detail.push_str("\n");
-            detail.push_str(&t.text_cs("Error code:", "Kód chyby:"));
+            detail.push_str(&t.t("native.error_code_2c35f669a9"));
             detail.push(' ');
             detail.push_str(code);
         }
@@ -310,7 +295,7 @@ mod tests {
             ("cs", "Kód chyby: 0x80072EE2"),
             ("cs-CZ", "Kód chyby: 0x80072EE2"),
         ] {
-            let lang = crate::i18n::Lang::new(language);
+            let lang = crate::i18n::Lang::new(&crate::i18n::resolve(Some(language), &[]));
             let (_, _, detail) = view.copy(&lang);
             assert_eq!(detail.lines().last(), Some(expected), "{language}");
         }
@@ -318,7 +303,7 @@ mod tests {
         view.code = None;
 
         for language in ["en", "cs", "cs-CZ"] {
-            let lang = crate::i18n::Lang::new(language);
+            let lang = crate::i18n::Lang::new(&crate::i18n::resolve(Some(language), &[]));
             let (_, _, detail) = view.copy(&lang);
             assert!(!detail.contains("0x80072EE2"));
             assert!(!detail.contains("Error code:"));

@@ -148,37 +148,18 @@ impl Chat {
         );
         self.view.set_problem(
             if self.uncertain {
-                local(
-                    lang,
-                    "Xbox did not confirm delivery. Refresh before sending again.",
-                    "Xbox doručení nepotvrdil. Před dalším odesláním obnov konverzaci.",
-                )
+                lang.t("native.xbox_did_not_confirm_delivery_refresh_be_a8a9ba524c")
             } else if self.send_busy {
-                local(
-                    lang,
-                    "Another Xbox action is in progress. Try again when it finishes.",
-                    "Jiná akce Xbox právě probíhá. Zkus to po jejím dokončení.",
-                )
+                lang.t("native.another_xbox_action_is_in_progress_try_a_b0db6e00de")
             } else if self.profile_error {
                 lang.t("social.desktop_profile_failed")
             } else if self.read_error {
-                local(
-                    lang,
-                    "Xbox could not load this conversation.",
-                    "Konverzaci se z Xboxu nepodařilo načíst.",
-                )
+                lang.t("native.xbox_could_not_load_this_conversation_a171f43ca7")
             } else {
                 String::new()
             }
             .into(),
         );
-    }
-}
-fn local(lang: &crate::i18n::Lang, en: &str, cs: &str) -> String {
-    if lang.code().split('-').next() == Some("cs") {
-        cs.into()
-    } else {
-        lang.text(en)
     }
 }
 fn valid_body(text: &str) -> bool {
@@ -263,7 +244,7 @@ impl Controller {
             return;
         }
         if self.pop_chats.chats.len() >= CAPACITY {
-            self.toast(ui,"error",&local(&self.lang,"Close an Xbox chat window before opening another. Up to eight chats can be open.","Nejdřív zavři některé okno chatu. Můžeš mít otevřených nejvýše osm."));
+            self.toast(ui,"error",&self.lang.t("social.desktop_window_limit"));
             return;
         }
         let result = (|| -> Result<Chat, slint::PlatformError> {
@@ -272,20 +253,16 @@ impl Controller {
             self.paint_pop_chat_identity(peer, &chat.view);
             chat.view.set_subtitle("Xbox".into());
             chat.view.set_empty_label(
-                local(
-                    &self.lang,
-                    "No messages in this conversation.",
-                    "V této konverzaci nejsou žádné zprávy.",
-                )
+                self.lang.t("social.no_messages_in_this_conversation_1e56e8")
                 .into(),
             );
             chat.view.set_loading_label(
-                local(&self.lang, "Loading conversation…", "Načítám konverzaci…").into(),
+                self.lang.t("social.loading_conversation_5eb1e4").into(),
             );
             chat.view
                 .set_compose_hint(self.lang.t("social.type_a_message_00cd58").into());
             chat.view
-                .set_send_label(local(&self.lang, "Send", "Odeslat").into());
+                .set_send_label(self.lang.t("ui.send_f6f4688").into());
             chat.view
                 .set_refresh_label(self.lang.t("ui.refresh_0e91610").into());
             chat.view.set_profile_enabled(self.implemented("xbox-social-people"));
@@ -299,11 +276,7 @@ impl Controller {
             self.toast(
                 ui,
                 "error",
-                &local(
-                    &self.lang,
-                    "The Xbox chat window could not open.",
-                    "Okno chatu Xbox se nepodařilo otevřít.",
-                ),
+                &self.lang.t("native.the_xbox_chat_window_could_not_open_2cd836ce41"),
             );
             return;
         };
@@ -338,7 +311,7 @@ impl Controller {
         if let Some(name) = name {
             view.set_heading(name.into());
         } else if view.get_heading().is_empty() {
-            view.set_heading(local(&self.lang, "Xbox player", "Hráč Xbox").into());
+            view.set_heading(self.lang.t("notifications.player").into());
         }
         view.set_avatar_initial(
             view.get_heading()

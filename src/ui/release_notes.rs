@@ -11,8 +11,8 @@ fn component(lang: &Lang, source: Source) -> String {
     match source {
         Source::Launcher => "Nexus Launcher".into(),
         Source::Backend => "Nexus Backend".into(),
-        Source::Standard => lang.text_cs("Standard Runtime", "Standardní runtime"),
-        Source::Cachy => lang.text_cs("CachyOS Runtime", "Runtime CachyOS"),
+        Source::Standard => lang.t("native.standard_runtime_f315959711"),
+        Source::Cachy => lang.t("native.cachyos_runtime_81a5eb9b26"),
     }
 }
 
@@ -62,7 +62,7 @@ pub(crate) fn paint(ctrl: &Controller, ui: &App) {
             root.as_deref(),
             env!("CARGO_PKG_VERSION"),
         ) {
-            (lang.text_cs("Installed", "Nainstalováno"), true)
+            (lang.t("ui.installed_f8b32f4"), true)
         } else if plan.as_ref().is_some_and(|plan| {
             plan.items("items").iter().any(|row| {
                 let target = match entry.source {
@@ -75,9 +75,9 @@ pub(crate) fn paint(ctrl: &Controller, ui: &App) {
                     && (!entry.prerelease || row.text("channel") == Some("prerelease"))
             })
         }) {
-            (lang.text_cs("Available", "Dostupné"), true)
+            (lang.t("native.available_e674447337"), true)
         } else if entry.prerelease {
-            (lang.text_cs("Pre-release", "Předběžné vydání"), false)
+            (lang.t("native.pre_release_a90d2f735a"), false)
         } else {
             (String::new(), false)
         }
@@ -126,8 +126,8 @@ pub(crate) fn paint(ctrl: &Controller, ui: &App) {
             .map(|(i, source)| NotesFilter {
                 key: source.map_or("all", Source::component).into(),
                 label: match source {
-                    None => lang.text_cs("All", "Vše"),
-                    Some(Source::Launcher) => lang.text_cs("Launcher", "Launcher"),
+                    None => lang.t("native.all_a52ace420f"),
+                    Some(Source::Launcher) => lang.t("native.launcher_22614ace1a"),
                     Some(Source::Backend) => "Backend".into(),
                     Some(source) => component(lang, source),
                 }
@@ -160,49 +160,34 @@ pub(crate) fn paint(ctrl: &Controller, ui: &App) {
     } else {
         format!(
             "{} {}",
-            lang.text_cs("Couldn't refresh:", "Nepodařilo se obnovit:"),
+            lang.t("native.couldn_t_refresh_f1b405d307"),
             failed.join(", ")
         )
     };
     let empty = if history.busy() {
-        lang.text_cs(
-            "Loading release notes...",
-            "Načítají se poznámky k vydáním…",
-        )
+        lang.t("native.loading_release_notes_bc94670163")
     } else if history.filter.is_some_and(|src| history.failed(src))
         || history.filter.is_none() && !failed.is_empty()
     {
-        lang.text_cs(
-            "Release notes are unavailable. Try refreshing.",
-            "Poznámky k vydáním nejsou dostupné. Zkus je obnovit.",
-        )
+        lang.t("native.release_notes_are_unavailable_try_refres_afa20b985d")
     } else {
-        lang.text_cs("No releases found.", "Žádná vydání nebyla nalezena.")
+        lang.t("native.no_releases_found_d8feb500a5")
     };
     let (badge_label, highlight_badge) = selected.map(badge).unwrap_or_default();
     ui.set_release_notes(NotesView {
-        title: lang.text_cs("What's new", "Co je nového").into(),
+        title: lang.t("native.what_s_new_135e912e89").into(),
         subtitle: lang
-            .text_cs(
-                "Release notes for Nexus Launcher, Backend, and Runtime.",
-                "Poznámky k vydáním launcheru, backendu a runtime Nexus.",
-            )
+            .t("native.release_notes_for_nexus_launcher_backend_facdb140c7")
             .into(),
-        releases_label: lang.text_cs("Releases", "Vydání").into(),
+        releases_label: lang.t("native.releases_1a6f7cae06").into(),
         settings_label: lang.t("ui.settings_74a883a").into(),
-        refresh_label: lang.text_cs("Refresh", "Obnovit").into(),
-        github_label: lang.text_cs("View on GitHub", "Zobrazit na GitHubu").into(),
+        refresh_label: lang.t("offline.refresh").into(),
+        github_label: lang.t("native.view_on_github_20672423d7").into(),
         missing: lang
-            .text_cs(
-                "No release notes were published for this version.",
-                "Pro tuto verzi nebyly zveřejněny poznámky k vydání.",
-            )
+            .t("native.no_release_notes_were_published_for_this_058dc705de")
             .into(),
         truncated: if selected.is_some_and(|entry| entry.truncated) {
-            lang.text_cs(
-                "These notes were shortened. Open GitHub to read the full text.",
-                "Tyto poznámky byly zkráceny. Celý text najdeš na GitHubu.",
-            )
+            lang.t("native.these_notes_were_shortened_open_github_t_5aa30596cc")
             .into()
         } else {
             Default::default()

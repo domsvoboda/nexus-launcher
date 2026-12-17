@@ -14,6 +14,7 @@ macro_rules! catalog {
 }
 
 pub const LANGUAGES: &[(&str, &str)] = &[
+    ("cs", catalog!("cs")),
     ("de", catalog!("de")),
     ("en", catalog!("en")),
     ("es", catalog!("es")),
@@ -209,9 +210,6 @@ pub fn message(language: &str, text: &str) -> String {
     if text.is_empty() || text.len() > 12_000 || text.contains('\n') || text.contains('\r') {
         return text.to_string();
     }
-    if language.split('-').next()==Some("cs") && text==crate::core_party_media::OUTPUT_UNAVAILABLE {
-        return "Zvukový výstup Party není dostupný. Zkontroluj výstupní zařízení systému a pak se znovu připoj k Party.".into();
-    }
     let normalized = text.replace('\u{2014}', ",");
     let catalogs = catalogs();
     if let Some(key) = catalogs.messages.exact.get(&normalized) {
@@ -292,11 +290,6 @@ impl Lang {
         t(&self.language, key, values)
     }
 
-    /// A local Czech translation for native text not yet in the shared catalog.
-    pub fn text_cs(&self, english: &str, czech: &str) -> String {
-        if self.language.split('-').next() == Some("cs") { czech.into() } else { self.text(english) }
-    }
-
     /// `uiText(value)` for launcher-owned English messages over IPC.
     pub fn text(&self, value: &str) -> String {
         message(&self.language, value)
@@ -370,6 +363,20 @@ mod tests {
     }
 
     #[test]
+    fn czech_catalog_resolves_for_system_and_has_english_fallback() {
+        assert!(interface_languages().contains(&"cs"));
+        assert_eq!(resolve(Some("cs-CZ"), &[]), "cs");
+        let czech = resolve(Some("system"), &["cs-CZ".into(), "en".into()]);
+        assert_eq!(czech, "cs");
+        assert_eq!(t(&czech, "ui.home_3a78695", &[]), "Domů");
+        for (key, english) in &catalogs().by_language["en"] {
+            if !catalogs().by_language["cs"].contains_key(key) {
+                assert_eq!(&t(&czech, key, &[]), english, "{key}");
+            }
+        }
+    }
+
+    #[test]
     fn japanese_catalog_resolves_for_system_locale() {
         let japanese = resolve(Some("system"), &["ja-JP".into()]);
         assert_eq!(japanese, "ja");
@@ -425,6 +432,7 @@ mod tests {
                 "{text}"
             );
             assert_eq!(t("en", key, &[]), text);
+            assert_ne!(t("cs", key, &[]), text, "{key}");
             assert_eq!(message("xx-YY", text), text);
         }
     }

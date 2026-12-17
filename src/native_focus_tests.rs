@@ -5095,7 +5095,8 @@ fn compiled_saved_players_follow_confirmed_management_and_current_roles() {
         ("fi", "fi", "Xbox-pelaaja: inert-player-b"),
         ("nl", "nl", "Xbox speler: inert-player-b"),
         ("ru", "ru", "Игрок Xbox: inert-player-b"),
-        ("cs", "en", "Xbox player: inert-player-b"),
+        ("cs", "cs", "Hráč Xbox: inert-player-b"),
+        ("cs-CZ", "cs", "Hráč Xbox: inert-player-b"),
         ("en", "en", "Xbox player: inert-player-b"),
     ] {
         let mut localized = closed.clone();
@@ -5104,6 +5105,7 @@ fn compiled_saved_players_follow_confirmed_management_and_current_roles() {
         draw();
         assert_eq!(ctrl.borrow().lang().code(), resolved);
         assert_eq!(ui.get_settings_account_player_role(), expected);
+        assert!(ui.get_settings_language_options().iter().any(|label| label == "čeština"));
         assert!(frames.try_recv().is_err());
     }
 

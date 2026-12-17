@@ -26,7 +26,7 @@ fn chat_account(snapshot: &Json) -> Option<(String, String)> {
 }
 
 pub(super) fn join_label(lang: &crate::i18n::Lang) -> String {
-    lang.text_cs("Join", "Připojit se")
+    lang.t("native.join_fd30fe681b")
 }
 
 #[derive(PartialEq, Eq)]
@@ -282,7 +282,7 @@ impl Controller {
             let title = row.text("title").filter(|s| !s.is_empty());
             let Some(name) = row.text("sender") else { continue };
             rows.push(crate::generated::RuntimeInviteRow {
-                title: title.map(str::to_owned).unwrap_or_else(|| self.lang.text_cs("Xbox game", "Hra pro Xbox")).into(),
+                title: title.map(str::to_owned).unwrap_or_else(|| self.lang.t("native.xbox_game_db4536e07e")).into(),
                 detail: self.lang.t_values("friends.invitation_from", &[("name", name)]).into(),
                 ..Default::default()
             });
@@ -299,8 +299,8 @@ impl Controller {
         let chat = self.social.selected.as_deref().filter(|_| self.social.tab == "chats")
             .map_or_else(Vec::new, |peer| self.chat_invite_rows(peer));
         ui.set_social_chat_invites(sync_control_rows(ui.get_social_chat_invites(),chat,|a,b| unchanged && same(a,b)));
-        ui.set_social_chat_join_game_label(self.lang.text_cs("Join game", "Připojit se ke hře").into());
-        ui.set_social_chat_start_game_hint(self.lang.text_cs("Open this game to join", "Pro připojení spusť hru").into());
+        ui.set_social_chat_join_game_label(self.lang.t("native.join_game_795e1fb1d1").into());
+        ui.set_social_chat_start_game_hint(self.lang.t("native.open_this_game_to_join_16c8ffcfa2").into());
         ui.set_social_invite_failure(self.incoming_invite_failure().into());
         ui.set_social_invite_operation(operation.into());
         ui.set_social_invite_title(self.lang.t("ui.game_invitations_f9a1a45").into());

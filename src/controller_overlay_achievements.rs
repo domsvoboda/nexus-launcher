@@ -6,7 +6,7 @@
 //! be mistaken for it. The first complete authenticated result is a silent
 //! baseline that also sets a session fence; a card is admitted only for an
 //! achievement absent from that baseline whose unlock time is after the fence.
-use super::{overlay_text, AchievementKey, Controller, Key, Scope, NOTICE_ACHIEVEMENTS};
+use super::{AchievementKey, Controller, Key, Scope, NOTICE_ACHIEVEMENTS};
 use crate::domain::json::{Fields, Json};
 use crate::native_overlay::{AvatarPixels, Notice, NoticeKind};
 use crate::{generated::App, wire::Wire};
@@ -235,7 +235,7 @@ fn session(controller: &Controller, online: bool) -> Option<Session> {
             let title = super::preview(title, MAX_TITLE);
             (!title.is_empty()).then_some(title)
         })
-        .unwrap_or_else(|| overlay_text(&controller.lang, "this game", "této hře"));
+        .unwrap_or_else(|| controller.lang.t("native.this_game_2194cda7ac"));
     Some(Session {
         operation: scope.operation,
         game: scope.game,
@@ -413,7 +413,7 @@ impl Controller {
         // active game name when the description is empty (for example a secret
         // achievement), rather than repeating the unlock header.
         let title = if unlock.name.is_empty() {
-            overlay_text(&self.lang, "Achievement unlocked", "Úspěch odemčen")
+            self.lang.t("native.achievement_unlocked_6070b6e659")
         } else {
             unlock.name
         };
@@ -432,7 +432,7 @@ impl Controller {
             Notice {
                 kind: NoticeKind::Achievement {
                     score: unlock.score,
-                    czech: self.lang.code().split('-').next() == Some("cs"),
+                    header: self.lang.t("social.achievement_unlock_header"),
                 },
                 title,
                 body,
@@ -593,7 +593,7 @@ mod tests {
         c.response(&ui,&wire,&second,true,&items,None);
         assert_eq!(c.game_notices.queued.len(),1);
         assert_eq!(c.game_notices.queued[0].1.body,"Complete the game");
-        assert_eq!(c.game_notices.queued[0].1.kind,NoticeKind::Achievement {score:Some(10),czech:false});
+        assert_eq!(c.game_notices.queued[0].1.kind,NoticeKind::Achievement {score:Some(10),header:"ACHIEVEMENT UNLOCKED".into()});
         let third=poll(&mut c);
         c.response(&ui,&wire,&third,true,&items,None);
         assert_eq!(c.game_notices.queued.len(),1,"repeated read cannot queue another card");

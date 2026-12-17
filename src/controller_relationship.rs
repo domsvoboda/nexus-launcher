@@ -53,26 +53,8 @@ impl Pane {
     }
 }
 
-fn localized(lang: &crate::i18n::Lang, en: &str, cs: &str) -> String {
-    if lang.code().split('-').next() == Some("cs") {
-        cs.to_owned()
-    } else {
-        lang.text(en)
-    }
-}
 pub(super) fn action_label(lang: &crate::i18n::Lang, action: Action) -> String {
-    let cs = match action {
-        Action::Request => "Přidat přítele",
-        Action::Accept => "Přijmout žádost o přátelství",
-        Action::Decline => "Odmítnout žádost o přátelství",
-        Action::Withdraw => "Zrušit žádost o přátelství",
-        Action::Remove => "Odebrat přítele",
-        Action::Favorite => "Přidat do oblíbených",
-        Action::Unfavorite => "Odebrat z oblíbených",
-        Action::Block => "Zablokovat hráče",
-        Action::Unblock => "Odblokovat hráče",
-    };
-    localized(lang, action.label(), cs)
+    lang.text(action.label())
 }
 
 impl Controller {
@@ -332,53 +314,38 @@ impl Controller {
             }
         }
         let lang = &self.lang;
-        let (en, cs) = if !open {
-            ("", "")
+        let key = if !open {
+            ""
         } else if writing || busy {
-            ("Updating Xbox…", "Ukládám změnu na Xboxu…")
+            "social.updating_xbox_64469d"
         } else if reading || !current || (state.is_none() && !pane.failed_read) {
-            ("Checking relationship…", "Ověřuji vztah hráčů…")
+            "social.checking_relationship_81080d"
         } else if pane.uncertain {
-            (
-                "Xbox did not confirm the change. Refresh before trying again.",
-                "Xbox změnu nepotvrdil. Nejdřív obnov stav hráče.",
-            )
+            "native.xbox_did_not_confirm_the_change_refresh_65c5ecb618"
         } else if pane.failed_read && pane.confirmed {
-            (
-                "Xbox confirmed the change, but the new status could not be loaded.",
-                "Xbox změnu potvrdil, nový stav se ale nepodařilo načíst.",
-            )
+            "native.xbox_confirmed_the_change_but_the_new_st_1fe90e8bcc"
         } else if listed_unblock {
-            (
-                "Blocked · Profile unavailable",
-                "Zablokováno · Profil není dostupný",
-            )
+            "native.blocked_profile_unavailable_31256c0df8"
         } else if pane.failed_read {
-            (
-                "Xbox relationship is unavailable.",
-                "Stav vztahu na Xboxu není dostupný.",
-            )
+            "native.xbox_relationship_is_unavailable_db68eaaeb5"
         } else if pane.confirmed {
-            ("Xbox confirmed the change.", "Xbox změnu potvrdil.")
+            "native.xbox_confirmed_the_change_d33efccbff"
         } else {
             match state {
-                Some(s) if s.blocked => ("Blocked", "Zablokováno"),
-                Some(s) if s.friend && s.favorite => ("Friend · Favourite", "Přítel · Oblíbený"),
-                Some(s) if s.friend => ("Friend", "Přítel"),
+                Some(s) if s.blocked => "social.blocked_18f2a0",
+                Some(s) if s.friend && s.favorite => "native.friend_favourite_783a36e3a0",
+                Some(s) if s.friend => "social.friend_acd8f6",
                 Some(s) if s.request == Request::Incoming => {
-                    ("Incoming friend request", "Příchozí žádost o přátelství")
+                    "native.incoming_friend_request_a036917ab1"
                 }
                 Some(s) if s.request == Request::Outgoing => {
-                    ("Friend request sent", "Žádost o přátelství odeslána")
+                    "native.friend_request_sent_60d42f7f27"
                 }
-                Some(s) if s.request == Request::Unknown => (
-                    "Friend request status unavailable.",
-                    "Stav žádosti o přátelství není dostupný.",
-                ),
-                _ => ("", ""),
+                Some(s) if s.request == Request::Unknown => "social.friend_request_status_unavailable_45f33b",
+                _ => "",
             }
         };
-        ui.set_relationship_status(localized(lang, en, cs).into());
+        ui.set_relationship_status(lang.t(key).into());
         ui.set_relationship_actions(crate::ui::models::sync_control_rows(ui.get_relationship_actions(),rows,|a,b|
             a.scope == b.scope && a.key == b.key));
         ui.set_relationship_confirm(confirm.map_or("", Action::key).into());
@@ -388,16 +355,8 @@ impl Controller {
                 .into(),
         );
         let detail = match confirm {
-            Some(Action::Block) => localized(
-                lang,
-                "Xbox will prevent communication and invitations from this player.",
-                "Xbox zablokuje komunikaci a pozvánky od tohoto hráče.",
-            ),
-            Some(Action::Remove) => localized(
-                lang,
-                "Remove this player from your Xbox friends?",
-                "Odebrat tohoto hráče z přátel na Xboxu?",
-            ),
+            Some(Action::Block) => lang.t("native.xbox_will_prevent_communication_and_invi_561fb7a828"),
+            Some(Action::Remove) => lang.t("native.remove_this_player_from_your_xbox_friend_daf74fcb6a"),
             _ => String::new(),
         };
         ui.set_relationship_confirm_detail(detail.into());

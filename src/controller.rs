@@ -1163,9 +1163,9 @@ impl Controller {
         };
         let success = match *method {
             DOWNLOAD_FOLDER=>self.lang.text("Download folder opened."),
-            RUNTIME_FOLDER=>self.lang.text_cs("Runtime folder opened.","Složka runtime otevřena."),
-            BACKEND_FOLDER=>self.lang.text_cs("Backend folder opened.","Složka backendu otevřena."),
-            SAVE_FOLDER=>self.lang.text_cs("The Proton folder for local saves was opened.","Otevřena složka Proton s místními savy."),
+            RUNTIME_FOLDER=>self.lang.t("native.runtime_folder_opened_3c7230b2ba"),
+            BACKEND_FOLDER=>self.lang.t("native.backend_folder_opened_7521dc2286"),
+            SAVE_FOLDER=>self.lang.t("native.the_proton_folder_for_local_saves_was_open_0381ac8bcc"),
             _=>self.lang.text("Game folder opened."),
         };
         self.game_folder_result = None;
@@ -1202,12 +1202,12 @@ impl Controller {
         let Some(path)=result["destination"].as_str().filter(|p|!p.is_empty()) else {return false;};
         self.save_import_path=std::env::var("HOME").ok().and_then(|home|path.strip_prefix(&format!("{home}/")).map(|p|format!("~/{p}/")))
             .unwrap_or_else(||format!("{path}/"));
-        let mut detail=self.lang.text_cs("Copy saved game data to Nexus? Your original saves stay as a backup. Installed games stay where they are and accounts are not imported.","Zkopírovat uložená herní data do Nexusu? Původní savy zůstanou jako záloha. Stažené hry se nepřesunou a účty se neimportují.");
+        let mut detail=self.lang.t("native.copy_saved_game_data_to_nexus_your_origina_089716699e");
         if let Some(skipped)=result["skipped"].as_u64().filter(|n|*n>0) {
-            detail.push_str(&format!("\n{} {skipped}",self.lang.text_cs("Entries that could not be verified:","Neověřené položky:")));
+            detail.push_str(&format!("\n{} {skipped}",self.lang.t("native.entries_that_could_not_be_verified_c6c77f0fce")));
         }
-        self.dialog=Some(DialogState{kind:"save-import-preview".into(),target:token.into(),title:self.lang.text_cs("Saved data from your previous launcher","Uložená data z předchozího launcheru"),detail,
-            cancel:self.lang.text_cs("Not now","Teď ne"),confirm:Some(self.lang.text_cs("Import","Importovat")),danger:None,busy:false});
+        self.dialog=Some(DialogState{kind:"save-import-preview".into(),target:token.into(),title:self.lang.t("native.saved_data_from_your_previous_launcher_542da81ad7"),detail,
+            cancel:self.lang.t("native.not_now_a0e63d7c71"),confirm:Some(self.lang.t("native.import_2cff9baabf")),danger:None,busy:false});
         self.paint(ui);
         true
     }
@@ -1344,11 +1344,11 @@ impl Controller {
         if self.dialog.is_some() {return;}
         let Some(args)=self.saved_player_args(method,target) else {return;};
         let forgetting=method==crate::core_saved_players::FORGET;
-        let title=if forgetting {self.lang.text_cs("Forget this player","Zapomenout hráče")} else {self.lang.text_cs("Switch Xbox player","Přepnout Xbox hráče")};
+        let title=if forgetting {self.lang.t("native.forget_this_player_5a56175bea")} else {self.lang.t("native.switch_xbox_player_8cfc1ba5b4")};
         let detail=if forgetting {
-            self.lang.text_cs("Remove this saved sign-in from this device. Existing saves and the Store account stay unchanged.","Odstraní uložené přihlášení z tohoto zařízení. Savy a Store účet se nezmění.")
+            self.lang.t("native.remove_this_saved_sign_in_from_this_device_639a90dc72")
         } else {
-            self.lang.text_cs("This changes the Xbox profile for play, achievements and cloud saves. The Store account and licenses stay unchanged.","Změní Xbox profil pro hraní, achievementy a cloudové savy. Store účet a licence se nezmění.")
+            self.lang.t("native.this_changes_the_xbox_profile_for_play_ach_c61fb7bbc1")
         };
         self.dialog=Some(DialogState{kind:if forgetting {"saved-player-forget"}else{"saved-player-use"}.into(),target:Value::Array(args).to_string(),
             title:title.clone(),detail:format!("{target}\n\n{detail}"),cancel:self.lang.text("Cancel"),confirm:Some(title),danger:None,busy:false});
@@ -1688,11 +1688,10 @@ impl Controller {
                 (Some(current), Some(target)) => format!("{name}: {current} → {target}"),
                 _ => name,
             };
-            let explanation = self.lang.text_cs("Only this runtime family will be updated. Nexus reconnects verified prefix links and removes unused versions, including an unused rollback version. Games and saves stay in place.",
-                "Aktualizuje se jen tato rodina runtime. Nexus přepojí ověřené odkazy v prefixech a smaže nepoužívané verze, případně i verzi pro návrat. Hry a uložené pozice zůstanou na místě.");
+            let explanation = self.lang.t("native.only_this_runtime_family_will_be_updated_n_7f83ec1e38");
             self.dialog=Some(DialogState{kind:"runtime-update-confirm".into(),target:json!(args).to_string(),
-                title:self.lang.text_cs("Update runtime?","Aktualizovat runtime?"),detail:format!("{version_line}\n\n{explanation}"),
-                cancel:self.lang.t("ui.cancel_19766ed"),confirm:Some(self.lang.text_cs("Update","Aktualizovat")),danger:None,busy:false});
+                title:self.lang.t("native.update_runtime_6b91ff3080"),detail:format!("{version_line}\n\n{explanation}"),
+                cancel:self.lang.t("ui.cancel_19766ed"),confirm:Some(self.lang.t("native.update_c1c1009d3f")),danger:None,busy:false});
             self.paint(ui);
             return;
         }
@@ -1906,10 +1905,10 @@ impl Controller {
         if label=="friends-game-invite" {
             let sent=ok && result["outcome"]=="sent";
             let message=match (ok,result["outcome"].as_str()) {
-                (true,Some("sent"))=>self.lang.text_cs("Xbox accepted the invite. Delivery is not confirmed.","Xbox přijal pozvánku. Doručení není potvrzené."),
+                (true,Some("sent"))=>self.lang.t("native.xbox_accepted_the_invite_delivery_is_not_c_dd8ccf270d"),
                 // The current runtime also uses this outcome for Xbox service refusals.
-                (true,Some("not-joinable"))=>self.lang.text_cs("Xbox did not confirm the invite. Nexus could not verify whether the lobby is joinable through Xbox.","Xbox pozvánku nepotvrdil. Nexusu se nepodařilo ověřit, jestli se k lobby dá připojit přes Xbox."),
-                (true,_)=>self.lang.text_cs("The game did not confirm the invitation.","Hra odeslání pozvánky nepotvrdila."),
+                (true,Some("not-joinable"))=>self.lang.t("native.xbox_did_not_confirm_the_invite_nexus_coul_a34a5d008d"),
+                (true,_)=>self.lang.t("native.the_game_did_not_confirm_the_invitation_2e9cd2b97d"),
                 _=>self.lang.text(error.and_then(|e|e["message"].as_str()).unwrap_or("The game could not send the invitation.")),
             };
             self.toast(ui,if sent{"success"}else{"error"},&message);self.paint(ui);return;
@@ -2067,8 +2066,8 @@ impl Controller {
             if ok && result["family"]==label && result["review"].as_str().is_some_and(|s|crate::core_backend_release::hex(s,64)) {
                 let name=if label=="nexus"{"Standard"}else{"CachyOS"};
                 let build=|k:&str|result[k].as_str().filter(|s|crate::core_backend_release::hex(s,64)).map(|s|&s[..12]).unwrap_or("?");
-                let explanation=self.lang.text_cs("Only this runtime family changes. Games, saved data and prefix locations stay in place.","Změní se jen tato rodina runtime. Hry, savy a umístění prefixů zůstanou beze změny.");
-                self.dialog=Some(DialogState{kind:"runtime-rollback-confirm".into(),target:json!([label,result["review"]]).to_string(),title:self.lang.text_cs("Return to the previous runtime?","Vrátit předchozí runtime?"),detail:format!("{name}: {} → {}\n\n{explanation}",build("current"),build("previous")),cancel:self.lang.t("ui.cancel_19766ed"),confirm:Some(self.lang.text_cs("Roll back","Vrátit verzi")),danger:None,busy:false});
+                let explanation=self.lang.t("native.only_this_runtime_family_changes_games_sav_1a9368b6af");
+                self.dialog=Some(DialogState{kind:"runtime-rollback-confirm".into(),target:json!([label,result["review"]]).to_string(),title:self.lang.t("native.return_to_the_previous_runtime_bda20d346e"),detail:format!("{name}: {} → {}\n\n{explanation}",build("current"),build("previous")),cancel:self.lang.t("ui.cancel_19766ed"),confirm:Some(self.lang.t("native.roll_back_931f703d15")),danger:None,busy:false});
             }else {
                 let message=result["error"].as_str().or_else(||error.and_then(|e|e["message"].as_str())).unwrap_or("No verified previous runtime is available.");
                 self.toast(ui,"error",&self.lang.text(message));
@@ -2082,8 +2081,8 @@ impl Controller {
             let rollback=method==crate::core_runtime_import::rollback::APPLY;
             let family=label.strip_prefix(if rollback{"runtime-rollback:"}else if published{"runtime-install:"}else{"runtime-import:"}).unwrap_or("");
             let success=ok&&Self::runtime_import_result_valid(result,family);
-            let mut message=if success&&rollback {self.lang.text_cs("The previous runtime is active for this family.","V této rodině je aktivní předchozí runtime.")}else if success&&published {
-                self.lang.text_cs("The verified runtime is active for this family. Games and saves stayed in place.","Ověřený runtime je pro tuto rodinu aktivní. Hry i uložené pozice zůstaly na místě.")
+            let mut message=if success&&rollback {self.lang.t("native.the_previous_runtime_is_active_for_this_fa_009d55c2a1")}else if success&&published {
+                self.lang.t("native.the_verified_runtime_is_active_for_this_fa_41726431ae")
             }else if success{self.lang.text("Runtime imported and selected for this family. Existing games, prefixes, saves and global runtime selection were kept.")}else{
                 let state=match result.get("committed").and_then(Value::as_bool){Some(false)=>"The active family selection was not changed.",Some(true)=>"The family selection was published. Verify its state before retrying; it was not rolled back automatically.",None=>"Publication could not be confirmed. Check the runtime selection before retrying."};
                 let detail=result.get("error").and_then(Value::as_str).or_else(||error.and_then(|e|e["message"].as_str())).unwrap_or("Runtime import did not return a verified result.");format!("{}\n\n{}",self.lang.text(state),self.lang.text(detail))
@@ -2093,7 +2092,7 @@ impl Controller {
                     message.push_str("\n\n");message.push_str(&notice);
                 }
             }
-            self.dialog=Some(DialogState{kind:"runtime-import-result".into(),target:id.into(),title:if rollback {self.lang.text_cs("Runtime rollback","Návrat runtime")}else{self.lang.text(match (published,success){(true,true)=>"Runtime installed",(true,false)=>"Runtime installation needs attention",(false,true)=>"Runtime imported",(false,false)=>"Runtime import needs attention"})},detail:message,cancel:self.lang.t("ui.close_7d9eb7a"),confirm:None,danger:None,busy:false});self.refresh_settings_runtimes(ui,wire);self.paint(ui);return;
+            self.dialog=Some(DialogState{kind:"runtime-import-result".into(),target:id.into(),title:if rollback {self.lang.t("native.runtime_rollback_3ce2119727")}else{self.lang.text(match (published,success){(true,true)=>"Runtime installed",(true,false)=>"Runtime installation needs attention",(false,true)=>"Runtime imported",(false,false)=>"Runtime import needs attention"})},detail:message,cancel:self.lang.t("ui.close_7d9eb7a"),confirm:None,danger:None,busy:false});self.refresh_settings_runtimes(ui,wire);self.paint(ui);return;
         }
         if method=="update-settings"&&label=="runtime-root"{
             if !self.dialog.as_ref().is_some_and(|d|d.kind=="runtime-root-saving"&&d.target==id){return;}
@@ -2157,7 +2156,7 @@ impl Controller {
             }
             let restart=verified && result["restartRequired"]==true;
             if restart && confirm.is_none() {
-                confirm=Some(self.lang.text_cs("Restart Nexus","Restartovat Nexus"));
+                confirm=Some(self.lang.t("native.restart_nexus_0ad7f08861"));
             }
             if self.component_update_retry.is_none() { self.component_update_plan = None; }
             self.dialog = Some(DialogState { kind: if restart&&self.component_update_retry.is_none(){"component-restart"}else{"component-update-result"}.into(), target: label,
@@ -2255,7 +2254,7 @@ impl Controller {
                 let message = error.and_then(|data| data.get("message")).and_then(Value::as_str).unwrap_or("The installation failed.");
                 self.toast(ui, "error", &self.lang.text(message));
             } else if method=="start-install" && result["status"]=="queued" && (self.library_install_active() || self.game_delays_installs()) {
-                self.toast(ui,"success",&self.lang.text_cs("Added to the download queue.","Přidáno do fronty stahování."));
+                self.toast(ui,"success",&self.lang.t("native.added_to_the_download_queue_09bc7ec8fa"));
             }
             self.paint(ui);
             return;
@@ -2271,7 +2270,7 @@ impl Controller {
                 return;
             }
             if !self.package_origin_current(&product_id, &identity, retry.as_deref()) {
-                self.toast(ui, "error", &self.lang.text_cs("The Store account or selection changed. Try again.", "Účet Microsoft Store nebo výběr se změnil. Zkus to znovu."));
+                self.toast(ui, "error", &self.lang.t("native.the_store_account_or_selection_changed_try_a22028f194"));
                 self.paint(ui);
                 return;
             }
@@ -2334,7 +2333,7 @@ impl Controller {
                 }
                 if code==Some("LIBRARY_CHANGED") {self.library.page=None;}
                 let message=match code {
-                    Some("LIBRARY_CURSOR_EXPIRED"|"LIBRARY_CHANGED") => self.lang.text_cs("Could not refresh your Library.","Knihovnu se nepodařilo obnovit."),
+                    Some("LIBRARY_CURSOR_EXPIRED"|"LIBRARY_CHANGED") => self.lang.t("native.could_not_refresh_your_library_af70c6b2b1"),
                     _ => self.lang.text(error.and_then(|value|value["message"].as_str()).unwrap_or("The account library could not be loaded.")),
                 };
                 self.library.error=Some(message);
@@ -2396,9 +2395,9 @@ impl Controller {
                 let message=error.and_then(|e|e["message"].as_str()).unwrap_or("Saved Xbox players could not be checked.");
                 self.toast(ui,"error",&self.lang.text(message));
             } else if method==crate::core_saved_players::USE {
-                self.toast(ui,"success",&self.lang.text_cs("Xbox player switched.","Xbox hráč přepnut."));
+                self.toast(ui,"success",&self.lang.t("native.xbox_player_switched_4851e4b589"));
             } else if method==crate::core_saved_players::FORGET {
-                self.toast(ui,"success",&self.lang.text_cs("Saved Xbox player forgotten.","Uložený Xbox hráč byl zapomenut."));
+                self.toast(ui,"success",&self.lang.t("native.saved_xbox_player_forgotten_cc3adb01b2"));
             }
             self.paint(ui);return;
         }
@@ -2422,14 +2421,14 @@ impl Controller {
                         if !ok {
                             let message = error.and_then(|value| value["message"].as_str())
                                 .map(|reason| self.lang.text(reason))
-                                .unwrap_or_else(|| self.lang.text_cs("Saved data could not be checked.", "Uložená data se nepodařilo ověřit."));
+                                .unwrap_or_else(|| self.lang.t("native.saved_data_could_not_be_checked_b06d67a4c5"));
                             self.toast(ui, "error", &message);
                         } else if self.show_save_import(ui, result) {
                             if let Some(dialog) = self.dialog.as_mut() {
                                 dialog.cancel = self.lang.t("ui.cancel_19766ed");
                             }
                         } else {
-                            let message = self.lang.text_cs("No saved data eligible for import was found.", "Nebyla nalezena uložená data vhodná k importu.");
+                            let message = self.lang.t("native.no_saved_data_eligible_for_import_was_fo_36de1267b2");
                             self.toast(ui, "info", &message);
                         }
                     }
@@ -2451,19 +2450,18 @@ impl Controller {
                     let (title,detail)=if ok {
                         let count=result["imported"].as_u64().unwrap_or(0);
                         let (title,note)=if result["activationPending"]==true {
-                            (self.lang.text_cs("Saved data copied","Uložená data byla zkopírována"),
-                             self.lang.text_cs("Nexus will use the copies when you first select Play with a compatible Nexus runtime installed. Your original saves were kept as a backup.",
-                                               "Nexus použije kopie při prvním spuštění hry s nainstalovaným kompatibilním runtime Nexusu. Původní uložená data zůstala jako záloha."))
+                            (self.lang.t("native.saved_data_copied_3daa61df1e"),
+                             self.lang.t("native.nexus_will_use_the_copies_when_you_first_s_4de3ea6ba4"))
                         } else {
-                            (self.lang.text_cs("Saved data imported","Uložená data byla importována"),
-                             self.lang.text_cs("These games will now use the folders in Nexus. Your original saves were kept as a backup.","Tyto hry teď používají složky v Nexusu. Původní uložená data zůstala jako záloha."))
+                            (self.lang.t("native.saved_data_imported_dc32ceec88"),
+                             self.lang.t("native.these_games_will_now_use_the_folders_in_ne_cf54c6a1df"))
                         };
-                        (title,format!("{} {count}\n\n{note}",self.lang.text_cs("Game prefixes copied:","Zkopírováno herních prefixů:")))
+                        (title,format!("{} {count}\n\n{note}",self.lang.t("native.game_prefixes_copied_b92697dd87")))
                     } else {
                         let reason=error.and_then(|e|e["message"].as_str()).map(|text|self.lang.text(text)).unwrap_or_else(||
-                            self.lang.text_cs("The import could not be confirmed. The original saves were kept.","Import se nepodařilo potvrdit. Původní uložená data zůstala beze změny."));
-                         let retry=self.lang.text_cs("To review the saved data again, open Settings → Advanced → Import saved data.","Uložená data můžeš znovu zkontrolovat v Nastavení → Pokročilé → Importovat uložená data.");
-                        (self.lang.text_cs("Import did not finish","Import se nedokončil"),format!("{reason}\n\n{retry}"))
+                            self.lang.t("native.the_import_could_not_be_confirmed_the_orig_f36d63a43a"));
+                         let retry=self.lang.t("native.to_review_the_saved_data_again_open_sett_27b7d67c2e");
+                        (self.lang.t("native.import_did_not_finish_1b1c94de5c"),format!("{reason}\n\n{retry}"))
                     };
                     self.dialog=Some(DialogState{kind:"save-import-result".into(),target:String::new(),title,detail,cancel:self.lang.t("ui.close_7d9eb7a"),confirm:None,danger:None,busy:false});
                 }
@@ -2479,8 +2477,7 @@ impl Controller {
                 // display name (and therefore the projected role) is unchanged.
                 self.saved_players_read = SavedPlayersRead::Idle;
                 if result["playerSaved"] == false {
-                    self.toast(ui, "info", &self.lang.text_cs("Xbox player signed in, but this sign-in could not be saved on this device.",
-                        "Hráč Xbox je přihlášený, ale přihlášení se nepodařilo uložit v tomto zařízení."));
+                    self.toast(ui, "info", &self.lang.t("native.xbox_player_signed_in_but_this_sign_in_cou_a6da2a8f6c"));
                 } else {
                     self.toast(ui,"success",&self.lang.t("ui.player_account_signed_in_ac36aa2"));
                 }
@@ -2678,7 +2675,7 @@ impl Controller {
             let Some(dialog)=self.dialog.as_mut().filter(|dialog|dialog.kind=="remove-checking"&&dialog.target==target) else {return;};
             if !current {
                 self.dialog=None;
-                self.toast(ui,"info",&self.lang.text_cs("The game folder changed. Nothing was removed.","Složka hry se změnila. Nic se neodebralo."));
+                self.toast(ui,"info",&self.lang.t("native.the_game_folder_changed_nothing_was_remove_78d3bd0efb"));
                 self.paint(ui);
                 return;
             }
@@ -2687,25 +2684,25 @@ impl Controller {
             if delete && ok && result["id"]==target && result["path"]==path && matches!(result["kind"].as_str(),Some("managed-inventory"|"imported-inventory")) && result["packageEvidence"]=="matches" {
                 if let Some(review)=result["deleteReview"].as_str().filter(|s|!s.is_empty()&&s.len()<=200&&s.bytes().all(|b|b.is_ascii_digit()||matches!(b,b':'|b'-'))) {
                     self.remove_delete_review=Some((target.clone(),review.to_owned()));
-                    dialog.danger=Some(self.lang.text_cs("Delete files permanently…","Trvale smazat soubory…"));
+                    dialog.danger=Some(self.lang.t("native.delete_files_permanently_529076e407"));
                 }
             }
-            let fallback=self.lang.text_cs("The installation folder could not be reviewed. No files will be deleted.","Obsah instalační složky se nepodařilo ověřit. Žádné soubory se nesmažou.");
+            let fallback=self.lang.t("native.the_installation_folder_could_not_be_revie_b178d35321");
             let note=if ok && result["id"]==target && result["path"]==path {
                 match result["kind"].as_str() {
-                    Some("library-only")=>self.lang.text_cs("This folder could not be verified for safe file removal. Its contents are left alone.","Složku se nepodařilo ověřit pro bezpečné odebrání souborů. Její obsah zůstane beze změny."),
+                    Some("library-only")=>self.lang.t("native.this_folder_could_not_be_verified_for_safe_0e2168afa1"),
                     Some("managed-inventory"|"imported-inventory")=>{
                         match (result["files"].as_u64(),result["logicalBytes"].as_u64(),result["separateAddOns"].as_u64()) {
                             (Some(files),Some(size),Some(addons)) if files<=200_000 && size<=4*1024_u64.pow(4) && addons<=128=>{
                                 let size=if size>=1_073_741_824 {format!("{:.2} GiB",size as f64/1_073_741_824.)}
                                     else if size>=1_048_576 {format!("{:.1} MiB",size as f64/1_048_576.)} else {format!("{size} B")};
-                                let folder=self.lang.text_cs("Installation folder","Instalační složka");
-                                let files_label=self.lang.text_cs("Files","Soubory");
-                                let addons_label=self.lang.text_cs("Separate add-ons not included in this size","Samostatné doplňky nezapočítané do velikosti");
+                                let folder=self.lang.t("native.installation_folder_adb878c9b0");
+                                let files_label=self.lang.t("native.files_abc7e98928");
+                                let addons_label=self.lang.t("native.separate_add_ons_not_included_in_this_size_f81b896ae7");
                                 let review=match result["packageEvidence"].as_str() {
-                                    Some("matches") if result["kind"]=="imported-inventory"=>self.lang.text_cs("The imported game folder was verified.","Složka importované hry byla ověřena."),
-                                     Some("matches")=>self.lang.text_cs("The installer’s recorded files match the installation.","Soubory zaznamenané instalátorem odpovídají instalaci."),
-                                    Some("unverified")=>self.lang.text_cs("The installer’s file record could not be confirmed.","Záznam souborů instalátoru se nepodařilo potvrdit."),
+                                    Some("matches") if result["kind"]=="imported-inventory"=>self.lang.t("native.the_imported_game_folder_was_verified_009b3f1424"),
+                                     Some("matches")=>self.lang.t("native.the_installer_s_recorded_files_match_the_i_08bf802cf1"),
+                                    Some("unverified")=>self.lang.t("native.the_installer_s_file_record_could_not_be_c_e1b7dd1142"),
                                     _=>String::new(),
                                 };
                                 let summary=format!("{folder}: {size} · {files_label}: {files}\n{addons_label}: {addons}");
@@ -2735,7 +2732,7 @@ impl Controller {
                     self.detail.close();
                     self.navigate(ui, "library");
                 }
-                let message=if moved {self.lang.text_cs("Game files permanently deleted.","Soubory hry byly trvale smazány.")}
+                let message=if moved {self.lang.t("ui.game_files_permanently_deleted_4ec9b74")}
                     else {self.lang.text("Game removed from the library. Files and saves kept.")};
                 self.toast(ui,"success",&message);
             } else if let Some(dialog) = self.dialog.as_mut().filter(|dialog| matches!(dialog.kind.as_str(),"remove"|"delete-files-confirm") && dialog.target == target) {
@@ -2752,34 +2749,32 @@ impl Controller {
             let current=self.cancellable_download(&label).is_some_and(|(_,scope)|Some(&scope)==self.cancel_download_scope.as_ref());
             let Some(dialog)=self.dialog.as_mut().filter(|d|d.kind=="cancel-download"&&d.target==label&&!d.busy) else{return;};
             if !current {
-                dialog.detail=self.lang.text_cs("This download changed. Go back and open the dialog again. Nothing was deleted.","Stav stahování se změnil. Vrať se zpět a otevři dialog znovu. Nic se nesmazalo.");
+                dialog.detail=self.lang.t("native.this_download_changed_go_back_and_open_the_7eefebe852");
                 dialog.confirm=None;
             } else if let Some(path)=result["path"].as_str().filter(|path|ok && result["id"]==label && self.cancel_download_scope.as_ref().is_some_and(|scope|scope[1]==*path)) {
                 if let Some(token)=result["dismissReview"].as_str() {
                     self.cancel_dismiss_review=Some((label.clone(),path.into(),token.into()));
-                    dialog.confirm=Some(self.lang.text_cs("Remove from Downloads","Odebrat ze stahování"));
+                    dialog.confirm=Some(self.lang.t("native.remove_from_downloads_b98879a9cc"));
                 }
                 if let Some(token)=result["review"].as_str().filter(|token| !token.starts_with(crate::core_install_state::PREPARED_DELETE_PREFIX)) {
                     self.cancel_delete_checked=false;
-                    let detail=if self.cancel_dismiss_review.is_some(){self.lang.text_cs("Remove this entry without deleting its files, or permanently delete this incomplete installation.","Odeber položku bez mazání souborů, nebo tuto neúplnou instalaci trvale smaž.")}
-                        else{self.lang.text_cs("Keep the downloaded files for a later retry, or permanently delete this incomplete installation.","Ponech stažené soubory pro pozdější pokračování, nebo tuto neúplnou instalaci trvale smaž.")};
+                    let detail=if self.cancel_dismiss_review.is_some(){self.lang.t("native.remove_this_entry_without_deleting_its_fil_8e60715a5f")}
+                        else{self.lang.t("native.keep_the_downloaded_files_for_a_later_retr_aef9e8bef5")};
                     dialog.detail=format!("{detail}\n\n{path}");
-                    dialog.danger=Some(self.lang.text_cs("Cancel and delete files","Zrušit a smazat soubory"));
+                    dialog.danger=Some(self.lang.t("ui.cancel_and_delete_files_57f80d5"));
                     self.cancel_delete_review=Some((label,path.into(),token.into()));
                 }else if let Some(reason)=result["deleteBlocked"].as_str() {
-                    let note=if reason==crate::core::game_removal::DOWNLOAD_PROTECTED {
-                        self.lang.text_cs(reason,"Složka může obsahovat savy nebo osobní soubory. Soubory zůstanou zachované.")
-                    }else{self.lang.text(reason)};
+                    let note=self.lang.text(reason);
                     dialog.detail=format!("{note}\n\n{path}");
                     dialog.danger=None;
                     self.cancel_delete_review=None;
                 }else if self.cancel_dismiss_review.is_some() {
-                    dialog.detail=self.lang.text_cs("Remove this entry without deleting its downloaded files.","Odeber položku bez mazání stažených souborů.");
+                    dialog.detail=self.lang.t("native.remove_this_entry_without_deleting_its_dow_827e999d78");
                 }else {
                     dialog.detail=self.lang.text("Downloaded files and checkpoints will be kept.");
                 }
             }else {
-                dialog.detail=self.lang.text_cs("The download folder could not be reviewed. Go back and try again. Nothing was deleted.","Složku stahování se nepodařilo ověřit. Vrať se zpět a zkus to znovu. Nic se nesmazalo.");
+                dialog.detail=self.lang.t("native.the_download_folder_could_not_be_reviewed_97664b08d6");
             }
             self.paint(ui);return;
         }
@@ -2795,8 +2790,8 @@ impl Controller {
                 self.cancel_options_request=None;
                 self.cancel_delete_review=None;
                 self.cancel_dismiss_review=None;
-                let note=if result["removedFromDownloads"]==true {self.lang.text_cs("Removed from Downloads. Files were kept.","Položka byla odebrána ze stahování. Soubory zůstaly zachované.")}
-                    else if result["keptFiles"]==false {self.lang.text_cs("Download cancelled and files deleted.","Stahování bylo zrušeno a soubory smazány.")}else{self.lang.text("Download cancelled. Files and checkpoints kept.")};
+                let note=if result["removedFromDownloads"]==true {self.lang.t("native.removed_from_downloads_files_were_kept_3198055a22")}
+                    else if result["keptFiles"]==false {self.lang.t("native.download_cancelled_and_files_deleted_733a62312a")}else{self.lang.text("Download cancelled. Files and checkpoints kept.")};
                 self.toast(ui,"success",&note);
             } else if let Some(dialog) = self.dialog.as_mut().filter(|dialog| dialog.kind=="cancel-download") {
                 dialog.busy = false;
@@ -2818,10 +2813,10 @@ impl Controller {
                     if self.dialog.is_none() {
                         self.dialog=Some(DialogState {
                             kind:"battleye-install-confirm".into(), target:game.into(),
-                            title:self.lang.text_cs("Install BattlEye?","Nainstalovat BattlEye?"),
-                            detail:self.lang.text_cs("Nexus will download the standalone BattlEye component (~9 MB) from the Lutris GitHub release, verify it, and start the game.","Nexus stáhne samostatnou komponentu BattlEye (asi 9 MB) z GitHub vydání Lutrisu, ověří ji a spustí hru."),
+                            title:self.lang.t("native.install_battleye_34b1a78707"),
+                            detail:self.lang.t("native.nexus_will_download_the_standalone_battley_c85be11777"),
                             cancel:self.lang.t("ui.cancel_19766ed"),
-                            confirm:Some(self.lang.text_cs("Install and play","Nainstalovat a hrát")),
+                            confirm:Some(self.lang.t("native.install_and_play_419c5ceca4")),
                             danger:None, busy:false,
                         });
                         self.paint(ui);
@@ -2955,43 +2950,43 @@ impl Controller {
             }
             crate::core_components::BACKEND_CHECK => {
                 if self.page == "settings" && self.dialog.is_none() && self.picker.is_none() {
-                    let title = self.lang.text_cs("Verify backend", "Ověřit backend");
+                    let title = self.lang.t("native.verify_backend_c19d6de709");
                     let remote=&result["release"];
                     let status=match remote["state"].as_str() {
-                        Some("no-native-release")=>self.lang.text_cs("GitHub has no stable release of the native backend. Electron packages cannot be used.","Na GitHubu není stabilní vydání nativního backendu. Balíky pro Electron nejsou kompatibilní."),
-                        Some("metadata-verified")=>self.lang.text_cs("Native backend release metadata verified. Backend activation is not available in this build.","Metadata nativního vydání backendu byla ověřena. Tento build zatím neumí backend aktivovat."),
-                        Some("unsupported-target")=>self.lang.text_cs("There is no native backend release check for this architecture.","Kontrola nativních vydání backendu není pro tuto architekturu dostupná."),
-                        _=>self.lang.text_cs("The native backend release could not be verified on GitHub.","Nativní vydání backendu se na GitHubu nepodařilo ověřit."),
+                        Some("no-native-release")=>self.lang.t("native.github_has_no_stable_release_of_the_native_875a96257c"),
+                        Some("metadata-verified")=>self.lang.t("native.native_backend_release_metadata_verified_b_e69401cd15"),
+                        Some("unsupported-target")=>self.lang.t("native.there_is_no_native_backend_release_check_f_252557d344"),
+                        _=>self.lang.t("native.the_native_backend_release_could_not_be_ve_74109cc4a6"),
                     };
-                    let mut lines = vec![status,self.lang.text_cs("No backend archive was downloaded or installed.","Žádný archiv backendu se nestáhl ani nenainstaloval.")];
+                    let mut lines = vec![status,self.lang.t("native.no_backend_archive_was_downloaded_or_insta_bc3704a528")];
                     if let Some(version)=remote["version"].as_str().filter(|v|v.len()<=48&&!v.chars().any(char::is_control)) {
-                        lines.push(format!("{}: {version}",self.lang.text_cs("Native release", "Nativní vydání")));
+                        lines.push(format!("{}: {version}",self.lang.t("native.native_release_cc4da8fff8")));
                     }
                     if remote["launcherCompatible"]==false {
-                        lines.push(self.lang.text_cs("This backend release requires a newer launcher.","Toto vydání backendu vyžaduje novější launcher."));
+                        lines.push(self.lang.t("native.this_backend_release_requires_a_newer_laun_3d32b47b35"));
                     }
                     if let Some(version)=result["backendVersion"].as_str().filter(|v|v.len()<=48&&!v.chars().any(char::is_control)) {
-                        lines.push(format!("{}: {version}",self.lang.text_cs("Local backend version", "Verze místního backendu")));
+                        lines.push(format!("{}: {version}",self.lang.t("native.local_backend_version_29908595a2")));
                     }
                     if let Some(version) = result["currentVersion"].as_str().filter(|v| v.len() <= 48 && !v.chars().any(char::is_control)) {
-                        lines.push(format!("{}: {version}", self.lang.text_cs("SDK base version", "Základní verze SDK")));
+                        lines.push(format!("{}: {version}", self.lang.t("native.sdk_base_version_185929898f")));
                     }
-                    for (role, english, czech) in [
-                        ("backend-cli", "Backend command-line tool", "Nástroj backendu pro příkazovou řádku"),
-                        ("game-service", "Game service", "Herní služba"),
-                        ("account-reader", "Account reader", "Čtení stavu účtu"),
-                        ("sign-in", "Sign-in", "Přihlášení"),
-                        ("reauthentication", "Reauthentication", "Opětovné ověření účtu"),
+                    for (role, key) in [
+                        ("backend-cli", "native.backend_command_line_tool_6d3c9a42b6"),
+                        ("game-service", "native.game_service_16b6801736"),
+                        ("account-reader", "native.account_reader_8e1ea647dd"),
+                        ("sign-in", "native.sign_in_5bbbe53187"),
+                        ("reauthentication", "native.reauthentication_3eb80ecf79"),
                     ] {
                         let status = if result["parts"][role] == true { self.lang.t("ui.validated_3dac322") }
-                            else { self.lang.text_cs("Missing or could not be verified", "Chybí nebo nelze ověřit") };
-                        lines.push(format!("{}: {status}", self.lang.text_cs(english, czech)));
+                            else { self.lang.t("native.missing_or_could_not_be_verified_3127ae5e95") };
+                        lines.push(format!("{}: {status}", self.lang.t(key)));
                     }
                     let review=remote["review"].as_str().filter(|token|self.implemented(crate::core_components::BACKEND_VERIFY_DOWNLOAD)
                         && remote["state"]=="metadata-verified" && remote["launcherCompatible"]==true && crate::core_backend_release::hex(token,64));
                     self.dialog = Some(DialogState {
                         kind: "backend-package-check".into(), target: review.unwrap_or_default().into(), title, detail: lines.join("\n"),
-                        cancel: self.lang.t("ui.close_7d9eb7a"), confirm: review.map(|_|self.lang.text_cs("Verify download", "Ověřit stažením")), danger: None, busy: false,
+                        cancel: self.lang.t("ui.close_7d9eb7a"), confirm: review.map(|_|self.lang.t("native.verify_download_6fe93a279c")), danger: None, busy: false,
                     });
                 }
                 self.paint(ui);
@@ -2999,8 +2994,8 @@ impl Controller {
             crate::core_components::BACKEND_VERIFY_DOWNLOAD => {
                 if self.page=="settings" && self.dialog.is_none() && self.picker.is_none() && result["state"]=="archive-verified" {
                     self.dialog=Some(DialogState{
-                        kind:"backend-package-check".into(),target:String::new(),title:self.lang.text_cs("Backend package verified","Balík backendu ověřen"),
-                        detail:self.lang.text_cs("The archive and all files were verified. No backend or account was changed.","Archiv a všechny soubory byly ověřeny. Backend ani účet se nezměnil."),
+                        kind:"backend-package-check".into(),target:String::new(),title:self.lang.t("native.backend_package_verified_5a43982c37"),
+                        detail:self.lang.t("native.the_archive_and_all_files_were_verified_no_1bf007ccbd"),
                         cancel:self.lang.t("ui.close_7d9eb7a"),confirm:None,danger:None,busy:false,
                     });
                 }
@@ -3011,9 +3006,9 @@ impl Controller {
                     if self.page=="settings" {
                         let state=result["items"].get(0).and_then(|row|row["state"].as_str());
                         let message=match state {
-                            Some("ready")=>self.lang.text_cs("A backend update is available.","Je dostupná aktualizace backendu."),
-                            Some("unchanged")=>self.lang.text_cs("Nexus Backend is up to date.","Nexus Backend je aktuální."),
-                            _=>self.lang.text_cs("No verified backend update is available.","Není dostupná ověřená aktualizace backendu."),
+                            Some("ready")=>self.lang.t("native.a_backend_update_is_available_5a49b21843"),
+                            Some("unchanged")=>self.lang.t("native.nexus_backend_is_up_to_date_3dde744b1e"),
+                            _=>self.lang.t("native.no_verified_backend_update_is_available_36d613558a"),
                         };
                         self.toast(ui,"info",&message);
                     }
@@ -3052,7 +3047,7 @@ impl Controller {
                         self.settings.interface_language = updated.interface_language;
                         self.settings.interface_scale = updated.interface_scale;
                         let message = if updated.interface_scale != previous_scale {
-                            self.lang.text_cs("Saved. Reopen Nexus to apply the interface scale.", "Uloženo. Znovu otevři Nexus, aby se použilo nové měřítko.")
+                            self.lang.t("native.saved_reopen_nexus_to_apply_the_interface_c545e97254")
                         } else {
                             self.lang.t("ui.settings_saved_ae493e2")
                         };
@@ -3182,7 +3177,7 @@ impl Controller {
                     }
                 }
                 if result["libraryRefreshPending"]==true {
-                    self.toast(ui,"info",&self.lang.text_cs("Game registered. It will appear when the Library refreshes.","Hra byla zaregistrována. Zobrazí se po obnovení knihovny."));
+                    self.toast(ui,"info",&self.lang.t("native.game_registered_it_will_appear_when_the_li_db23243cad"));
                 } else if result.get("alreadyRegistered").and_then(Value::as_bool) == Some(true) {
                     self.toast(ui, "info", &self.lang.text("This folder is already registered in the Library. Nothing was changed."));
                 } else if let Some(title) = result.get("title").and_then(Value::as_str) {
@@ -3204,7 +3199,7 @@ impl Controller {
             "snapshot" => self.apply_snapshot(ui, data),
             crate::core_steam::AUTO_EVENT=>{
                 let (Some(title),Some(confirmed))=(data["title"].as_str().filter(|s|!s.trim().is_empty()&&s.len()<=1024&&!s.chars().any(char::is_control)),data["confirmed"].as_bool())else{return;};
-                let detail=if confirmed{self.lang.text_cs("Shortcut confirmed in Steam.","Zástupce ve Steamu je připravený.")}else{self.lang.text_cs("Steam did not confirm the shortcut. You can try Add to Steam from the game menu.","Steam zástupce nepotvrdil. Zkus Přidat do Steamu z nabídky hry.")};
+                let detail=if confirmed{self.lang.t("native.shortcut_confirmed_in_steam_ee52c471af")}else{self.lang.t("native.steam_did_not_confirm_the_shortcut_you_can_2e12a15ab9")};
                 self.toast(ui,if confirmed{"success"}else{"error"},&format!("{title}: {detail}"));
                 let _=crate::platform::notify_desktop(title,&detail);
             },
@@ -3316,8 +3311,8 @@ impl Controller {
         }
         if history_scope_changed {self.restore_warm_home();}
         if let Some(confirmed)=party_invite_outcome {
-            let message=if confirmed{self.lang.text_cs("Party invitation sent.","Pozvánka do Party odeslána.")}
-                else{self.lang.text_cs("Xbox did not confirm sending the Party invitation.","Xbox nepotvrdil odeslání pozvánky do Party.")};
+            let message=if confirmed{self.lang.t("native.party_invitation_sent_5fe3a73c84")}
+                else{self.lang.t("native.xbox_did_not_confirm_sending_the_party_inv_7c4b9a64f8")};
             self.toast(ui,if confirmed{"success"}else{"error"},&message);
         }
         self.sync_runtime_invite_picker();
@@ -3339,7 +3334,7 @@ impl Controller {
                 .is_some_and(|provider| provider.text("reason") == Some("AUTH_BACKEND_UNAVAILABLE"));
         if first_snapshot && self.requested_snapshot && ui.get_booting() && account_pending {
             self.startup_account_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(8));
-            ui.set_boot_label(self.lang.text_cs("Loading your profile…", "Načítání tvého profilu…").into());
+            ui.set_boot_label(self.lang.t("native.loading_your_profile_dc37122030").into());
         }
         if !account_pending { self.finish_startup_account(ui); }
         ui.set_booting(self.startup_account_until.is_some());
@@ -3568,9 +3563,8 @@ impl Controller {
             "detail-cloud-compare" if self.detail.open&&self.detail.kind=="game"&&self.detail.cloud_expanded => {
                 if self.detail_cloud.for_game(&self.snapshot,&self.detail.id).is_some_and(|v|v.status==crate::detail_cloud::Status::Resolver){
                     self.dialog=Some(DialogState{kind:"cloud-compare-info".into(),target:self.detail.id.clone(),
-                        title:self.lang.text_cs("Where to compare saves","Kde porovnat uložené pozice"),
-                        detail:self.lang.text_cs("When you next start this game, compare the local and cloud versions in the game's save selection dialog if it appears. Keep your local saves until your choice succeeds. Nexus cannot read the two save timestamps here.",
-                            "Při příštím spuštění porovnej místní a cloudovou verzi v dialogu hry, pokud se zobrazí. Místní uložené pozice si ponech, dokud volba neproběhne úspěšně. Nexus tady časy obou verzí nezná."),
+                        title:self.lang.t("native.where_to_compare_saves_8ca961fe2e"),
+                        detail:self.lang.t("native.when_you_next_start_this_game_compare_the_9234bb0992"),
                         cancel:self.lang.t("ui.close_7d9eb7a"),confirm:None,danger:None,busy:false});
                     self.paint(ui);
                 }
@@ -3837,10 +3831,10 @@ impl Controller {
                 if !self.can_rollback_runtime()||!matches!(target,"nexus"|"nexus-cachyos"){return;}
                 let method=crate::core_runtime_import::rollback::REVIEW;
                 let args=vec![json!(target)];
-                let title=self.lang.text_cs("Runtime rollback","Návrat runtime");
+                let title=self.lang.t("native.runtime_rollback_3ce2119727");
                 if !self.implemented(method){return;}
                 match self.send(ui,wire,method,args,target){
-                    Ok(id)=>self.dialog=Some(DialogState{kind:"parity-review".into(),target:id,title,detail:self.lang.text_cs("Checking…","Ověřuji…"),cancel:self.lang.t("ui.cancel_19766ed"),confirm:None,danger:None,busy:false}),
+                    Ok(id)=>self.dialog=Some(DialogState{kind:"parity-review".into(),target:id,title,detail:self.lang.t("ui.checking_ec963ff"),cancel:self.lang.t("ui.cancel_19766ed"),confirm:None,danger:None,busy:false}),
                     Err(e)=>self.toast(ui,"error",&self.lang.text(&e)),
                 }
                 self.paint(ui);
@@ -3981,13 +3975,13 @@ impl Controller {
                 }
                 let title = if task.title.trim().is_empty() { task.product_id } else { task.title };
                 let detail = if let Some(review) = prepared.as_ref() {
-                    let detail = self.lang.text_cs("Nexus will check this folder before permanently deleting the incomplete installation.","Nexus ověří tuto složku, než neúplnou instalaci trvale smaže.");
+                    let detail = self.lang.t("native.nexus_will_check_this_folder_before_perman_29b4ee3026");
                     self.cancel_delete_review = Some((target.to_owned(), task.destination.clone(), review.clone()));
                     format!("{detail}\n\n{}", task.destination)
                 } else if self.cancel_options_request.is_some() {
-                    self.lang.text_cs("Checking the download folder before offering deletion…","Ověřuji složku stahování před nabídkou smazání…")
+                    self.lang.t("native.checking_the_download_folder_before_offeri_2406b5f901")
                 } else if reviewable {
-                    self.lang.text_cs("The download folder could not be reviewed. Go back and try again. Nothing was deleted.","Složku stahování se nepodařilo ověřit. Vrať se zpět a zkus to znovu. Nic se nesmazalo.")
+                    self.lang.t("native.the_download_folder_could_not_be_reviewed_97664b08d6")
                 } else if task.queued_recovery {
                     self.lang.text("Cancel the queued resume and leave this download paused. Downloaded files and checkpoints will be kept.")
                 } else if task.destination.is_empty() && (task.status=="queued" || task.recovered) {
@@ -4000,7 +3994,7 @@ impl Controller {
                     detail: if title.is_empty() { detail } else { format!("{title}\n\n{detail}") },
                     cancel: self.lang.t("ui.go_back_6aadac2"),
                     confirm: prepared.is_none().then(||if task.can_cancel {self.lang.t("ui.cancel_and_keep_files_85a1bb9")} else {self.lang.t("ui.keep_files_fad3259")}),
-                    danger: prepared.is_some().then(||self.lang.text_cs("Delete downloaded files","Smazat stažené soubory")),
+                    danger: prepared.is_some().then(||self.lang.t("native.delete_downloaded_files_768fd1f898")),
                     busy: false,
                 });
                 self.paint(ui);
@@ -4159,7 +4153,7 @@ impl Controller {
                 if let Some((key,_,_))=self.interface_language_options().into_iter().find(|(_,label,_)|label==value){self.settings.interface_language=key;self.paint(ui);}
             }
             "settings-scale-menu" if ready && self.supports_setting(crate::core_settings::ui::SCALE) && !self.interface_saving() => {
-                self.picker=Some(PickerState{kind:"interface-scale".into(),title:self.lang.text_cs("Interface scale","Měřítko rozhraní"),options:self.interface_scale_options()});
+                self.picker=Some(PickerState{kind:"interface-scale".into(),title:self.lang.t("native.interface_scale_6ba5218d81"),options:self.interface_scale_options()});
                 self.paint(ui);
             }
             "settings-scale-select" if ready && self.supports_setting(crate::core_settings::ui::SCALE) && !self.interface_saving() => {
@@ -4188,9 +4182,9 @@ impl Controller {
                 if self.snapshot.flag("componentRestartRequired")==Some(true) {
                     self.navigate_live(ui,wire,"settings");
                     self.dialog=Some(DialogState{kind:"component-restart".into(),target:String::new(),
-                        title:self.lang.text_cs("Restart Nexus to finish","Restartuj Nexus pro dokončení"),
-                        detail:self.lang.text_cs("Verified component updates are ready. Restart Nexus to finish.","Ověřené aktualizace jsou připravené. Restartuj Nexus pro dokončení."),
-                        cancel:self.lang.text_cs("Not now","Teď ne"),confirm:Some(self.lang.text_cs("Restart Nexus","Restartovat Nexus")),danger:None,busy:false});
+                        title:self.lang.t("native.restart_nexus_to_finish_b22969da53"),
+                        detail:self.lang.t("native.verified_component_updates_are_ready_resta_772ec14c14"),
+                        cancel:self.lang.t("native.not_now_a0e63d7c71"),confirm:Some(self.lang.t("native.restart_nexus_0ad7f08861")),danger:None,busy:false});
                     self.paint(ui);
                 } else if let Some(plan)=crate::domain::snapshot::pending_component_plan(&self.snapshot).filter(|plan|plan.text("scope")!=Some("backend")) {
                     self.navigate_live(ui,wire,"settings");
@@ -4429,9 +4423,9 @@ impl Controller {
             let status = match (item.text("component"),state) {
                 (_,"ready") => self.lang.t("updates.ready"),
                 (_,"unchanged") => self.lang.t("updates.unchanged"),
-                (Some("launcher"),"deferred") => self.lang.text_cs("No update offered", "Žádná aktualizace v nabídce"),
+                (Some("launcher"),"deferred") => self.lang.t("native.no_update_offered_94ee8bb567"),
                 (_,"skipped") => self.lang.t("updates.skipped"),
-                (_,"deferred") => self.lang.text_cs("Unavailable", "Nedostupné"),
+                (_,"deferred") => self.lang.t("ui.unavailable_ca18449"),
                 _ => continue,
             };
             let label: String = label.chars().take(112).collect();
@@ -4446,15 +4440,14 @@ impl Controller {
         }
         if lines.is_empty() { lines.push(self.lang.text("No component update results are available.")); }
         let backend=plan.text("scope")==Some("backend");
-        if applicable && backend {lines.push(self.lang.text_cs("Only Nexus Backend will be updated. Restart Nexus to use the new version.","Aktualizuje se jen Nexus Backend. Nová verze se použije po restartu Nexusu."));}
+        if applicable && backend {lines.push(self.lang.t("native.only_nexus_backend_will_be_updated_restart_1df42efdb0"));}
         if applicable && plan.items("items").iter().any(|row|row.text("component")==Some("runtime")&&row.text("state")==Some("ready")) {
-            lines.push(self.lang.text_cs("Runtime updates reconnect verified prefix links and remove unused versions, including an unused rollback version. Games and saves stay in place.",
-                "Aktualizace runtime přepojí ověřené odkazy v prefixech a smažou nepoužívané verze, případně i verzi pro návrat. Hry a uložené pozice zůstanou na místě."));
+            lines.push(self.lang.t("native.runtime_updates_reconnect_verified_prefix_8cd6340c1f"));
         }
         self.dialog = Some(DialogState {
             kind: "component-update-preview".into(), target: plan.string("id"),
-            title: if backend {self.lang.text_cs("Nexus Backend update","Aktualizace backendu Nexus")} else {self.lang.text_cs("Component updates", "Aktualizace součástí")}, detail: lines.join("\n\n"),
-            cancel: self.lang.t("ui.close_7d9eb7a"), confirm: applicable.then(|| if backend {self.lang.text_cs("Update backend","Aktualizovat backend")} else {self.lang.text_cs("Update all", "Aktualizovat vše")}), danger: None, busy: false,
+            title: if backend {self.lang.t("native.nexus_backend_update_f8f1723de2")} else {self.lang.t("native.component_updates_e9d1e0e9ec")}, detail: lines.join("\n\n"),
+            cancel: self.lang.t("ui.close_7d9eb7a"), confirm: applicable.then(|| if backend {self.lang.t("ui.update_backend_bddcd8b")} else {self.lang.t("updates.action")}), danger: None, busy: false,
         });
         self.component_update_plan = applicable.then_some(plan);
         self.component_update_retry = None;
@@ -4591,10 +4584,10 @@ impl Controller {
 
     fn old_runtime_cleanup_notice(&self,status:Option<&str>)->Option<String> {
         Some(match status? {
-            "referenced"=>self.lang.text_cs("An older runtime was kept because an existing prefix still uses its files.","Starší runtime zůstal na disku, protože jeho soubory ještě používá některý prefix."),
-            "unverified"=>self.lang.text_cs("Some old runtime files could not be verified and were kept.","Některé soubory staršího runtime nešlo ověřit, proto zůstaly na disku."),
-            "incomplete"=>self.lang.text_cs("The new runtime is active, but checking whether older versions can be removed did not finish.","Nový runtime je aktivní, ale kontrola, zda lze smazat starší verze, nedoběhla."),
-            "stopped"=>self.lang.text_cs("The new runtime is active. Cleanup stopped before all unused versions could be removed.","Nový runtime je aktivní. Úklid se zastavil před odstraněním všech nepoužívaných verzí."),
+            "referenced"=>self.lang.t("native.an_older_runtime_was_kept_because_an_exist_e7ebd4fd13"),
+            "unverified"=>self.lang.t("native.some_old_runtime_files_could_not_be_verifi_69fea932fc"),
+            "incomplete"=>self.lang.t("native.the_new_runtime_is_active_but_checking_whe_c46609ee47"),
+            "stopped"=>self.lang.t("native.the_new_runtime_is_active_cleanup_stopped_9c35f7d50b"),
             _=>return None,
         })
     }
@@ -4743,7 +4736,7 @@ impl Controller {
         self.cancel_delete_needs_confirmation=false;
         if let Some(dialog)=self.dialog.as_mut() {
             dialog.danger=None;
-            dialog.detail=self.lang.text_cs("This download changed. Go back and open the dialog again. Nothing was deleted.","Stav stahování se změnil. Vrať se zpět a otevři dialog znovu. Nic se nesmazalo.");
+            dialog.detail=self.lang.t("native.this_download_changed_go_back_and_open_the_7eefebe852");
         }
     }
 
@@ -5220,7 +5213,7 @@ impl Controller {
             push("update-downloads", self.lang.t("downloads.resume_update"), queueable, false);
         } else if self.implemented("update-installed-game") && (incomplete || self.update_ui_scope(id).is_some()) {
             let auth = AuthVm::from_json(&self.snapshot);
-            let label=if self.game_delays_installs(){self.lang.text_cs("Add update to queue","Přidat aktualizaci do fronty")}
+            let label=if self.game_delays_installs(){self.lang.t("native.add_update_to_queue_0a089ddb42")}
                 else{self.lang.t(if incomplete {"downloads.resume_update"} else {"ui.update_game_60a47ea"})};
             push("apply-game-update", label, queueable && has_store && auth.stored == Some(true) && !auth.running
                 && !self.pending.values().any(|m| m == "update-installed-game"), false);
@@ -5234,7 +5227,7 @@ impl Controller {
         push("browse", self.lang.t("ui.browse_game_files_3df9898"), game.is_some()
             && self.folder_available(GAME_FOLDER), false);
         if self.implemented(SAVE_FOLDER) {
-            push("browse-saves", self.lang.text_cs("Browse save files", "Procházet uložené pozice"), game.is_some()
+            push("browse-saves", self.lang.t("native.browse_save_files_d4dacc2461"), game.is_some()
                 && self.folder_available(SAVE_FOLDER), false);
         }
         push("content", self.lang.t("ui.manage_content_459a3de"), queueable && has_store && self.library_available()
@@ -6240,7 +6233,7 @@ impl Controller {
             title: self.lang.t("ui.install_569ca49"),
             detail: self.lang.text("Install this add-on? You can follow progress in the install queue."),
             cancel: self.lang.t("ui.cancel_19766ed"),
-            confirm: Some(if self.game_delays_installs(){self.lang.text_cs("Add to queue","Přidat do fronty")}else{self.lang.t("ui.install_569ca49")}),
+            confirm: Some(if self.game_delays_installs(){self.lang.t("native.add_to_queue_34b25c1b96")}else{self.lang.t("ui.install_569ca49")}),
             danger: None,
             busy: false,
         });
@@ -6575,7 +6568,7 @@ impl Controller {
         add("social-pop-out",self.lang.t("social.pop_out_chat_b325ca"),message&&self.can_pop_chat_from_menu(peer));
         add("social-game-invite",self.lang.t("social.invite_to_game_1da866"),self.social_game_invite_args(peer,online).is_some());
         if self.party_voice().is_some_and(|view|matches!(view.text("phase"),Some("idle"|"error"|"connected"))&&!view.bool_or("retryLeave",false)) {
-            add("social-party-invite",self.lang.text_cs("Invite to Party","Pozvat do Party"),self.can_prepare_friend_party_invite(peer));
+            add("social-party-invite",self.lang.t("native.invite_to_party_bf1d98350f"),self.can_prepare_friend_party_invite(peer));
         }
         add("social-refresh-peer",self.lang.t("social.refresh_player_status_3699b2"),self.implemented(crate::social_relationship::READ));
         for (key,label) in self.relationship_menu_actions(peer) { add(key,label,true); }
@@ -6699,7 +6692,7 @@ impl Controller {
                             self.remove_preview_request=Some((id,game_id,path.clone()));
                             let dialog=self.dialog.as_mut().unwrap();
                             dialog.kind="remove-checking".into();
-                            dialog.detail=self.lang.text_cs("Checking the installation folder…","Ověřuji instalační složku…");
+                            dialog.detail=self.lang.t("native.checking_the_installation_folder_087dbee55f");
                             dialog.confirm=None;
                         }
                     }
@@ -6713,8 +6706,7 @@ impl Controller {
     }
 
     fn remove_library_note(lang:&Lang)->String {
-        lang.text_cs("Only the library entry will be removed. Game files and saves will be kept. To add it back, import the same folder.",
-            "Odebere se jen záznam z knihovny. Soubory hry a uložené pozice zůstanou. Hru můžeš přidat zpět importem stejné složky.")
+        lang.t("native.only_the_library_entry_will_be_removed_gam_cd41a1e6b7")
     }
 
     pub(crate) fn open_game_settings(&mut self, ui: &App, wire: &Wire, id: &str) {
@@ -6838,9 +6830,8 @@ impl Controller {
                 self.package_scope = None;
                 self.dialog = Some(DialogState {
                     kind: "package-checking".into(), target: request.clone(),
-                    title: self.lang.text_cs("Preparing installation", "Připravuji instalaci"),
-                    detail: self.lang.text_cs("Checking the Store license and available PC packages. Nothing is downloading yet.",
-                        "Ověřuji licenci a dostupné balíky pro PC. Zatím se nic nestahuje."),
+                    title: self.lang.t("native.preparing_installation_4e05732bf9"),
+                    detail: self.lang.t("native.checking_the_store_license_and_available_p_7cc470bbce"),
                     cancel: self.lang.t("ui.cancel_19766ed"), confirm: None, danger: None, busy: false,
                 });
                 self.package_request = Some((request, product_id.to_owned(), self.library_identity(), retry.map(str::to_owned), self.package_view()));
@@ -6861,7 +6852,7 @@ impl Controller {
             detail = format!("{name}\n{detail}\n\n{info}");
             if let Some(scope) = self.package_scope.as_ref() {
                 if scope.plan.flag("bundleLicenseCheck")==Some(true) {
-                    detail.push_str(&format!("\n\n{}",self.lang.text_cs("Included in a purchased bundle. Microsoft must confirm this PC package before the download.","Hra je součástí koupeného balíku. Před stažením musí Microsoft potvrdit licenci k tomuto PC balíčku.")));
+                    detail.push_str(&format!("\n\n{}",self.lang.t("native.included_in_a_purchased_bundle_microsoft_m_cfcf1e24dd")));
                 }
                 let choice = scope.plan.items("choices").iter().find(|item| item.text("contentId") == Some(content_id));
                 let download=choice.and_then(|c|package_bytes(c,"downloadBytes"));
@@ -6934,10 +6925,10 @@ impl Controller {
         let content_path_ok=scope.addons.is_empty()||row.text("path").is_some_and(|s|s.len()<190&&!s.contains(';'));
         if !content_path_ok {notes.push(self.lang.text("Choose a shorter library path without semicolons for managed add-ons."));}
         let during_play=scope.plan.bool_or("duringPlay",false)||game_delays_installs;
-        if during_play {notes.push(self.lang.text_cs("This can download while you play if the queue and installation location allow it.","Hra se může stahovat během hraní, pokud to fronta a umístění instalace dovolí."));}
-        else if transfer_active {notes.push(self.lang.text_cs("Waits in the download queue. Licenses and disk space will be checked before starting.","Počká ve frontě stahování. Licence a volné místo se ověří před spuštěním."));}
+        if during_play {notes.push(self.lang.t("native.this_can_download_while_you_play_if_the_qu_8e6c84e6c8"));}
+        else if transfer_active {notes.push(self.lang.t("native.waits_in_the_download_queue_licenses_and_d_8876c0b32b"));}
         let detail=notes.join("\n");
-        let confirm=(row.bool_or("available",false)&&enough&&content_path_ok).then(||if during_play||transfer_active{self.lang.text_cs("Add to queue","Přidat do fronty")}else{self.lang.t("ui.install_569ca49")});
+        let confirm=(row.bool_or("available",false)&&enough&&content_path_ok).then(||if during_play||transfer_active{self.lang.t("native.add_to_queue_34b25c1b96")}else{self.lang.t("ui.install_569ca49")});
         self.dialog=Some(DialogState{kind:"package-location".into(),target:scope.content.clone(),title:self.lang.text("Step 2 of 2: Installation location"),detail,cancel:self.lang.text("Back"),confirm,danger:None,busy:false});
     }
 
@@ -7034,7 +7025,7 @@ impl Controller {
         if deleting {
             let Some((_,_,review))=self.cancel_delete_review.as_ref().filter(|(id,path,_)|id==&target&&task.destination==*path) else {
                 if let Some(dialog)=self.dialog.as_mut() {
-                    dialog.detail=self.lang.text_cs("The download folder changed. Close this dialog and reopen it to check the folder again.","Složka stahování se změnila. Zavři dialog a otevři ho znovu, aby se složka ověřila.");
+                    dialog.detail=self.lang.t("native.the_download_folder_changed_close_this_dia_d3df70a78e");
                     dialog.danger=None;
                 }
                 self.paint(ui);
@@ -7060,9 +7051,9 @@ impl Controller {
         let Some(dialog)=self.dialog.as_mut().filter(|dialog|dialog.kind=="remove"&&!dialog.busy&&dialog.danger.is_some()) else {return;};
         if !self.remove_delete_review.as_ref().is_some_and(|(id,_)|id==&dialog.target) {return;}
         dialog.kind="delete-files-confirm".into();
-        dialog.title=self.lang.text_cs("Permanently delete this game?","Trvale smazat tuto hru?");
-        dialog.detail=self.lang.text_cs("The installation folder and its verified contents will be deleted permanently. Separate saved data and prefixes are not touched.","Instalační složka a její ověřený obsah se trvale smažou. Samostatná uložená data a prefixy zůstanou beze změny.");
-        dialog.confirm=Some(self.lang.text_cs("Delete files permanently","Trvale smazat soubory"));
+        dialog.title=self.lang.t("native.permanently_delete_this_game_a5ce0187dd");
+        dialog.detail=self.lang.t("native.the_installation_folder_and_its_verified_c_341a752634");
+        dialog.confirm=Some(self.lang.t("ui.delete_files_permanently_aaeaa97"));
         dialog.danger=None;
         self.paint(ui);
     }
@@ -7111,12 +7102,12 @@ impl Controller {
                         }
                     }
                 }
-                self.toast(ui,"error",&self.lang.text_cs("The runtime update changed or expired. Check again.","Aktualizace runtime se změnila nebo vypršela. Zkontroluj ji znovu."));
+                self.toast(ui,"error",&self.lang.t("native.the_runtime_update_changed_or_expired_chec_275a2198b1"));
                 self.paint(ui);
             }
             "save-import-preview" if self.implemented(crate::core_save_import::APPLY) => {
                 match self.send(ui,wire,crate::core_save_import::APPLY,vec![json!(dialog.target)],"save-import-apply") {
-                    Ok(request)=>self.dialog=Some(DialogState{kind:"save-import-running".into(),target:request,title:self.lang.text_cs("Importing saved data","Import uložených dat"),detail:self.lang.text_cs("Copying and verifying the game folders. The original saves are not being changed.","Kopírujeme a ověřujeme herní složky. Původní savy se nemění."),cancel:self.lang.text_cs("Cancel import","Zrušit import"),confirm:None,danger:None,busy:true}),
+                    Ok(request)=>self.dialog=Some(DialogState{kind:"save-import-running".into(),target:request,title:self.lang.t("native.importing_saved_data_2837ecfc8c"),detail:self.lang.t("native.copying_and_verifying_the_game_folders_the_17995c5158"),cancel:self.lang.t("native.cancel_import_6dd6cafb0d"),confirm:None,danger:None,busy:true}),
                     Err(reason)=>self.toast(ui,"error",&self.lang.text(&reason)),
                 }
                 self.paint(ui);
@@ -7143,7 +7134,7 @@ impl Controller {
                     .and_then(|target|self.saved_player_args(method,target));
                 if let Some(args)=current.filter(|args|Some(args)==captured.as_ref()) {
                     if let Err(message)=self.send(ui,wire,method,args,method) {self.toast(ui,"error",&message);}
-                } else {self.toast(ui,"error",&self.lang.text_cs("The player list changed. Check it again.","Seznam hráčů se změnil. Zkontroluj ho znovu."));}
+                } else {self.toast(ui,"error",&self.lang.t("native.the_player_list_changed_check_it_again_97d922d1ab"));}
                 self.paint(ui);
             }
             "signout-confirm"|"player-signout-confirm" if dialog.confirm.is_some()=>{
@@ -7178,7 +7169,7 @@ impl Controller {
                 let Some(family)=args.first().and_then(Value::as_str)else{return;};
                 let label=format!("runtime-rollback:{family}");
                 match self.send(ui,wire,crate::core_runtime_import::rollback::APPLY,args,&label) {
-                    Ok(id)=>self.dialog=Some(DialogState{kind:"runtime-import-running".into(),target:id,title:dialog.title,detail:self.lang.text_cs("Verifying the selection…","Ověřuji výběr…"),cancel:self.lang.t("ui.cancel_19766ed"),confirm:None,danger:None,busy:true}),
+                    Ok(id)=>self.dialog=Some(DialogState{kind:"runtime-import-running".into(),target:id,title:dialog.title,detail:self.lang.t("native.verifying_the_selection_ba36ce883c"),cancel:self.lang.t("ui.cancel_19766ed"),confirm:None,danger:None,busy:true}),
                     Err(e)=>{self.dialog=None;self.toast(ui,"error",&self.lang.text(&e));}
                 }
             }
@@ -7248,7 +7239,7 @@ impl Controller {
                 let busy=self.snapshot.child("gameOperation").is_some_and(|op|matches!(op.text("status"),Some("preparing"|"running"|"stopping"|"finalizing")))
                     || self.snapshot.child("componentUpdates").is_some_and(|op|op.flag("running")==Some(true))
                     || self.snapshot.items("downloads").iter().any(|d|matches!(d.text("status"),Some("queued"|"running"))) || self.account_busy();
-                if busy {self.toast(ui,"info",&self.lang.text_cs("Finish the current launcher operation before restarting.","Před restartem dokonči právě probíhající akci."));}
+                if busy {self.toast(ui,"info",&self.lang.t("native.finish_the_current_launcher_operation_befo_867fba6ba4"));}
                 else {self.component_restart_requested=true;self.dialog=None;}
                 self.paint(ui);
             }
@@ -7304,7 +7295,7 @@ impl Controller {
                 let Some(draft) = self.game_settings.as_ref().filter(|draft| !draft.title.trim().is_empty()) else { return };
                 if draft.cloud_saves_disabled && (draft.runtime!=draft.runtime_at_open || !draft.cloud_saves_disabled_at_open)
                     && !self.game_cloud_disable_supported(&draft.runtime) {
-                    if let Some(dialog)=self.dialog.as_mut(){dialog.detail=self.lang.text_cs("This runtime cannot disable cloud saves. Choose a newer runtime or turn off this option.","Tento runtime neumí vypnout cloudové savy. Vyber novější runtime nebo tuto volbu vypni.");}
+                    if let Some(dialog)=self.dialog.as_mut(){dialog.detail=self.lang.t("native.this_runtime_cannot_disable_cloud_saves_ch_c71a39f794");}
                     self.paint(ui);return;
                 }
                 let mut patch = json!({"title": draft.title.trim(), "locale": draft.locale.trim()});
@@ -7490,8 +7481,8 @@ impl Controller {
     }
     pub(crate) fn controller_label(&self, key: &str) -> String {
         match key {
-            DUAL_SENSE => self.lang.text_cs("DualSense compatibility mode", "Režim kompatibility DualSense"),
-            DUAL_SHOCK_4 => self.lang.text_cs("DualShock 4 compatibility mode", "Režim kompatibility DualShock 4"),
+            DUAL_SENSE => self.lang.t("ui.dualsense_compatibility_mode_666f577"),
+            DUAL_SHOCK_4 => self.lang.t("controllers.dualshock4_compatibility"),
             _ => String::new(),
         }
     }
@@ -7523,9 +7514,9 @@ impl Controller {
         // The current account may not own or show the previous game's details.
         // Allow an explicit acknowledgement without disclosing that warning.
         self.dialog=Some(DialogState{kind:"cloud-launch-review".into(),target:json!(args).to_string(),
-            title:self.lang.text_cs("Previous cloud save warning","Předchozí upozornění na cloudové savy"),
-            detail:self.lang.text_cs("Acknowledge the previous warning before starting another game operation, then try again. This does not synchronize or replace any saves.","Před další herní operací potvrď předchozí upozornění a zkus akci znovu. Potvrzení žádné savy nesynchronizuje ani nepřepíše."),
-            cancel:self.lang.t("ui.cancel_19766ed"),confirm:Some(self.lang.text_cs("Acknowledge","Potvrdit")),danger:None,busy:false});
+            title:self.lang.t("native.previous_cloud_save_warning_6360bb2713"),
+            detail:self.lang.t("native.acknowledge_the_previous_warning_before_st_ef70b9335d"),
+            cancel:self.lang.t("ui.cancel_19766ed"),confirm:Some(self.lang.t("native.acknowledge_f9236d9e87")),danger:None,busy:false});
         self.paint(ui);
         true
     }
@@ -7540,9 +7531,9 @@ impl Controller {
         let t = &self.lang;
         ControllerMode::ALL.into_iter().map(|mode| {
             let label = match mode {
-                ControllerMode::Inherit => t.text_cs("Use global default", "Převzít globální nastavení"),
-                ControllerMode::Enabled => t.text_cs("Enabled", "Zapnuto"),
-                ControllerMode::Disabled => t.text_cs("Disabled", "Vypnuto"),
+                ControllerMode::Inherit => t.t("native.use_global_default_a83c91e463"),
+                ControllerMode::Enabled => t.t("native.enabled_92c1cdfdf4"),
+                ControllerMode::Disabled => t.t("ui.disabled_75081b5"),
             };
             (mode.key().into(), label, mode == selection)
         }).collect()
