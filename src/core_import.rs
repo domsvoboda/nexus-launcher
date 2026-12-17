@@ -314,8 +314,10 @@ pub(crate) fn legacy_state(profile: &File) -> io::Result<Option<Value>> {
 }
 
 fn previous_preferences_at(game:&mut Value,config:&Path,home:Option<std::path::PathBuf>)->io::Result<()> {
-    let Some(profile) = legacy_profile(config)? else { return Ok(()); };
-    let Some(state) = legacy_state(&profile)? else { return Ok(()); };
+    // These preferences are optional compatibility metadata. If the old
+    // profile or state cannot be trusted or read, import the game with defaults.
+    let Ok(Some(profile)) = legacy_profile(config) else { return Ok(()); };
+    let Ok(Some(state)) = legacy_state(&profile) else { return Ok(()); };
     let Some(games) = state["games"].as_array().filter(|a| a.len() <= 2048) else {
         return Err(invalid("Previous Nexus library is invalid"));
     };
@@ -781,5 +783,63 @@ mod tests {
         assert_eq!(fs::read(path.join("existing.bin")).unwrap(),b"downloaded bytes");
         assert_eq!(fs::read(&previous_file).unwrap(),snapshot);
         assert!(!new_runtime.exists());
+    }
+
+    #[test]
+    fn legacy_import_skips_untrusted_preferences_without_blocking() {
+        use std::os::unix::fs::PermissionsExt;
+        let owned = tempfile::tempdir().unwrap();
+        let old_data = owned.path().join("legacy-data");
+        let old_runtime = old_data.join("runtimes");
+        let config = owned.path().join("config");
+        let profile = config.join("xodus-nexus");
+        fs::create_dir_all(&profile).unwrap();
+        let path = owned.path().join("existing-game");
+        fs::create_dir(&path).unwrap();
+        let previous = json!({"id":"fixture-game","path":path,"storeId":"9AAAAAAAAAAA","packageName":"Fixture.Publisher"});
+        let state = json!({"settings":{"runtimeRoot":old_runtime},"games":[json!({"id":"fixture-game","path":path,"storeId":"9AAAAAAAAAAA","packageName":"Fixture.Publisher","locale":"cs-CZ"})]});
+        let previous_file = profile.join("launcher-state.json");
+        let snapshot = serde_json::to_vec(&state).unwrap();
+        fs::write(&previous_file, &snapshot).unwrap();
+
+        fs::set_permissions(&profile, fs::Permissions::from_mode(0o775)).unwrap();
+        let mut game = previous.clone();
+        previous_preferences_at(&mut game, &config, Some(owned.path().into())).unwrap();
+        assert!(game.get("locale").is_none());
+        assert!(game.get("importedRuntimeContext").is_none());
+        assert_eq!(fs::read(&previous_file).unwrap(), snapshot);
+
+        fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&previous_file, fs::Permissions::from_mode(0o664)).unwrap();
+        let mut game = previous.clone();
+        previous_preferences_at(&mut game, &config, Some(owned.path().into())).unwrap();
+        assert!(game.get("locale").is_none());
+        assert!(game.get("importedRuntimeContext").is_none());
+        assert_eq!(fs::read(&previous_file).unwrap(), snapshot);
+
+        // An unsafe symlink must be skipped for optional preferences, while
+        // strict legacy callers keep rejecting it.
+        let linked_config = owned.path().join("linked-config");
+        let real_profile = owned.path().join("real-profile");
+        fs::create_dir_all(&linked_config).unwrap();
+        fs::create_dir(&real_profile).unwrap();
+        std::os::unix::fs::symlink(&real_profile, linked_config.join("xodus-nexus")).unwrap();
+        let mut game = previous.clone();
+        previous_preferences_at(&mut game, &linked_config, Some(owned.path().into())).unwrap();
+        assert!(game.get("locale").is_none());
+        assert!(legacy_profile(&linked_config).is_err());
+
+        fs::set_permissions(&previous_file, fs::Permissions::from_mode(0o600)).unwrap();
+        let real_state = owned.path().join("real-state.json");
+        fs::write(&real_state, &snapshot).unwrap();
+        fs::remove_file(&previous_file).unwrap();
+        std::os::unix::fs::symlink(&real_state, &previous_file).unwrap();
+        let profile_fd = crate::core::directory(&profile).unwrap();
+        assert!(legacy_state(&profile_fd).is_err());
+        let mut game = previous;
+        previous_preferences_at(&mut game, &config, Some(owned.path().into())).unwrap();
+        assert!(game.get("locale").is_none());
+        assert!(game.get("importedRuntimeContext").is_none());
+        assert_eq!(fs::read(&previous_file).unwrap(), snapshot);
     }
 }

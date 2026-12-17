@@ -588,6 +588,7 @@ mod tests {
         assert!(message(io::Error::other(FinalizationFailure::Folder)).contains("mounted"));
         assert!(message(io::Error::from_raw_os_error(nix::libc::EROFS)).contains("read-only"));
         assert!(message(io::Error::from_raw_os_error(nix::libc::ENOSPC)).contains("ran out of space"));
+        assert!(message(io::Error::other(crate::core_install::StagePermissions)).contains("inherited ACLs"));
         assert!(!message(io::Error::other("/private/installation/path")).contains("/private"));
     }
 
@@ -885,6 +886,9 @@ fn drive_with_limit<'a>(profile: &Path, live: &Mutex<bool>, command: &mut std::p
 /// true means the completed job may be followed by another explicitly selected item.
 fn install_failure(row:&Value,error:&io::Error)->String {
     if let Some(license)=crate::core_content_license::Failure::from_io(error) {return license.to_string();}
+    if let Some(failure)=error.get_ref().and_then(|inner|inner.downcast_ref::<crate::core_install::StagePermissions>()) {
+        return failure.to_string();
+    }
     if let Some(failure)=error.get_ref().and_then(|inner|inner.downcast_ref::<crate::core_install_state::FinalizationFailure>()) {
         return failure.to_string();
     }

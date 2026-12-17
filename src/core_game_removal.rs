@@ -254,7 +254,12 @@ pub(crate) fn preview(profile: &Path, id: &str) -> io::Result<Value> {
     let Some(target) = target else {
         return Ok(result);
     };
-    let totals = Scan::inventory(&target.folder, target.owner)?;
+    let totals = match Scan::inventory(&target.folder, target.owner) {
+        Ok(totals) => totals,
+        // The library-only action does not touch the installation folder.
+        // Do not turn an inventory/permission refusal into a broken Remove dialog.
+        Err(_) => return Ok(result),
+    };
     if fs::read_link(beneath(&target.folder))? != target.path {
         return Err(invalid("The installation directory changed during review"));
     }
@@ -887,5 +892,16 @@ mod tests {
             Path::new("/tmp/example"),
             Path::new("/tmp/example-other")
         ));
+    }
+
+    #[test]
+    fn game_removal_preview_falls_back_to_library_only_when_inventory_is_not_safe() {
+        let (_root, profile, path) = deletion_fixture("owned-test");
+        fs::set_permissions(path.join("Game.exe"), fs::Permissions::from_mode(0o664)).unwrap();
+        let review = preview(&profile, "owned-test").unwrap();
+        assert_eq!(review["kind"], "library-only");
+        assert_eq!(review["path"], json!(path));
+        assert!(review.get("deleteReview").is_none());
+        assert_eq!(fs::read(path.join("Game.exe")).unwrap(), b"MZ inert");
     }
 }
