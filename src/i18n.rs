@@ -253,7 +253,7 @@ fn capture(pattern: &str, text: &str) -> Option<Vec<String>> {
             return None;
         }
         let gap = if literal.is_empty() {
-            1
+            cursor.chars().next()?.len_utf8()
         } else {
             cursor.find(literal.as_str())?
         };
@@ -342,6 +342,23 @@ mod tests {
         assert_eq!(word, "Ready");
         let template = message("en", "Download 42%");
         assert!(template.contains("42"), "{template}");
+    }
+
+    #[test]
+    fn chinese_home_description_survives_message_lookup() {
+        let lang = Lang::new("zh-CN");
+        let description = lang.t("ui.import_an_existing_xodus_installation_or_install_a7f793f");
+        assert!(description.starts_with('导'));
+        assert_eq!(lang.text(&description), description);
+    }
+
+    #[test]
+    fn empty_literal_consumes_one_unicode_character_or_rejects_empty_input() {
+        for character in ["A", "é", "导", "🎮"] {
+            assert_eq!(capture("(.+?)", character), Some(vec![character.to_string()]));
+        }
+        assert_eq!(capture("(.+?)", ""), None);
+        assert_eq!(capture("(.+?)(.+?)", "导"), None);
     }
 
     #[test]
