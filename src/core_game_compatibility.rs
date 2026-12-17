@@ -25,10 +25,8 @@ pub(super) fn installed(profile: &Path, game: &Value, id: &str, path: &Path) -> 
             None,
         )
         .ok()?;
-        let metadata = root.metadata().ok()?;
-        if game["importIdentity"]["device"].as_u64() != Some(metadata.dev())
-            || game["importIdentity"]["inode"].as_u64() != Some(metadata.ino())
-        {
+        let actual = crate::core_import::inspect_opened(path, &root).ok()?;
+        if !crate::core_import::same_import(game, &actual) {
             return None;
         }
         root

@@ -629,6 +629,10 @@ impl Completion<'_> {
         if fresh["installState"] != "ready"
             || fresh["storeId"] != self.binding["baseProductId"]
             || fresh["packageName"] != self.binding["packageName"]
+            || (saved["origin"] == "import" && ["device", "inode"].iter().any(|&key| {
+                fresh["importIdentity"][key].as_u64().map(|n| n.to_string()).as_deref()
+                    != self.binding[key].as_str()
+            }))
         {
             return Err(invalid(
                 "The installed update did not finish with the expected game and package",
