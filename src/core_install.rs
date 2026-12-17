@@ -2,9 +2,10 @@
 #![allow(dead_code)] // The durable queue will own admission and observe the streaming child.
 
 use std::collections::HashSet;
-use std::fs::{self, DirBuilder, File};
+use std::fs::{self, DirBuilder, File, Metadata, OpenOptions};
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
@@ -16,6 +17,7 @@ use crate::core::{beneath, descend, invalid, profile_directory};
 use crate::core_account::{cli, portable_command, status};
 use crate::core_entitlements::{effective_market, install_proof_locked, market_code, product_id};
 use crate::core_game_libraries::Location;
+use crate::core_install_state::evidence::mount_id;
 use crate::core_install_state::Receipt;
 use crate::core_package_plan::{content_id, resolve_pinned};
 use crate::domain::util::{install_folder_name, INSTALL_FOLDER_BYTES};
@@ -194,6 +196,79 @@ fn download_play_recognizes_overlapping_relative_paths_across_directory_aliases(
     assert!(!aliased_overlap(&future_stage,&[((1,7),Path::new("unrelated/prefix"))]));
 }
 
+const DEFAULT_ACL: &std::ffi::CStr = c"system.posix_acl_default";
+
+#[derive(Debug)]
+pub(crate) struct StagePermissions;
+
+impl std::fmt::Display for StagePermissions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Nexus could not create a private installation folder in this library. Choose another library or check its filesystem permissions and inherited ACLs.")
+    }
+}
+impl std::error::Error for StagePermissions {}
+
+fn stage_permissions() -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, StagePermissions)
+}
+
+fn can_normalize_in(parent: &Metadata, owner: u32) -> bool {
+    // POSIX sticky directories owned by us also prevent another UID from
+    // replacing our child between mkdir and open. A random name alone does not.
+    parent.uid() == owner && (parent.mode() & 0o022 == 0 || parent.mode() & 0o1000 != 0)
+}
+
+fn has_default_acl(path: &std::ffi::CStr) -> io::Result<bool> {
+    // SAFETY: path/name are live C strings; a null output of size zero queries size only.
+    if unsafe { nix::libc::getxattr(path.as_ptr(), DEFAULT_ACL.as_ptr(), std::ptr::null_mut(), 0) } >= 0 {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(nix::libc::ENODATA | nix::libc::EOPNOTSUPP) => Ok(false),
+        _ => Err(error),
+    }
+}
+
+fn open_fresh_stage(parent: &File, expected: &Path, leaf: &Path, owner: u32) -> io::Result<File> {
+    use std::os::unix::ffi::OsStrExt;
+    // Use O_PATH so even a default ACL that masks all owner permissions does
+    // not prevent opening the newly created child without following symlinks.
+    let captured = OpenOptions::new().read(true)
+        .custom_flags(nix::libc::O_PATH | nix::libc::O_DIRECTORY | nix::libc::O_NOFOLLOW)
+        .open(beneath(parent).join(leaf))?;
+    let info = captured.metadata()?;
+    let pinned = beneath(&captured);
+    if info.uid() != owner || info.mode() & 0o077 != 0
+        || mount_id(&captured)? != mount_id(parent)? || fs::read_link(&pinned)? != expected {
+        return Err(stage_permissions());
+    }
+    if can_normalize_in(&parent.metadata()?, owner) {
+        // Change only the captured new inode, never a path that can be swapped.
+        // chmod adjusts the access ACL, but a default ACL would still override
+        // the installer's umask on descendant files and directories.
+        if info.mode() & 0o777 != 0o700 {
+            fs::set_permissions(&pinned, fs::Permissions::from_mode(0o700)).map_err(|_| stage_permissions())?;
+        }
+        let cpath = std::ffi::CString::new(pinned.as_os_str().as_bytes())?;
+        if has_default_acl(&cpath).map_err(|_| stage_permissions())? {
+            // SAFETY: both C strings live across this call, and captured pins the inode.
+            if unsafe { nix::libc::removexattr(cpath.as_ptr(), DEFAULT_ACL.as_ptr()) } != 0 {
+                return Err(stage_permissions());
+            }
+        }
+    }
+    if captured.metadata()?.mode() & 0o777 != 0o700 { return Err(stage_permissions()); }
+    let stage = descend(parent.try_clone()?, leaf, Some(owner))?;
+    let actual = stage.metadata()?;
+    if (actual.dev(), actual.ino()) != (info.dev(), info.ino()) || mount_id(&stage)? != mount_id(&captured)?
+        || actual.mode() & 0o777 != 0o700 || fs::read_link(beneath(&stage))? != expected
+        || fs::read_dir(beneath(&stage))?.next().transpose()?.is_some() {
+        return Err(invalid("The private installation folder changed"));
+    }
+    Ok(stage)
+}
+
 /// Keep physical names separate from stable IDs. Claim an unpredictable,
 /// private empty directory first, then publish its captured inode atomically.
 fn reserve_install_folder(
@@ -228,26 +303,20 @@ fn reserve_install_folder(
     if candidates.is_empty() { return Err(unavailable()); }
     if let Some(play)=play {play.check_library(&library.path)?;}
 
-    use std::os::fd::AsRawFd;
     use std::os::unix::ffi::OsStrExt;
-    // Do not recursively clean a directory reached through a mutable library
-    // pathname on failure. At most a single empty private staging dir remains.
+    // Reserve directly in the chosen library. Do not recursively clean a
+    // directory reached through a mutable library pathname on failure.
     let temp = tempfile::Builder::new().prefix(".nexus-install-stage-")
         .permissions(fs::Permissions::from_mode(0o700)).tempdir_in(beneath(&library.dir))?.keep();
-    let leaf = temp.file_name().ok_or_else(|| invalid("Invalid staging directory"))?;
-    let stage = descend(library.dir.try_clone()?, Path::new(leaf), Some(owner))?;
-    if fs::read_link(beneath(&stage))? != library.path.join(leaf)
-        || stage.metadata()?.mode() & 0o777 != 0o700
-        || fs::read_dir(beneath(&stage))?.next().transpose()?.is_some() {
-        return Err(invalid("The private installation folder changed"));
-    }
-    let from = std::ffi::CString::new(leaf.as_bytes())?;
+    let leaf = Path::new(temp.file_name().ok_or_else(|| invalid("Invalid staging directory"))?);
+    let stage = open_fresh_stage(&library.dir, &library.path.join(leaf), leaf, owner)?;
+    let from = std::ffi::CString::new(leaf.as_os_str().as_bytes())?;
     let fd = library.dir.as_raw_fd();
     for name in candidates {
         if let Some(play)=play {play.check(&library.path.join(&name))?;}
         let to = std::ffi::CString::new(name.as_bytes())?;
-        // Both names are single components relative to the owned library FD.
-        // Never fall back to a rename that can replace an existing directory.
+        // Both names are single components in the captured library. Never
+        // fall back to a rename that can replace an existing directory.
         if unsafe { nix::libc::renameat2(fd, from.as_ptr(), fd, to.as_ptr(), nix::libc::RENAME_NOREPLACE) } == 0 {
             if fs::read_link(beneath(&stage))? != library.path.join(&name) {
                 return Err(invalid("The claimed installation folder changed"));
@@ -420,7 +489,8 @@ impl Prepared {
         protected.extend(paths(&snapshot["gameLibraries"]["locations"], "path").into_iter().filter(|path| *path != location.path));
         if let Some(runtime) = snapshot["settings"]["runtimeRoot"].as_str() { protected.push(runtime.into()); }
         for addon in &self.addons {self.check_play_path(&location.path.join(format!("{id}-{}",addon.product)))?;}
-        let (leaf, stage) = reserve_install_folder(&location, self.owner, &self.title, &self.base, &protected,self.play_protected.as_ref())?;
+        let (leaf, stage) = reserve_install_folder(&location, self.owner, &self.title, &self.base, &protected,
+            self.play_protected.as_ref())?;
         self.check_play_path(&location.path.join(&leaf))?;
         let receipt = Receipt::begin_named(&self.lease, self.owner, id, &self.offer, &self.base, &self.content,
             &self.market, &self.title, &location, &leaf, &stage, &self.account, &self.addons)?.with_fresh_evidence();
@@ -541,17 +611,17 @@ mod tests {
         fs::write(path.join("FORZA-HORIZON-5-3"), b"existing regular file").unwrap();
         let protected = [path.join("Forza-Horizon-5-4/saved-registration")];
 
-        let (name, stage) = reserve_install_folder(&library, owner, title, product, &protected,None).unwrap();
+        let (name, stage) = reserve_install_folder(&library, owner, title, product, &protected, None).unwrap();
         assert_eq!(name, "Forza-Horizon-5-5");
         assert_eq!(fs::read_link(beneath(&stage)).unwrap(), path.join(&name));
         assert_eq!(fs::read_dir(beneath(&stage)).unwrap().count(), 0);
-        let (other, _) = reserve_install_folder(&library, owner, title, "AAA000000002", &protected,None).unwrap();
+        let (other, _) = reserve_install_folder(&library, owner, title, "AAA000000002", &protected, None).unwrap();
         assert_eq!(other, "Forza-Horizon-5-6");
         assert_eq!(fs::read(installed.join("saved.sav")).unwrap(), b"original save");
         assert!(fs::symlink_metadata(path.join("Forza-Horizon-5-2")).unwrap().is_symlink());
         assert_eq!(fs::read(path.join("FORZA-HORIZON-5-3")).unwrap(), b"existing regular file");
         assert!(!path.join("Forza-Horizon-5-4").exists());
-        assert!(reserve_install_folder(&library, owner, title, product, &[path.clone()],None).is_err());
+        assert!(reserve_install_folder(&library, owner, title, product, &[path.clone()], None).is_err());
     }
 
     #[test]
@@ -561,14 +631,107 @@ mod tests {
         let dir = File::open(&path).unwrap();
         let owner = dir.metadata().unwrap().uid();
         let library = Location { id: "fixture".into(), path, dir, marker: None };
-        let (forza, _) = reserve_install_folder(&library, owner, "Forza Horizon 5", "AAA000000001", &[],None).unwrap();
+        let (forza, _) = reserve_install_folder(&library, owner, "Forza Horizon 5", "AAA000000001", &[], None).unwrap();
         assert_eq!(forza, "Forza-Horizon-5");
         let title = "夏".repeat(200);
-        let (first, _) = reserve_install_folder(&library, owner, &title, "AAA000000002", &[],None).unwrap();
-        let (second, _) = reserve_install_folder(&library, owner, &title, "AAA000000003", &[],None).unwrap();
+        let (first, _) = reserve_install_folder(&library, owner, &title, "AAA000000002", &[], None).unwrap();
+        let (second, _) = reserve_install_folder(&library, owner, &title, "AAA000000003", &[], None).unwrap();
         assert!(first.len() <= INSTALL_FOLDER_BYTES && second.len() <= INSTALL_FOLDER_BYTES);
         assert!(second.ends_with("-2"));
         assert!(crate::domain::util::valid_install_folder_name(&second));
+    }
+
+    fn set_default_acl(dir: &File, owner_permissions: u16) {
+        // Linux POSIX ACL xattr v2: owner, owning group, and other entries.
+        let mut acl = 2u32.to_le_bytes().to_vec();
+        for (tag, permissions) in [(1u16, owner_permissions), (4u16, 7), (32u16, 5)] {
+            acl.extend(tag.to_le_bytes());
+            acl.extend(permissions.to_le_bytes());
+            acl.extend(u32::MAX.to_le_bytes());
+        }
+        // SAFETY: the name and ACL byte buffer are valid for this call.
+        let result = unsafe { nix::libc::fsetxattr(dir.as_raw_fd(), DEFAULT_ACL.as_ptr(), acl.as_ptr().cast(), acl.len(), 0) };
+        assert_eq!(result, 0, "default ACL fixture: {}", io::Error::last_os_error());
+    }
+
+    fn assert_clean_stage(path: &Path) {
+        use std::os::unix::ffi::OsStrExt;
+        assert_eq!(fs::metadata(path).unwrap().mode() & 0o777, 0o700);
+        assert!(!has_default_acl(&std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap()).unwrap());
+        DirBuilder::new().mode(0o700).create(path.join("payload")).unwrap();
+        assert_eq!(fs::metadata(path.join("payload")).unwrap().mode() & 0o777, 0o700);
+    }
+
+    #[test]
+    fn install_folder_reservation_clears_the_default_acl_even_when_mode_is_already_private() {
+        use std::os::unix::ffi::OsStrExt;
+        for (owner_permissions, root_mode) in [(0, 0o755), (5, 0o1755), (7, 0o1775)] {
+            let slot = tempfile::tempdir().unwrap();
+            let path = slot.path().canonicalize().unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(root_mode)).unwrap();
+            let dir = File::open(&path).unwrap();
+            let owner = dir.metadata().unwrap().uid();
+            set_default_acl(&dir, owner_permissions);
+            let library = Location { id: "fixture".into(), path: path.clone(), dir, marker: None };
+            let (name, _) = reserve_install_folder(&library, owner, "Fixture", "AAA000000001", &[], None).unwrap();
+            assert_clean_stage(&path.join(name));
+            assert_eq!(fs::metadata(&path).unwrap().mode() & 0o7777, root_mode);
+            assert!(has_default_acl(&std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap()).unwrap());
+        }
+    }
+
+    #[test]
+    fn install_folder_reservation_stays_in_shared_library_with_usable_acl() {
+        let slot = tempfile::tempdir().unwrap();
+        let root = slot.path().canonicalize().unwrap();
+        let path = root.join("Shared Games");
+        let profile = root.join("profile");
+        DirBuilder::new().mode(0o700).create(&profile).unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o775)).unwrap();
+        let dir = File::open(&path).unwrap();
+        let owner = dir.metadata().unwrap().uid();
+        let existing = path.join("Fixture");
+        fs::create_dir(&existing).unwrap();
+        fs::write(existing.join("save"), "keep this").unwrap();
+        let original_mode = fs::metadata(&existing).unwrap().mode();
+        set_default_acl(&dir, 7);
+        let library = Location { id: "fixture".into(), path: path.clone(), dir, marker: None };
+
+        let (name, stage) = reserve_install_folder(&library, owner, "Fixture", "AAA000000001", &[], None).unwrap();
+        assert_eq!(name, "Fixture-2");
+        assert_eq!(fs::read_link(beneath(&stage)).unwrap(), path.join(name));
+        assert_eq!(stage.metadata().unwrap().mode() & 0o777, 0o700);
+        fs::write(beneath(&stage).join("payload"), b"test write").unwrap();
+        assert_eq!(fs::read_dir(&profile).unwrap().count(), 0);
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o775);
+        assert_eq!(fs::metadata(&existing).unwrap().mode(), original_mode);
+        assert_eq!(fs::read_to_string(existing.join("save")).unwrap(), "keep this");
+    }
+
+    #[test]
+    fn install_folder_reservation_does_not_change_permissions_in_unprotected_shared_parent() {
+        let slot = tempfile::tempdir().unwrap();
+        let path = slot.path().canonicalize().unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o775)).unwrap();
+        let dir = File::open(&path).unwrap();
+        let owner = dir.metadata().unwrap().uid();
+        let library = Location { id: "fixture".into(), path: path.clone(), dir, marker: None };
+        let (name, _) = reserve_install_folder(&library, owner, "Works without ACL", "AAA000000001", &[], None).unwrap();
+        assert_clean_stage(&path.join(name));
+        set_default_acl(&library.dir, 7);
+        let (_, inherited) = reserve_install_folder(&library, owner, "Already private", "AAA000000001", &[], None).unwrap();
+        assert_eq!(inherited.metadata().unwrap().mode() & 0o777, 0o700);
+        let acl = std::ffi::CString::new(beneath(&inherited).to_str().unwrap()).unwrap();
+        assert!(has_default_acl(&acl).unwrap());
+        set_default_acl(&library.dir, 5);
+        let error = reserve_install_folder(&library, owner, "Restricted", "AAA000000001", &[], None).unwrap_err();
+        assert!(error.get_ref().unwrap().is::<StagePermissions>());
+        assert!(!path.join("Restricted").exists());
+        let temp = fs::read_dir(&path).unwrap().map(Result::unwrap)
+            .find(|entry| entry.file_name().to_string_lossy().starts_with(".nexus-install-stage-")).unwrap();
+        assert_eq!(temp.metadata().unwrap().mode() & 0o777, 0o500);
+        assert_eq!(library.dir.metadata().unwrap().mode() & 0o777, 0o775);
     }
 
     #[test]
