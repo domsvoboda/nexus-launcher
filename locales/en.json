@@ -1665,5 +1665,18 @@
   "native.your_microphone_is_on_0a7dbf5df0": "Your microphone is on.",
   "native.downloaded_b7a8a844a6": "downloaded",
   "native.last_verified_de1eec4178": "last verified",
-  "native.reused_locally_5e1a45a0f7": "reused locally"
+  "native.reused_locally_5e1a45a0f7": "reused locally",
+  "native.cancel_recipient_selection_e21dc2091a": "Cancel recipient selection",
+  "native.choose_recipient_ebd842c1eb": "Choose recipient…",
+  "native.error_code_2c35f669a9": "Error code:",
+  "native.force_quit_launcher_014255b845": "Force quit launcher",
+  "native.hide_to_tray_fac215487b": "Hide to tray",
+  "native.microsoft_sign_in_is_unavailable_f8452baa63": "Microsoft sign-in is unavailable.",
+  "native.microsoft_sign_in_needs_a_graphical_sessio_fc075dd3f1": "Microsoft sign-in needs a graphical session.",
+  "native.no_friends_available_to_invite_83bc1c7439": "No friends available to invite.",
+  "native.show_nexus_launcher_09ea96edde": "Show Nexus Launcher",
+  "native.sign_in_opens_the_system_browser_chooser_9160e27407": "Sign in opens the system browser chooser.",
+  "native.the_selected_browser_is_unavailable_choose_b2d21f0031": "The selected browser is unavailable. Choose another explicitly.",
+  "native.this_build_cannot_add_a_microsoft_store_ac_e901f0346c": "This build cannot add a Microsoft Store account through your browser yet.",
+  "native.waiting_for_launcher_operations_to_finish_00293edd49": "Waiting for launcher operations to finish…"
 }

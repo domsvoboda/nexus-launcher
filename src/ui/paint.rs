@@ -1845,7 +1845,7 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     let player_name = auth.player.as_deref().map(|player| match auth.gamertag.as_deref().filter(|tag| *tag != player) {
         Some(tag) => format!("{tag} · {player}"), None => player.to_owned(),
     });
-    ui.set_settings_account_player_role(player_name.map(|name| t.text_cs("Xbox player: {name}", "Hráč Xbox: {name}").replace("{name}", &name)).unwrap_or_default().into());
+    ui.set_settings_account_player_role(player_name.map(|name| if t.code().split('-').next() == Some("cs") { format!("Hráč Xbox: {name}") } else { t.t_values("auth.active_player", &[("name", name.as_str())]) }).unwrap_or_default().into());
     ui.set_settings_player_title(t.text_cs("Separate player account", "Samostatný hráčský účet").into());
     ui.set_settings_player_detail(t.t("ui.player_account_help_1d6f365").into());
     let account_busy = ctrl.account_busy();
