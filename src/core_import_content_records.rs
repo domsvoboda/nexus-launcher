@@ -10,7 +10,7 @@ pub(super) fn version(dir:&File,id:&str)->io::Result<String>{let m=file(dir,id)?
 pub(super) fn info(profile:&Path,id:&str)->io::Result<Value>{let dir=profile_directory(profile,owner()?)?;read(&dir,id)}
 struct Context{root:Dir,base:Dir,game:Value}
 fn context(profile:&Path,row:&Value,games:&[Value])->io::Result<Context>{
- let game=games.iter().find(|game|game["id"]==row["game"]["id"]&&game["origin"]=="import"&&game["installState"]=="ready"&&signature(game)==row["game"]).cloned().ok_or_else(||invalid("The saved imported parent changed"))?;let (_,path)=crate::core_play::game_path(profile,&game)?;let base=Dir::open(&path)?;
+ let game=games.iter().find(|game|game["id"]==row["game"]["id"]&&game["origin"]=="import"&&game["installState"]=="ready"&&signature(game)==row["game"]).cloned().ok_or_else(||invalid("The saved imported parent changed"))?;let (_,path)=crate::core_play::game_path(profile,&game)?;let base=Dir::base(&path)?;
  let path=row["dataRoot"].as_str().map(Path::new).ok_or_else(||invalid("Missing recorded data root"))?;let data=Dir::open(path)?;let m=data.fd.metadata()?;if row["rootDevice"].as_u64()!=Some(m.dev())||row["rootInode"].as_u64()!=Some(m.ino())||game["importedRuntimeContext"]["dataRoot"].as_str().map(Path::new).ok_or_else(||invalid("Missing original data root"))?.canonicalize()?!=data.path{return Err(invalid("The imported content root changed"));}
  let root=Dir::open(&data.path.join("content").join(content_key(game["id"].as_str().unwrap(),&base.path)))?;if root.path.starts_with(&base.path)||base.path.starts_with(&root.path){return Err(invalid("Imported content overlaps base game"));}Ok(Context{root,base,game})
 }
