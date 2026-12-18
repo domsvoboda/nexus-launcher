@@ -5500,3 +5500,87 @@ fn release_notes_compiled_settings_route_filters_reader_and_pad_back() {
     assert_eq!(ui.get_page(), "settings");
     assert!(frames.try_recv().is_err(), "reading notes never starts a component operation");
 }
+
+
+#[test]
+fn native_followup_search_and_overlay_labels_reach_scene() {
+    let window = MinimalSoftwareWindow::new(
+        RepaintBufferType::NewBuffer
+    );
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+
+    slint::platform::set_platform(Box::new(ScenePlatform {
+        window: window.clone(),
+        clock,
+    })).unwrap();
+
+    let ui = crate::generated::App::new().unwrap();
+
+    window.set_size(PhysicalSize::new(1280, 900));
+    ui.set_booting(false);
+    ui.show().unwrap();
+
+    for language in ["en", "pl-PL", "cs", "de"] {
+        let lang = crate::i18n::Lang::new(language);
+        let mut ctrl = Controller::new(
+            crate::i18n::Lang::new(language)
+        );
+
+        ctrl.page = "settings".into();
+        ctrl.paint(&ui);
+
+        assert!(!ctrl.global_suggestions_loading());
+
+        assert_eq!(
+            ui.get_search_label().as_str(),
+            lang.t("native.search_all_games_7d7f39460b").as_str(),
+            "{language}"
+        );
+
+        assert_eq!(
+            ui.get_settings_guide_title().as_str(),
+            lang.t("settings.guide_title").as_str(),
+            "{language}"
+        );
+
+        if language == "en" {
+            assert_eq!(
+                ui.get_search_label().as_str(),
+                "Search all games"
+            );
+        }
+
+        ctrl.global_suggest_after =
+            Some(std::time::Instant::now());
+
+        ctrl.paint(&ui);
+
+        assert!(ctrl.global_suggestions_loading());
+        assert!(ui.get_search_loading());
+
+        assert_eq!(
+            ui.get_search_label().as_str(),
+            lang.t("native.searching_78c9d9f6ac").as_str(),
+            "{language}"
+        );
+
+        if language == "en" {
+            assert_eq!(
+                ui.get_search_label().as_str(),
+                "Searching..."
+            );
+        }
+
+        ctrl.global_suggest_after = None;
+        ctrl.paint(&ui);
+
+        assert!(!ctrl.global_suggestions_loading());
+        assert!(!ui.get_search_loading());
+
+        assert_eq!(
+            ui.get_search_label().as_str(),
+            lang.t("native.search_all_games_7d7f39460b").as_str(),
+            "{language}"
+        );
+    }
+}

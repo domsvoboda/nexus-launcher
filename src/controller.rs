@@ -1467,7 +1467,7 @@ impl Controller {
         }
     }
     fn begin_signin_browser(&mut self,ui:&App,args:Vec<Value>) {
-        match crate::platform::browser_chooser::Chooser::start() {
+        match crate::platform::browser_chooser::Chooser::start(self.lang.code()) {
             Ok(chooser)=>self.browser_chooser=Some((chooser,args)),
             Err(_)=>self.toast(ui,"error",&self.lang.text("The native application chooser could not start.")),
         }
@@ -7596,7 +7596,7 @@ impl Controller {
     }
     pub(crate) fn interface_scale_options(&self) -> Vec<(String,String,bool)> {
         crate::core_settings::ui::SCALES.iter().map(|&percent| {
-            let label=if percent==0 {self.lang.t("settings.system_language")} else {format!("{percent}%")};
+            let label=if percent==0 {self.lang.system_scale_label()} else {format!("{percent}%")};
             (percent.to_string(),label,self.settings.interface_scale==percent)
         }).collect()
     }
@@ -8146,4 +8146,70 @@ mod achievements_retry_tests {
  #[test]fn existing_runtime_choices_remain_usable_only_for_matching_root(){
  let mut c=Controller::new(Lang::new("en"));c.pending.insert("inventory".into(),"runtime-families".into());c.snapshot=Json::from_value(&json!({"settings":{"runtimeRoot":"/owned/runtimes"},"runtime":{"root":"/owned/runtimes","variants":[]}}));assert!(c.runtime_scan_pending());assert!(!c.runtime_choices_loading());c.snapshot=Json::from_value(&json!({"settings":{"runtimeRoot":"/other/runtimes"},"runtime":{"root":"/owned/runtimes","variants":[]}}));assert!(c.runtime_choices_loading());
  }
+}
+
+
+#[cfg(test)]
+mod native_followup_scale_tests {
+    use super::*;
+
+    #[test]
+    fn scale_options_preserve_localized_labels_and_selection() {
+        for language in crate::i18n::interface_languages() {
+            let lang = Lang::new(language);
+            let mut ctrl = Controller::new(Lang::new(language));
+
+            for &selected in crate::core_settings::ui::SCALES.iter() {
+                ctrl.settings.interface_scale = selected;
+
+                let options = ctrl.interface_scale_options();
+
+                assert_eq!(
+                    options.len(),
+                    crate::core_settings::ui::SCALES.len()
+                );
+
+                for ((key, label, active), &percent) in options.iter()
+                    .zip(crate::core_settings::ui::SCALES.iter())
+                {
+                    assert_eq!(key, &percent.to_string());
+                    assert_eq!(*active, percent == selected);
+
+                    if percent == 0 {
+                        assert_eq!(
+                            label,
+                            &lang.system_scale_label(),
+                            "{language}"
+                        );
+                    } else {
+                        assert_eq!(label, &format!("{percent}%"));
+                    }
+                }
+
+                assert_eq!(
+                    options.iter().filter(|option| option.2).count(),
+                    1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn scale_options_keep_existing_polish_label_before_catalog_sync() {
+        let lang = Lang::new("pl-PL");
+        let ctrl = Controller::new(Lang::new("pl-PL"));
+
+        let options = ctrl.interface_scale_options();
+
+        let (_, label, _) = options.iter()
+            .find(|(key, _, _)| key == "0")
+            .expect("system scale option");
+
+        assert_eq!(
+            label,
+            &lang.system_scale_label()
+        );
+
+        assert_ne!(label, "System default");
+    }
 }
