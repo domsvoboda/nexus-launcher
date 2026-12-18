@@ -264,6 +264,8 @@ export component GameDetailPage inherits Rectangle {
         width: 0px; height: 0px;
         view: root.view-key + "/" + CardZoom.sequence;
         length: root.zooming ? Motion.zoom : Motion.enter;
+        // A large move needs a soft start; a short slide must answer at once.
+        curve: root.zooming ? cubic-bezier(0.3, 0, 0.1, 1) : cubic-bezier(0.2, 0.8, 0.2, 1);
     }
     Timer {
         interval: 300ms;

@@ -218,13 +218,14 @@ export component TextAction inherits Rectangle {
 export component Entrance inherits Rectangle {
     in property <string> view;
     in property <duration> length: Motion.enter;
+    in property <easing> curve: cubic-bezier(0.2, 0.8, 0.2, 1);
     out property <float> travel: Focus.pad ? 0 : self.remaining;
     out property <float> remaining: clamp(self.turn - self.turned, 0, 1);
     private property <int> turn: 1;
     // Assigned rather than bound: a binding first evaluated after `init` already
     // holds its final value and never animates.
     private property <float> turned: 0;
-    animate turned { duration: root.length; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    animate turned { duration: root.length; easing: root.curve; }
     init => { self.turned = 1; }
     changed view => { self.turn += 1; self.turned = self.turn; }
     opacity: 1 - self.remaining;
