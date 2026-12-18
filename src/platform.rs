@@ -28,6 +28,7 @@ pub mod game_folder;
 pub(crate) mod guide_shortcut;
 pub mod inhibit;
 pub(crate) mod motion;
+pub(crate) mod renderer;
 pub mod notifications;
 pub mod pad;
 pub(crate) mod sign_in_browser;

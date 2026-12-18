@@ -16,14 +16,14 @@ path = "src/main.rs"
 appimage = []
 
 [dependencies]
-# Same pinned Slint and the same winit + software renderer features as the
-# accepted phase 1 proof; every dependency below is already in the shared
-# offline cache.
+# Pinned Slint on winit. FemtoVG (OpenGL) draws the launcher's windows, and the
+# software renderer draws the overlays and any machine without a usable GPU.
 slint = { version = "=1.18.1", default-features = false, features = [
     "std",
     "compat-1-2",
     "backend-winit",
     "renderer-software",
+    "renderer-femtovg",
     # Real winit window events (Focused/Occluded) for the pad activation gate.
     # Re-exports the already-compiled winit 0.30; no extra dependency.
     "unstable-winit-030",

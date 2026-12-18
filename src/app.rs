@@ -234,6 +234,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     let language = Lang::new(&crate::i18n::resolve_local(None));
+    let gpu = crate::platform::renderer::select()?;
     #[cfg(debug_assertions)]
     let probe = std::env::var("NEXUS_SLINT_INSTALL_PROBE").ok().filter(|id| crate::core_entitlements::product_id(id));
     let ui = match App::new() {
@@ -876,6 +877,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     host.close_and_wait();
     if let Some(instance)=&instance{instance.stop();}
     drop(instance);
+    // A new UI reads its saved setting again, even if the running UI had a
+    // different override and the user has restored System default.
+    let restore_scale=|restart:&mut std::process::Command|if scale_override.is_some() {
+        if let Some(value) = &inherited_scale { restart.env("SLINT_SCALE_FACTOR",value); }
+        else { restart.env_remove("SLINT_SCALE_FACTOR"); }
+    };
     if result.is_ok() && host.component_restart.get() && host.lifecycle.borrow().clean_exit()==Some(true) {
         use std::os::unix::process::CommandExt;
         let current=std::env::current_exe()?;
@@ -899,13 +906,19 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             for key in ["APPIMAGE", "APPDIR", "ARGV0", "OWD", "TARGET_APPIMAGE"] { restart.env_remove(key); }
         }
-        // The new UI reads its saved setting again, even if the running UI
-        // had a different override and the user has restored System default.
-        if scale_override.is_some() {
-            if let Some(value) = &inherited_scale { restart.env("SLINT_SCALE_FACTOR",value); }
-            else { restart.env_remove("SLINT_SCALE_FACTOR"); }
-        }
+        restore_scale(&mut restart);
         let error=restart.arg("--profile").arg(&options.profile).arg("--page").arg("settings").exec();
+        return Err(Box::new(error));
+    }
+    // Failing to get the GL surface, or losing it, ends the event loop. A game
+    // shortcut is not repeated: the game may already have been started.
+    if let (Err(error),true)=(&result,gpu&&!isolated) {
+        use std::os::unix::process::CommandExt;
+        eprintln!("[nexus] OpenGL rendering failed ({error}); reopening with the software renderer");
+        let mut restart=std::process::Command::new(std::env::current_exe()?);
+        restore_scale(&mut restart);
+        let error=restart.env(crate::platform::renderer::OVERRIDE,crate::platform::renderer::SOFTWARE)
+            .arg("--profile").arg(&options.profile).exec();
         return Err(Box::new(error));
     }
     result.map_err(|error| Box::new(error) as Box<dyn std::error::Error>)
