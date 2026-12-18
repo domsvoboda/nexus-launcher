@@ -10,6 +10,86 @@ impl Platform for ScenePlatform{
  fn create_window_adapter(&self)->Result<Rc<dyn WindowAdapter>,PlatformError>{Ok(self.window.clone())}
  fn duration_since_start(&self)->Duration{self.clock.get()}
 }
+
+#[test]
+fn global_search_enter_shows_store_results_from_game_detail() {
+    use serde_json::json;
+    use slint::platform::{Key, WindowEvent};
+    use slint::Model;
+
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform { window: window.clone(), clock: clock.clone() })).unwrap();
+    let ui = crate::generated::App::new().unwrap();
+    window.set_size(PhysicalSize::new(1448, 914));
+    ui.show().unwrap();
+    let ctrl = Rc::new(RefCell::new(Controller::new(crate::i18n::Lang::new("en"))));
+    let (wire, requests) = crate::wire::Wire::capturing_for_tests();
+    let c = ctrl.clone();
+    let w = wire.clone();
+    let weak = ui.as_weak();
+    ui.on_intent(move |action, target, value| {
+        if let Some(ui) = weak.upgrade() {
+            c.borrow_mut().intent(&ui, &w, "inert", &crate::domain::connection::Connection::Ready, &action, &target, &value);
+        }
+    });
+    let rects = Rc::new(RefCell::new(Vec::new()));
+    let out = rects.clone();
+    ui.global::<crate::generated::Focus>().on_publish(move |generation, id, layer, x, y, width, height, enabled| {
+        out.borrow_mut().push(FocusRectDto { generation, id, layer, x, y, width, height, enabled });
+    });
+    let mut pixels = vec![Rgb8Pixel::default(); 1448 * 914];
+    let mut frame = || {
+        for _ in 0..4 {
+            clock.set(clock.get() + Duration::from_millis(20));
+            slint::platform::update_timers_and_animations();
+            window.draw_if_needed(|r| { r.render(&mut pixels, 1448); });
+        }
+        let mut c = ctrl.borrow_mut();
+        for rect in rects.borrow_mut().drain(..) { c.publish_geometry(rect); }
+        c.flush_geometry();
+    };
+    let key = |text: slint::SharedString| {
+        ui.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        ui.window().dispatch_event(WindowEvent::KeyReleased { text });
+    };
+    ctrl.borrow_mut().implemented.push("catalog-search".into());
+    ctrl.borrow_mut().apply_snapshot(&ui, &json!({"settings":{"firstRunCompleted":true},
+        "games":[{"id":"fixture-game","title":"Installed fixture","path":"/unexecuted/fixture","installState":"ready"}]}));
+
+    for (page, query) in [("library", "witcher 3"), ("store", "another title")] {
+        ctrl.borrow_mut().navigate(&ui, page);
+        ui.invoke_intent("search-clear".into(), "".into(), "".into());
+        ui.invoke_intent("open-library-game".into(), "fixture-game".into(), "".into());
+        frame();
+        assert!(ui.get_detail_open());
+        assert_eq!(ui.get_page(), page);
+        let rect = ctrl.borrow().registry.rect(1010).expect("Search input must be visible over detail");
+        crate::app::activate_scene_control(&ui, 1010, rect);
+        for ch in query.chars() { key(ch.to_string().into()); }
+        assert_eq!(ui.get_query(), query);
+        key(Key::Return.into());
+        let request: serde_json::Value = serde_json::from_slice(&requests.try_recv().unwrap()[4..]).unwrap();
+        assert_eq!(request["method"], "catalog-search");
+        assert_eq!(request["args"], json!([query]));
+        assert_eq!(ui.get_page(), "store");
+        assert!(!ui.get_detail_open(), "Store results must replace the open detail from {page}");
+        assert!(!ui.get_search_open());
+        assert_eq!(ui.get_query(), query);
+        assert!(ui.get_store_searching());
+
+        let id = request["id"].as_str().unwrap();
+        wire.complete_request(id);
+        ctrl.borrow_mut().response(&ui, &wire, id, true,
+            &json!({"products":[{"productId":"AAA000000001","title":query}]}), None);
+        frame();
+        assert!(!ui.get_store_searching());
+        let card = ui.get_store_rows().row_data(0).unwrap().cards.row_data(0).unwrap();
+        assert_eq!(card.title, query);
+        assert!(ctrl.borrow().registry.rect(card.focus_id).is_some());
+    }
+}
+
 #[test]
 fn gamepad_home_feedback_published_cards_arrows_hints_and_social() {
     use crate::input::{Direction::{Down,Left,Right},PadAction,PadFrame,PadInput};

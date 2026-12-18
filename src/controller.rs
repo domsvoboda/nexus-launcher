@@ -3620,8 +3620,13 @@ impl Controller {
                 self.search_open = false;self.global_suggest_after=None;self.global_suggest_request=None;
                 if term.chars().count() >= 2 {
                     self.submitted_search = term.clone();
+                    // The detail hides Store even when Store is already the active tab.
+                    self.detail.close();
+                    self.manage_menu_open = false;
+                    self.gallery = None;
                     self.page = "store".to_string();
                     self.store_search(ui, wire, &term);
+                    return;
                 }
                 self.paint(ui);
             }
