@@ -58,6 +58,7 @@ impl Preparing {
         download: Option<crate::core_install::DownloadPlay>,
         interrupted_check: Option<crate::core_game_updates::Drain>,
         confirm_battleye_install: bool,
+        recent_invites: crate::core_game_invite::RecentAccepts,
     ) -> Self {
         let profile = profile.to_path_buf();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -88,6 +89,7 @@ impl Preparing {
                 download,
                 confirm_battleye_install,
                 &progress,
+                recent_invites,
             )
         });
         Self {
