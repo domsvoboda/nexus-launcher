@@ -3,15 +3,15 @@ import { KeyboardTextInput } from "../primitives.slint";
 import { CheckField } from "../primitives.slint";
 // Shared overlay layers (ui-inventory S-12): context/manage menu, modal dialog
 // shell, select picker, tooltip. Each layer is an explicit, anchored surface
-// with one hit target per control; none of them invents motion.
+// with one hit target per control. They fade in and never move.
 
 import { ScrollView, TextEdit } from "std-widgets.slint";
-import { Tokens } from "../tokens.slint";
-import { PrimaryButton, SecondaryButton, Ring, Kind, Focus, Spinner, SelectControl } from "../primitives.slint";
+import { Tokens, Motion } from "../tokens.slint";
+import { PrimaryButton, SecondaryButton, Ring, Kind, Focus, Spinner, SelectControl, Entrance } from "../primitives.slint";
 import { MenuItem, MenuEntry } from "../models.slint";
 
 // `game-context-menu` / manage menu: 215px, 5px padding, item hover #464b52.
-export component ContextMenu inherits Rectangle {
+export component ContextMenu inherits Entrance {
     in property <[MenuItem]> items;
     in property <length> menu-width: 215px;
     in property <int> first-focus-id: 0;
@@ -34,7 +34,7 @@ export component ContextMenu inherits Rectangle {
             height: 38px;
             horizontal-stretch: 1.0;
             border-radius: 3px;
-            background: row-hit.has-hover && item.enabled ? #464b52 : transparent;
+            background: row-hit.has-hover && item.enabled ? #464b52 : transparent; animate background { duration: Motion.quick; easing: ease-out; }
             opacity: item.enabled ? 1.0 : 0.45;
             Text {
                 x: 10px;
@@ -57,7 +57,7 @@ export component ContextMenu inherits Rectangle {
 
 // `dialog-backdrop` + `game-dialog`: centred, own scrim, focus-trapped by the
 // controller (Escape and the cancel control both close).
-export component DialogShell inherits Rectangle {
+export component DialogShell inherits Entrance {
     in property <string> title;
     in property <string> detail;
     in property <bool> scroll-detail: false;
@@ -212,7 +212,7 @@ export component DialogShell inherits Rectangle {
 }
 
 // `gamepad-select-dialog`: 460px list of every option, current one pressed.
-export component SelectPicker inherits Rectangle {
+export component SelectPicker inherits Entrance {
     in property <string> title;
     in property <[MenuEntry]> options;
     in property <string> cancel-label;
@@ -278,7 +278,7 @@ export component SelectPicker inherits Rectangle {
                     }
                     height: option.enabled ? 42px : 27px;
                     border-radius: 3px;
-                    background: !option.enabled ? transparent : option.checked ? #344b2c : (row-hit.has-hover ? #424a53 : #32373e);
+                    background: !option.enabled ? transparent : option.checked ? #344b2c : (row-hit.has-hover ? #424a53 : #32373e); animate background { duration: Motion.quick; easing: ease-out; }
                     border-width: option.enabled ? 1px : 0px;
                     border-color: #59616a;
                     Text { x: 12px; width: parent.width - 24px; height: parent.height; text: option.label; color: option.enabled ? Tokens.text : Tokens.muted; font-size: 13px; vertical-alignment: center; overflow: elide; }
@@ -299,6 +299,8 @@ export component SelectPicker inherits Rectangle {
 export component Tooltip inherits Rectangle {
     in property <string> text;
     visible: text != "";
+    opacity: text != "" ? 1 : 0;
+    animate opacity { duration: Motion.quick; easing: ease-out; }
     width: min(360px, tooltip-text.preferred-width + 20px);
     height: tooltip-text.preferred-height + 14px;
     background: #20242a;

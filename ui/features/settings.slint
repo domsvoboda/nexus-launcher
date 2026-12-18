@@ -5,11 +5,11 @@ import { PadScrollHook, PadScrollLayer } from "../primitives.slint";
 // diagnostics. Every switch/field is bound to the real settings draft and
 // every action goes through the controller's intent table.
 
-import { Tokens } from "../tokens.slint";
+import { Tokens, Motion } from "../tokens.slint";
 
 import { DesktopSelect, PrimaryButton, SecondaryButton, IconButton, Ring, Kind, Focus, Spinner, ProgressBar, Switch, TextField, PathField, SelectControl, CheckField, ErrorText } from "../primitives.slint";
 import { CardHeading, FieldLabel, AccountAvatar } from "../components.slint";
-import { StatusLabel, Alert } from "../primitives.slint";
+import { StatusLabel, Alert, Entrance } from "../primitives.slint";
 import { SettingRow, ButtonRow, FieldRow, ToggleRow, ChoiceRow, FactRow, MenuEntry, RuntimeFamilyRow, LibraryLocationRow } from "../models.slint";
 import { Tooltip } from "overlays.slint";
 
@@ -23,7 +23,7 @@ export component SettingsCard inherits Rectangle {
     border-radius: 8px;
 }
 
-export component SettingsPage inherits Rectangle {
+export component SettingsPage inherits Entrance {
     // Labels.
     in property <string> title;
     in property <string> language-label;
@@ -497,7 +497,7 @@ export component SettingsPage inherits Rectangle {
                                         Rectangle {
                                             height: 40px; border-width: 1px; border-radius: 5px;
                                             border-color: root.guide-recording ? Tokens.green : Tokens.control-border;
-                                            background: record-hit.has-hover ? #292d33 : Tokens.canvas;
+                                            background: record-hit.has-hover ? #292d33 : Tokens.canvas; animate background { duration: Motion.quick; easing: ease-out; }
                                             opacity: root.guide-shortcut-record-enabled ? 1 : 0.55;
                                             Image { x: 12px; width: 16px; height: 16px; y: 12px; source: @image-url("../../assets/icons/keyboard.svg"); }
                                             Text {

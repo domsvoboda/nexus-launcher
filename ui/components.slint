@@ -1,6 +1,6 @@
 // Art and identity helpers shared by every page.
 
-import { Tokens } from "tokens.slint";
+import { Tokens, Motion } from "tokens.slint";
 
 // Cover/hero art with the source object-fit rules and a real placeholder icon
 // when the artwork is absent (never generated or fictional art).
@@ -12,6 +12,8 @@ export component GameArt inherits Rectangle {
     clip: true;
     Image {
         visible: loaded;
+        opacity: loaded ? 1 : 0;
+        animate opacity { duration: Motion.enter; easing: ease-out; }
         source: root.source;
         width: parent.width;
         height: parent.height;

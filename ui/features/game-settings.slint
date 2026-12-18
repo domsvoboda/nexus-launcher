@@ -1,7 +1,7 @@
 import { PadScrollHook, PadScrollLayer } from "../primitives.slint";
 import { ScrollView } from "std-widgets.slint";
 import { Tokens } from "../tokens.slint";
-import { Focus, DesktopSelect, PrimaryButton, SecondaryButton, TextField, TextArea, CheckField, SelectControl } from "../primitives.slint";
+import { Focus, DesktopSelect, PrimaryButton, SecondaryButton, TextField, TextArea, CheckField, SelectControl, Entrance } from "../primitives.slint";
 
 export struct ControllerModeFieldData {
     key: string,
@@ -53,7 +53,7 @@ component ControllerModeField inherits VerticalLayout {
     Text { text: root.field.help; color: Tokens.muted; font-size: 12px; wrap: word-wrap; }
 }
 
-export component GameSettingsDialog inherits Rectangle {
+export component GameSettingsDialog inherits Entrance {
     in property <string> title;
     in property <bool> pad: false;
     in property <[string]> locale-options;

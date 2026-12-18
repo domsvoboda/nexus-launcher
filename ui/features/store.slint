@@ -3,8 +3,8 @@ import { PadScrollHook, PadScrollLayer } from "../primitives.slint";
 // three artwork-only featured tiles, the paged product grid with support badge,
 // price line and install/Store-page action, and the search results feed.
 
-import { Tokens } from "../tokens.slint";
-import { PrimaryButton, SecondaryButton, CatalogAction, Ring, Kind, Focus, Spinner } from "../primitives.slint";
+import { Tokens, Motion } from "../tokens.slint";
+import { PrimaryButton, SecondaryButton, CatalogAction, Ring, Kind, Focus, Spinner, Entrance } from "../primitives.slint";
 import { GameArt } from "../components.slint";
 import { CatalogCard, CatalogRow } from "../models.slint";
 
@@ -18,7 +18,7 @@ export component StoreCard inherits Rectangle {
 
     background: Tokens.card-background;
     border-width: 1px;
-    border-color: hovered || (card.focus-id > 0 && Focus.focused == card.focus-id) ? #50555b : Tokens.card-border;
+    border-color: hovered || (card.focus-id > 0 && Focus.focused == card.focus-id) ? #50555b : Tokens.card-border; animate border-color { duration: Motion.quick; easing: ease-out; }
     border-radius: Tokens.card-radius;
     height: root.width - 2px + 120px;
     clip: true;
@@ -81,7 +81,7 @@ export component FeaturedTile inherits Rectangle {
     horizontal-stretch: 1.0;
     background: #31353d;
     border-width: 1px;
-    border-color: hovered ? #a4aab2 : #ffffff1f;
+    border-color: hovered ? #a4aab2 : #ffffff1f; animate border-color { duration: Motion.quick; easing: ease-out; }
     border-radius: 7px;
     clip: true;
     property <bool> hovered: hit.has-hover;
@@ -107,7 +107,7 @@ export component FeaturedTile inherits Rectangle {
     hit := TouchArea { clicked => { Focus.request(root.focus-id, Kind.Card); root.opened(); } }
 }
 
-export component StorePage inherits Rectangle {
+export component StorePage inherits Entrance {
     in property <string> title;
     in property <string> source-label;
     in property <string> featured-title;

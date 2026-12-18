@@ -5,6 +5,15 @@
 // switch), game-details.css, xbox-social.css, xbox-desktop-social.css,
 // notifications.css and tooltip.css. Approved control tokens override that baseline.
 
+// Motion timings shared by every page. `reduced` follows the desktop's reduced
+// motion preference (set by Rust) and turns every transition into a cut.
+export global Motion {
+    in-out property <bool> reduced: false;
+    out property <duration> focus: root.reduced ? 0ms : 80ms;
+    out property <duration> quick: root.reduced ? 0ms : 120ms;
+    out property <duration> enter: root.reduced ? 0ms : 180ms;
+}
+
 export global Tokens {
     // styles.css :root and the later desktop-storefront block.
     out property <color> background: #17191c;

@@ -7,8 +7,8 @@ import { PadScrollHook, PadScrollLayer } from "../primitives.slint";
 // `game-achievements`. Missing values stay unavailable rather than invented.
 
 import { ScrollView } from "std-widgets.slint";
-import { Tokens } from "../tokens.slint";
-import { DesktopSelect, PrimaryButton, SecondaryButton, IconButton, PageBackLink, FlatRefreshButton, TextAction, Ring, Kind, Focus, Spinner, ProgressBar } from "../primitives.slint";
+import { Tokens, Motion } from "../tokens.slint";
+import { DesktopSelect, PrimaryButton, SecondaryButton, IconButton, PageBackLink, FlatRefreshButton, TextAction, Ring, Kind, Focus, Spinner, ProgressBar, Entrance } from "../primitives.slint";
 import { GameArt, Pill } from "../components.slint";
 import { GameCard, AchievementRow, GalleryThumb, FactRow } from "../models.slint";
 
@@ -31,10 +31,10 @@ export component GalleryThumbCard inherits Rectangle {
         width: parent.width * (thumb-hit.has-hover ? 1.04 : 1.0);
         height: parent.height * (thumb-hit.has-hover ? 1.04 : 1.0);
         image-fit: cover;
-        animate width { duration: 150ms; }
-        animate height { duration: 150ms; }
-        animate x { duration: 150ms; }
-        animate y { duration: 150ms; }
+        animate width { duration: Motion.enter; }
+        animate height { duration: Motion.enter; }
+        animate x { duration: Motion.enter; }
+        animate y { duration: Motion.enter; }
     }
     Image {
         visible: !thumb.loaded;
@@ -96,7 +96,7 @@ export component AchievementCard inherits Rectangle {
     }
 }
 
-export component AchievementsDialog inherits Rectangle {
+export component AchievementsDialog inherits Entrance {
     in property <bool> pad: false;
     in property <string> title;
     in property <string> game-title;
@@ -189,7 +189,7 @@ export component AchievementsDialog inherits Rectangle {
 }
 
 // `gd-lightbox`: full-screen screenshots viewer with counter and Next/Previous.
-export component GalleryLightbox inherits Rectangle {
+export component GalleryLightbox inherits Entrance {
     in property <string> title;
     in property <int> index: 0;
     in property <int> count: 0;
@@ -218,7 +218,8 @@ export component GalleryLightbox inherits Rectangle {
             Text { text: root.title + "  " + (root.index + 1) + " / " + root.count + " " + root.source-label; color: Tokens.text; font-size: 14px; vertical-alignment: center; }
             SecondaryButton { label: root.close-label; focus-id: 7100; clicked => { root.closed(); } }
         }
-        Rectangle {
+        Entrance {
+            view: root.index;
             x: 0px;
             y: 58px;
             width: parent.width;
@@ -249,7 +250,7 @@ component ActivityDatum inherits HorizontalLayout {
     Text { text: root.value; color: Tokens.text; font-size: 17px; font-weight: 650; vertical-alignment: center; overflow: elide; }
 }
 
-export component GameDetailPage inherits Rectangle {
+export component GameDetailPage inherits Entrance {
     in property <bool> narrow: false;
     in property <bool> pad: false;
     in property <string> view-key;
@@ -409,7 +410,7 @@ export component GameDetailPage inherits Rectangle {
                 Image {
                     x: 0px; y: 0px; width: parent.width; height: parent.height;
                     source: root.hero; image-fit: fill; opacity: root.hero-loaded ? 1 : 0;
-                    animate opacity { duration: 140ms; easing: ease-out; }
+                    animate opacity { duration: Motion.enter; easing: ease-out; }
                 }
                 hero-copy := VerticalLayout {
                     x: root.narrow ? 19px : 32px;
@@ -471,7 +472,7 @@ export component GameDetailPage inherits Rectangle {
                             height: root.cloud-label == "" ? 0px : 38px;
                             visible: root.cloud-label != "";
                             border-radius: 6px;
-                            background: cloud-hit.pressed ? #353942 : cloud-hit.has-hover ? #30343b : #242831;
+                            background: cloud-hit.pressed ? #353942 : cloud-hit.has-hover ? #30343b : #242831; animate background { duration: Motion.quick; easing: ease-out; }
                             border-width: 1px;
                             border-color: root.cloud-finishing ? #545e6b : #946c3e;
                             accessible-role: button;
@@ -586,7 +587,7 @@ export component GameDetailPage inherits Rectangle {
                         width: view-all-label.preferred-width + 34px; height: Tokens.compact-button-height;
                         accessible-role: button; accessible-label: root.achievements-view-all;
                         border-radius: Tokens.button-radius;
-                        background: view-all-hit.has-hover ? #ffffff18 : transparent;
+                        background: view-all-hit.has-hover ? #ffffff18 : transparent; animate background { duration: Motion.quick; easing: ease-out; }
                         view-all-label := Text { x: 8px; height: parent.height; vertical-alignment: center; text: root.achievements-view-all; color: Tokens.text; font-size: 13px; font-weight: 650; }
                         Image { x: parent.width - 22px; y: (parent.height - 14px) / 2; width: 14px; height: 14px; source: @image-url("../../assets/icons/chevron-right.svg"); }
                         Ring { id: 7411; radius: Tokens.button-radius; }
@@ -645,7 +646,7 @@ export component GameDetailPage inherits Rectangle {
                         width: 120px;
                         height: self.visible ? 34px : 0px;
                         background: transparent;
-                        Text { x: 0px; y: 0px; width: parent.width; height: parent.height; text: root.about-expanded ? root.show-less : root.read-more; color: about-hit.has-hover ? #d8e6cf : #b5cba9; font-size: 12px; vertical-alignment: center; }
+                        Text { x: 0px; y: 0px; width: parent.width; height: parent.height; text: root.about-expanded ? root.show-less : root.read-more; color: about-hit.has-hover ? #d8e6cf : #b5cba9; animate color { duration: Motion.quick; easing: ease-out; } font-size: 12px; vertical-alignment: center; }
                         aring := Ring { id: 7220; radius: 4px; enabled: about-toggle.visible; }
                         about-hit := TouchArea { enabled: about-toggle.visible; clicked => { Focus.request(7220, Kind.Button); root.toggle-about(); } }
                     }
@@ -689,7 +690,7 @@ export component GameDetailPage inherits Rectangle {
                     if root.installation-key != "": Rectangle {
                         height: 30px; background: transparent;
                         Text { x: 0px; y: 0px; width: 12px; height: parent.height; text: root.installation-expanded ? "▾" : "▸"; color: #b4bbc3; font-size: 11px; vertical-alignment: center; }
-                        Text { x: 16px; y: 0px; width: parent.width - 16px; height: parent.height; text: root.installation-title; color: summary-hit.has-hover ? #e0e5e9 : #b4bbc3; font-size: 11px; vertical-alignment: center; }
+                        Text { x: 16px; y: 0px; width: parent.width - 16px; height: parent.height; text: root.installation-title; color: summary-hit.has-hover ? #e0e5e9 : #b4bbc3; animate color { duration: Motion.quick; easing: ease-out; } font-size: 11px; vertical-alignment: center; }
                         Ring { id: 7221; radius: 3px; }
                         summary-hit := TouchArea { clicked => { Focus.request(7221, Kind.Button); root.installation-expanded = !root.installation-expanded; } }
                     }

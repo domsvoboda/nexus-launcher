@@ -3,9 +3,9 @@
 
 import { ScrollView } from "std-widgets.slint";
 import { Tokens } from "../tokens.slint";
-import { PrimaryButton, SecondaryButton, PathField } from "../primitives.slint";
+import { PrimaryButton, SecondaryButton, PathField, Entrance } from "../primitives.slint";
 
-export component FirstRunWizard inherits Rectangle {
+export component FirstRunWizard inherits Entrance {
     in property <string> overline;
     in property <string> title;
     in property <string> disclaimer-title;

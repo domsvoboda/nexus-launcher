@@ -1,11 +1,11 @@
 import { PadScrollHook, PadScrollLayer } from "../primitives.slint";
 // Installation content selection, separate from installed content management.
 import { ScrollView } from "std-widgets.slint";
-import { Tokens } from "../tokens.slint";
-import { CheckField, PrimaryButton, SecondaryButton, SelectControl, Ring, Focus, Kind } from "../primitives.slint";
+import { Tokens, Motion } from "../tokens.slint";
+import { CheckField, PrimaryButton, SecondaryButton, SelectControl, Ring, Focus, Kind, Entrance } from "../primitives.slint";
 import { InstallContentRow } from "../models.slint";
 
-export component InstallContentDialog inherits Rectangle {
+export component InstallContentDialog inherits Entrance {
     in property <string> title;
     in property <string> detail;
     in property <string> summary;
@@ -64,7 +64,7 @@ export component InstallContentDialog inherits Rectangle {
                             for item[i] in root.items: Rectangle {
                                 height: 68px;
                                 border-radius: 5px;
-                                background: item.checked ? #283d32 : pick-hit.has-hover && item.enabled ? Tokens.secondary-hover : transparent;
+                                background: item.checked ? #283d32 : pick-hit.has-hover && item.enabled ? Tokens.secondary-hover : transparent; animate background { duration: Motion.quick; easing: ease-out; }
                                 opacity: item.enabled ? 1 : 0.55;
                                 VerticalLayout {
                                     x: 8px; y: 8px; width: parent.width - 16px; height: parent.height - 16px; spacing: 3px;
@@ -96,7 +96,7 @@ export component InstallContentDialog inherits Rectangle {
                     width: results.visible-width - 8px; height: self.preferred-height; spacing: 8px;
                     for item[i] in root.items: Rectangle {
                         height: max(68px, item-copy.height + 20px);
-                        background: row-focus.active && Focus.pad ? #242d27 : row-hit.has-hover && item.enabled ? #25292d : #1b1e21;
+                        background: row-focus.active && Focus.pad ? #242d27 : row-hit.has-hover && item.enabled ? #25292d : #1b1e21; animate background { duration: Motion.quick; easing: ease-out; }
                         border-width: 1px; border-color: #40444a; border-radius: 6px;
                         item-copy := CheckField {
                             x: 12px; y: 10px; width: parent.width - 24px;

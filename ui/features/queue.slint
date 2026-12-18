@@ -5,8 +5,8 @@ import { PadScrollHook, PadScrollLayer } from "../primitives.slint";
 // action matrix from Appendix B. The cancel dialog reuses DialogShell.
 
 import { ScrollView } from "std-widgets.slint";
-import { Tokens } from "../tokens.slint";
-import { PrimaryButton, SecondaryButton, Ring, Kind, Focus, Spinner, ProgressBar } from "../primitives.slint";
+import { Tokens, Motion } from "../tokens.slint";
+import { PrimaryButton, SecondaryButton, Ring, Kind, Focus, Spinner, ProgressBar, Entrance } from "../primitives.slint";
 import { GameArt } from "../components.slint";
 import { DownloadRow, GameUpdateRow } from "../models.slint";
 import { Tooltip } from "overlays.slint";
@@ -130,7 +130,7 @@ export component DownloadItem inherits Rectangle {
                 border-radius: 6px;
                 border-width: 1px;
                 border-color: Tokens.line;
-                background: pause-hit.has-hover && task.pause-enabled ? #3a3f45 : Tokens.surface-hover;
+                background: pause-hit.has-hover && task.pause-enabled ? #3a3f45 : Tokens.surface-hover; animate background { duration: Motion.quick; easing: ease-out; }
                 opacity: task.pause-enabled || task.pause-busy ? 1.0 : 0.42;
                 Spinner { visible: task.pause-busy; spinner-size: 16px; x: (parent.width - 16px) / 2; y: (parent.height - 16px) / 2; }
                 Image { visible: !task.pause-busy; source: task.paused ? @image-url("../../assets/icons/play.svg") : @image-url("../../assets/icons/pause.svg"); x: (parent.width - 16px) / 2; y: (parent.height - 16px) / 2; width: 16px; height: 16px; }
@@ -151,7 +151,7 @@ export component DownloadItem inherits Rectangle {
             border-radius: 6px;
             border-width: 1px;
             border-color: Tokens.line;
-            background: cancel-hit.has-hover && !task.cancel-busy ? #3a3f45 : Tokens.surface-hover;
+            background: cancel-hit.has-hover && !task.cancel-busy ? #3a3f45 : Tokens.surface-hover; animate background { duration: Motion.quick; easing: ease-out; }
             Spinner { visible: task.cancel-busy; spinner-size: 16px; x: (parent.width - 16px) / 2; y: (parent.height - 16px) / 2; }
             Image { visible: !task.cancel-busy; source: @image-url("../../assets/icons/x.svg"); x: (parent.width - 16px) / 2; y: (parent.height - 16px) / 2; width: 16px; height: 16px; }
             cring := Ring { id: task.cancel-id; radius: 6px; }
@@ -162,7 +162,7 @@ export component DownloadItem inherits Rectangle {
             border-radius: 6px;
             border-width: 1px;
             border-color: Tokens.line;
-            background: retry-hit.has-hover && task.retry-enabled ? #3a3f45 : Tokens.surface-hover;
+            background: retry-hit.has-hover && task.retry-enabled ? #3a3f45 : Tokens.surface-hover; animate background { duration: Motion.quick; easing: ease-out; }
             opacity: task.retry-enabled ? 1.0 : 0.42;
             Image { source: @image-url("../../assets/icons/refresh-cw.svg"); x: (parent.width - 16px) / 2; y: (parent.height - 16px) / 2; width: 16px; height: 16px; }
             accessible-role: button;
@@ -178,7 +178,7 @@ export component DownloadItem inherits Rectangle {
             border-radius: 6px;
             border-width: 1px;
             border-color: Tokens.line;
-            background: log-hit.has-hover ? #3a3f45 : Tokens.surface-hover;
+            background: log-hit.has-hover ? #3a3f45 : Tokens.surface-hover; animate background { duration: Motion.quick; easing: ease-out; }
             accessible-role: button;
             accessible-label: task.log-label;
             accessible-action-default => { root.toggle-log(); }
@@ -192,7 +192,7 @@ export component DownloadItem inherits Rectangle {
             border-radius: 6px;
             border-width: 1px;
             border-color: Tokens.line;
-            background: folder-hit.has-hover && task.folder-enabled ? #3a3f45 : Tokens.surface-hover;
+            background: folder-hit.has-hover && task.folder-enabled ? #3a3f45 : Tokens.surface-hover; animate background { duration: Motion.quick; easing: ease-out; }
             opacity: task.folder-enabled ? 1.0 : 0.42;
             Image { source: @image-url("../../assets/icons/folder-open.svg"); x: (parent.width - 16px) / 2; y: (parent.height - 16px) / 2; width: 16px; height: 16px; }
             fring := Ring { id: task.folder-id; radius: 6px; enabled: task.folder-enabled; }
@@ -203,7 +203,7 @@ export component DownloadItem inherits Rectangle {
             border-radius: 6px;
             border-width: 1px;
             border-color: Tokens.line;
-            background: remove-hit.has-hover && !task.busy ? #3a3f45 : Tokens.surface-hover;
+            background: remove-hit.has-hover && !task.busy ? #3a3f45 : Tokens.surface-hover; animate background { duration: Motion.quick; easing: ease-out; }
             opacity: task.busy ? 0.42 : 1.0;
             Image { source: @image-url("../../assets/icons/trash-2.svg"); x: (parent.width - 16px) / 2; y: (parent.height - 16px) / 2; width: 16px; height: 16px; }
             xring := Ring { id: task.remove-id; radius: 6px; enabled: !task.busy; }
@@ -247,7 +247,7 @@ component QueueTab inherits Rectangle {
     width: max(124px, wording.preferred-width + 49px);
     height: 44px;
     border-radius: 6px;
-    background: hit.has-hover ? Tokens.secondary-hover : transparent;
+    background: hit.has-hover ? Tokens.secondary-hover : transparent; animate background { duration: Motion.quick; easing: ease-out; }
     accessible-role: tab;
     accessible-label: root.label;
     accessible-item-selectable: true;
@@ -255,12 +255,11 @@ component QueueTab inherits Rectangle {
     accessible-action-default => { root.activated(); }
     Image { x: 13px; y: 13px; width: 16px; height: 16px; source: root.icon; colorize: root.selected ? Tokens.green : Tokens.muted; }
     wording := Text { x: 37px; width: parent.width - 44px; height: parent.height; vertical-alignment: center; text: root.label; color: root.selected ? Tokens.text : Tokens.muted; font-size: 13px; font-weight: 650; }
-    if root.selected: Rectangle { x: 9px; y: parent.height - 2px; width: parent.width - 18px; height: 2px; border-radius: 1px; background: Tokens.green; }
     Ring { id: root.focus-id; radius: 6px; }
     hit := TouchArea { clicked => { Focus.request(root.focus-id, Kind.Button); root.activated(); } }
 }
 
-export component QueuePage inherits Rectangle {
+export component QueuePage inherits Entrance {
     in property <string> title;
     in property <string> clear-finished;
     in property <bool> show-clear: false;
@@ -271,6 +270,10 @@ export component QueuePage inherits Rectangle {
     in property <[DownloadRow]> rows;
     in property <[GameUpdateRow]> update-rows;
     in property <bool> updates-view;
+    // Runs 0 to 1 on every switch, whichever tab it goes to.
+    private property <float> tab-side: root.updates-view ? 1 : 0;
+    animate tab-side { duration: Motion.enter; easing: ease-out; }
+    private property <float> tab-shown: root.updates-view ? root.tab-side : 1 - root.tab-side;
     in property <string> downloads-label;
     in property <string> updates-label;
     callback tab(string);
@@ -321,8 +324,14 @@ export component QueuePage inherits Rectangle {
                 Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: Tokens.line; }
                 HorizontalLayout {
                     height: 44px; spacing: 6px; alignment: start;
-                    QueueTab { label: root.downloads-label; icon: @image-url("../../assets/icons/download.svg"); selected: !root.updates-view; focus-id: 5097; activated => { root.tab("downloads"); } }
-                    QueueTab { label: root.updates-label; icon: @image-url("../../assets/icons/refresh-cw.svg"); selected: root.updates-view; focus-id: 5098; activated => { root.tab("updates"); } }
+                    downloads-tab := QueueTab { label: root.downloads-label; icon: @image-url("../../assets/icons/download.svg"); selected: !root.updates-view; focus-id: 5097; activated => { root.tab("downloads"); } }
+                    updates-tab := QueueTab { label: root.updates-label; icon: @image-url("../../assets/icons/refresh-cw.svg"); selected: root.updates-view; focus-id: 5098; activated => { root.tab("updates"); } }
+                }
+                Rectangle {
+                    x: (root.updates-view ? updates-tab.x : downloads-tab.x) + 9px;
+                    width: (root.updates-view ? updates-tab.width : downloads-tab.width) - 18px;
+                    animate x, width { duration: Motion.enter; easing: ease-out; }
+                    y: 42px; height: 2px; border-radius: 1px; background: Tokens.green;
                 }
             }
             Rectangle { height: 16px; }
@@ -338,6 +347,7 @@ export component QueuePage inherits Rectangle {
             if root.rows.length == 0 && root.update-rows.length == 0: Rectangle {
                 horizontal-stretch: 1.0;
                 height: 390px;
+                opacity: root.tab-shown;
                 background: transparent;
                 border-width: 1px;
                 border-color: #454a50;
@@ -357,6 +367,7 @@ export component QueuePage inherits Rectangle {
             }
             VerticalLayout {
                 spacing: 9px;
+                opacity: root.tab-shown;
                 for update in root.update-rows: Rectangle {
                     height: 86px; border-radius: 8px; background: Tokens.surface;
                     border-width: 1px; border-color: Tokens.line;

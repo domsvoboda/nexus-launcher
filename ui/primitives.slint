@@ -9,7 +9,7 @@
 //     (styles.css) or the 2px inset ring of controls.css. Both source rule sets
 //     exist; the effect is a visible ring on the whole control.
 
-import { Tokens } from "tokens.slint";
+import { Tokens, Motion } from "tokens.slint";
 import { ComboBox } from "std-widgets.slint";
 
 export global Metrics {
@@ -148,6 +148,8 @@ export component Ring inherits Rectangle {
         border-color: Focus.pad ? Tokens.pad-focus-ring : Tokens.focus-ring;
         border-radius: Focus.pad ? max(0px, radius - 1px) : inset ? radius : radius + 1px;
         visible: active;
+        opacity: active ? 1 : 0;
+        animate opacity { duration: Motion.focus; easing: ease-out; }
         background: transparent;
         // Stay just inside the owning surface's border clip (e.g. cover art).
         x: Focus.pad ? 1px : inset ? 0px : -2px;
@@ -194,18 +196,37 @@ export component TextAction inherits Rectangle {
     in property <float> label-size: 14;
     callback clicked;
     width: copy.preferred-width + 32px; height: Tokens.control-height;
-    background: area.has-hover && root.enabled ? Tokens.secondary-hover : Tokens.secondary-background;
+    background: area.has-hover && root.enabled ? Tokens.secondary-hover : Tokens.secondary-background; animate background { duration: Motion.quick; easing: ease-out; }
     border-radius: Tokens.button-radius;
     opacity: root.enabled || root.busy ? 1 : 0.5;
+    animate opacity { duration: Motion.quick; easing: ease-out; }
     copy := HorizontalLayout {
         x: 16px; y: (root.height - self.preferred-height) / 2;
         width: self.preferred-width; height: self.preferred-height; spacing: 8px; alignment: start;
         if root.busy: Spinner { spinner-size: Tokens.control-icon-size; spinner-color: root.text-color; y: (parent.height - self.height) / 2; }
         if root.has-icon && !root.busy: Image { source: root.icon; width: Tokens.control-icon-size; height: Tokens.control-icon-size; y: (parent.height - self.height) / 2; colorize: root.text-color; }
-        Text { text: root.label; font-size: root.label-size * 1px; color: area.has-hover ? #e1eada : root.text-color; }
+        Text { text: root.label; font-size: root.label-size * 1px; color: area.has-hover ? #e1eada : root.text-color; animate color { duration: Motion.quick; easing: ease-out; } }
     }
     Ring { id: root.focus-id; enabled: root.visible && (root.enabled && !root.busy); radius: Tokens.button-radius; }
     area := TouchArea { enabled: root.enabled && !root.busy; clicked => { Focus.request(root.focus-id, Kind.Button); root.clicked(); } }
+}
+
+// A surface that plays an entrance when it is instantiated and again whenever
+// `view` changes. It fades by itself; callers add movement by offsetting x or y
+// by `travel`, which runs from 1 to 0. The pad needs settled Ring geometry at
+// once, so there `travel` stays 0.
+export component Entrance inherits Rectangle {
+    in property <string> view;
+    out property <float> travel: Focus.pad ? 0 : self.remaining;
+    private property <int> turn: 1;
+    // Assigned rather than bound: a binding first evaluated after `init` already
+    // holds its final value and never animates.
+    private property <float> turned: 0;
+    animate turned { duration: Motion.enter; easing: ease-out; }
+    private property <float> remaining: clamp(self.turn - self.turned, 0, 1);
+    init => { self.turned = 1; }
+    changed view => { self.turn += 1; self.turned = self.turn; }
+    opacity: 1 - self.remaining;
 }
 
 // ------------------------------------------------------------------- button
@@ -231,8 +252,9 @@ export component PrimaryButton inherits Rectangle {
     horizontal-stretch: wide ? 1.0 : 0.0;
     height: control-height;
     border-radius: Tokens.button-radius;
-    background: !enabled || busy ? root.base-fill : hit.pressed ? root.base-fill.darker(0.12) : hit.has-hover ? root.hover-fill : root.base-fill;
+    background: !enabled || busy ? root.base-fill : hit.pressed ? root.base-fill.darker(0.12) : hit.has-hover ? root.hover-fill : root.base-fill; animate background { duration: Motion.quick; easing: ease-out; }
     opacity: enabled || busy ? 1.0 : 0.45;
+    animate opacity { duration: Motion.quick; easing: ease-out; }
     content := HorizontalLayout {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         padding-left: Metrics.button-padding-x;
@@ -283,10 +305,11 @@ export component SecondaryButton inherits Rectangle {
     horizontal-stretch: wide ? 1.0 : 0.0;
     height: control-height;
     border-radius: Tokens.button-radius;
-    background: !enabled || busy ? Tokens.secondary-background : hit.pressed ? Tokens.secondary-pressed : hit.has-hover ? Tokens.secondary-hover : Tokens.secondary-background;
+    background: !enabled || busy ? Tokens.secondary-background : hit.pressed ? Tokens.secondary-pressed : hit.has-hover ? Tokens.secondary-hover : Tokens.secondary-background; animate background { duration: Motion.quick; easing: ease-out; }
     border-width: danger ? 1px : 0px;
     border-color: #aa6060;
     opacity: enabled || busy ? 1.0 : 0.45;
+    animate opacity { duration: Motion.quick; easing: ease-out; }
     content := HorizontalLayout {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         padding-left: Metrics.button-padding-x;
@@ -329,8 +352,9 @@ export component CatalogAction inherits Rectangle {
     width: content.preferred-width;
     height: 34px;
     border-radius: Tokens.button-radius;
-    background: !root.enabled || root.busy ? Tokens.secondary-background : hit.pressed ? Tokens.secondary-pressed : hit.has-hover ? Tokens.secondary-hover : Tokens.secondary-background;
+    background: !root.enabled || root.busy ? Tokens.secondary-background : hit.pressed ? Tokens.secondary-pressed : hit.has-hover ? Tokens.secondary-hover : Tokens.secondary-background; animate background { duration: Motion.quick; easing: ease-out; }
     opacity: root.enabled ? 1.0 : 0.42;
+    animate opacity { duration: Motion.quick; easing: ease-out; }
     content := HorizontalLayout {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         alignment: center; spacing: 6px; padding-left: 10px; padding-right: 10px;
@@ -361,8 +385,9 @@ export component IconButton inherits Rectangle {
     width: icon-size;
     height: icon-size;
     border-radius: Tokens.button-radius;
-    background: !enabled ? Tokens.secondary-background : hit.pressed ? Tokens.secondary-pressed : active || hit.has-hover ? Tokens.secondary-hover : Tokens.secondary-background;
+    background: !enabled ? Tokens.secondary-background : hit.pressed ? Tokens.secondary-pressed : active || hit.has-hover ? Tokens.secondary-hover : Tokens.secondary-background; animate background { duration: Motion.quick; easing: ease-out; }
     opacity: enabled ? 1.0 : 0.45;
+    animate opacity { duration: Motion.quick; easing: ease-out; }
     ring := Ring { id: focus-id; enabled: root.visible && (enabled); radius: Tokens.button-radius; }
     hit := TouchArea {
         enabled: enabled;
@@ -398,7 +423,7 @@ export component FlatRefreshButton inherits IconButton {
     enabled: !root.busy;
     accessible-role: button;
     accessible-label: root.label;
-    background: root.hovered && root.enabled ? #ffffff18 : transparent;
+    background: root.hovered && root.enabled ? #ffffff18 : transparent; animate background { duration: Motion.quick; easing: ease-out; }
     opacity: 1.0;
     if root.busy: Spinner { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; spinner-size: 18px; }
     if !root.busy: Image { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: 18px; height: 18px; source: @image-url("../assets/icons/refresh-cw.svg"); }
@@ -411,7 +436,7 @@ export component MoreButton inherits Rectangle {
     width: 28px;
     height: 28px;
     border-radius: 4px;
-    background: more-hit.has-hover ? #464b52 : #17191cd9;
+    background: more-hit.has-hover ? #464b52 : #17191cd9; animate background { duration: Motion.quick; easing: ease-out; }
     border-width: 1px;
     border-color: #ffffff33;
 
@@ -438,6 +463,7 @@ export component ProgressBar inherits Rectangle {
         width: indeterminate ? parent.width * 0.28 : parent.width * (Math.max(0.0, Math.min(100.0, value)) / 100.0);
         border-radius: 4px;
         background: Tokens.progress-fill;
+        animate width { duration: Motion.enter; easing: ease-out; }
         x: indeterminate ? indet.offset : 0px;
     }
     indet := Timer {
@@ -468,7 +494,9 @@ export component Switch inherits Rectangle {
     background: checked ? (enabled ? #388e35 : #35682f) : #343840;
     border-width: 1px;
     border-color: checked ? #91c67b : #7d8792;
+    animate background, border-color { duration: Motion.quick; easing: ease-out; }
     opacity: enabled ? 1.0 : 0.55;
+    animate opacity { duration: Motion.quick; easing: ease-out; }
 
     knob := Rectangle {
         width: 16px;
@@ -477,7 +505,7 @@ export component Switch inherits Rectangle {
         x: checked ? 22px : 4px;
         border-radius: 8px;
         background: checked ? #ffffff : #e6e9ed;
-        animate x { duration: 120ms; easing: ease-out; }
+        animate x { duration: Motion.quick; easing: ease-out; }
     }
     ring := Ring { id: focus-id; enabled: root.visible && (enabled); radius: 16px; }
     pointer := TouchArea {
@@ -534,8 +562,10 @@ export component CheckField inherits Rectangle {
         background: checked ? Tokens.green : Tokens.input-background;
         border-width: 1px;
         border-color: checked ? Tokens.green : #7d8792;
+        animate background, border-color { duration: Motion.quick; easing: ease-out; }
         Image {
-            visible: checked;
+            opacity: checked ? 1 : 0;
+            animate opacity { duration: Motion.quick; easing: ease-out; }
             source: @image-url("../assets/icons/check.svg");
             x: 3px; y: 3px; width: 14px; height: 14px;
         }
@@ -588,6 +618,7 @@ export component TextField inherits Rectangle {
     border-width: 1px;
     border-color: invalid ? Tokens.danger : (!Focus.pad && Focus.focused == focus-id && focus-id > 0 ? #eeeeee : Tokens.control-border);
     opacity: enabled ? 1.0 : 0.5;
+    animate opacity { duration: Motion.quick; easing: ease-out; }
 
     init => { if (root.autofocus && root.enabled) { input.focus(); } }
 
@@ -695,6 +726,7 @@ export component SelectControl inherits Rectangle {
     border-width: 1px;
     border-color: !Focus.pad && keys.has-focus ? Tokens.focus-ring : !Focus.pad && Focus.focused == focus-id && focus-id > 0 ? #eeeeee : Tokens.control-border;
     opacity: enabled ? 1.0 : 0.5;
+    animate opacity { duration: Motion.quick; easing: ease-out; }
 
 
 
@@ -768,7 +800,7 @@ export component PathField inherits Rectangle {
         height: parent.height;
         accessible-role: button;
         accessible-label: root.browse-label;
-        background: browse-hit.has-hover ? #3b4045 : #30343a;
+        background: browse-hit.has-hover ? #3b4045 : #30343a; animate background { duration: Motion.quick; easing: ease-out; }
         border-width: 1px;
         border-color: Tokens.control-border;
         border-radius: 6px;
@@ -925,7 +957,7 @@ export component SectionTitle inherits Rectangle {
         x: self.x;
         y: (root.height - self.preferred-height) / 2;
         text: root.action;
-        color: action-hit.has-hover || Focus.focused == root.action-id ? #ffffff : #c3c6ca;
+        color: action-hit.has-hover || Focus.focused == root.action-id ? #ffffff : #c3c6ca; animate color { duration: Motion.quick; easing: ease-out; }
         font-size: 12px;
         vertical-alignment: center;
     }
@@ -1077,7 +1109,7 @@ export component DesktopSelect inherits Rectangle {
     }
     Rectangle {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        background: hover.has-hover && root.enabled ? Tokens.secondary-hover : Tokens.input-background;
+        background: hover.has-hover && root.enabled ? Tokens.secondary-hover : Tokens.input-background; animate background { duration: Motion.quick; easing: ease-out; }
         border-radius: Tokens.control-radius; border-width: 1px;
         border-color: root.has-focus ? Tokens.focus-ring : Tokens.control-border;
         // Keep the mask opaque when disabled; otherwise native ComboBox text

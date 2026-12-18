@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
-import { Focus, Kind, Ring, SecondaryButton, PageBackLink, FlatRefreshButton, PadScrollHook, PadScrollLayer } from "../primitives.slint";
-import { Tokens } from "../tokens.slint";
+import { Focus, Kind, Ring, SecondaryButton, PageBackLink, FlatRefreshButton, PadScrollHook, PadScrollLayer, Entrance } from "../primitives.slint";
+import { Tokens, Motion } from "../tokens.slint";
 
 export struct NotesFilter { key: string, label: string, focus-id: int, active: bool }
 export struct NotesRow { key: string, title: string, version: string, detail: string, focus-id: int }
@@ -22,7 +22,7 @@ component NotesButton inherits Rectangle {
     preferred-width: caption.preferred-width + 28px;
     min-width: 24px;
     height: 36px;
-    background: hit.has-hover ? Tokens.secondary-hover : root.active ? #424852 : Tokens.secondary-background;
+    background: hit.has-hover ? Tokens.secondary-hover : root.active ? #424852 : Tokens.secondary-background; animate background { duration: Motion.quick; easing: ease-out; }
     border-radius: 6px; border-width: 1px; border-color: Tokens.control-border;
     caption := Text { x: 8px; width: parent.width - 16px; height: parent.height; text: root.label;
         horizontal-alignment: center; vertical-alignment: center; overflow: elide; color: Tokens.text; font-size: 13px;
@@ -37,7 +37,7 @@ component NotesItem inherits Rectangle {
     callback opened;
     height: 62px;
     border-radius: 5px;
-    background: row-hit.has-hover ? Tokens.nav-hover : root.selected ? Tokens.nav-active : transparent;
+    background: row-hit.has-hover ? Tokens.nav-hover : root.selected ? Tokens.nav-active : transparent; animate background { duration: Motion.quick; easing: ease-out; }
     Rectangle { width: 3px; x: 0px; y: 5px; height: parent.height - 10px; border-radius: 1px;
         background: root.selected ? #8abf75 : transparent; }
     Text { x: 12px; y: 9px; width: parent.width - 24px; text: root.entry.title; color: Tokens.text;
@@ -87,8 +87,9 @@ component NotesList inherits Rectangle {
     }
 }
 
-component NotesReader inherits Rectangle {
+component NotesReader inherits Entrance {
     in property <NotesView> data;
+    view: root.data.selected;
     callback github;
     private property <string> release-key: root.data.selected;
     changed release-key => { reader.content-y = 0px; }
@@ -130,7 +131,7 @@ component NotesReader inherits Rectangle {
     }
 }
 
-export component ReleaseNotesPage inherits Rectangle {
+export component ReleaseNotesPage inherits Entrance {
     in property <NotesView> data;
     in property <bool> compact;
     in property <bool> pad;

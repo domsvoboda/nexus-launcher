@@ -1,7 +1,7 @@
 import { PadScrollHook, PadScrollLayer } from "../primitives.slint";
 // Home uses horizontal shelves, not a width-dependent grid of cropped heroes.
-import { Tokens } from "../tokens.slint";
-import { PrimaryButton, SecondaryButton, Ring, Kind, Focus, Spinner } from "../primitives.slint";
+import { Tokens, Motion } from "../tokens.slint";
+import { PrimaryButton, SecondaryButton, Ring, Kind, Focus, Spinner, Entrance } from "../primitives.slint";
 import { GameArt } from "../components.slint";
 import { GameCard } from "../models.slint";
 
@@ -21,8 +21,8 @@ component ShelfCard inherits Rectangle {
         width: parent.width; height: parent.width;
         source: root.card.art; loaded: root.card.loaded; fit: true;
         border-radius: 7px; border-width: hit.has-hover ? 2px : 1px;
-        border-color: hit.has-hover ? #ffffffaa : #ffffff14;
-        animate y { duration: 120ms; }
+        border-color: hit.has-hover ? #ffffffaa : #ffffff14; animate border-color { duration: Motion.quick; easing: ease-out; }
+        animate y { duration: Motion.quick; }
         if root.shown-badge != "": Rectangle {
             x: 7px; y: parent.height - 26px;
             width: badge-text.preferred-width + 14px; height: 20px;
@@ -75,7 +75,7 @@ component Shelf inherits Rectangle {
         viewport-width: max(self.width, root.extent);
         viewport-height: self.height;
         interactive: true;
-        animate viewport-x { duration: Focus.pad ? 0ms : 210ms; easing: ease-out; }
+        animate viewport-x { duration: Focus.pad ? 0ms : Motion.enter; easing: ease-out; }
         for card[i] in root.cards: ShelfCard {
             x: i * root.stride; y: 0px; width: root.card-width;
             card: card; badge: root.badge;
@@ -95,6 +95,7 @@ component Shelf inherits Rectangle {
     left := Rectangle {
         visible: root.can-left || root.left-held;
         opacity: Focus.pad || root.hovered ? 1 : 0;
+        animate opacity { duration: Motion.quick; easing: ease-out; }
         x: view.x - 52px; y: (root.card-width - self.height) / 2;
         width: 44px; height: 58px; border-radius: 5px; background: #20242bef;
         border-width: 1px; border-color: #ffffff38;
@@ -108,6 +109,7 @@ component Shelf inherits Rectangle {
     right := Rectangle {
         visible: root.can-right || root.right-held;
         opacity: Focus.pad || root.hovered ? 1 : 0;
+        animate opacity { duration: Motion.quick; easing: ease-out; }
         x: view.x + view.width + 8px; y: (root.card-width - self.height) / 2;
         width: 44px; height: 58px; border-radius: 5px; background: #20242bef;
         border-width: 1px; border-color: #ffffff38;
@@ -130,14 +132,14 @@ component SectionLink inherits Rectangle {
         x: 0px; y: 0px; width: self.preferred-width; height: 44px; spacing: 14px; alignment: start;
         Text { text: root.label; width: self.preferred-width; horizontal-stretch: 0; color: Tokens.text; font-size: 25px; font-weight: 650; vertical-alignment: center; }
         Rectangle { width: 20px; height: 44px; horizontal-stretch: 0; background: transparent;
-            Image { x: 0px; y: 13px; width: 18px; height: 18px; source: @image-url("../../assets/icons/chevron-right.svg"); opacity: hit.has-hover ? 1 : 0.65; }
+            Image { x: 0px; y: 13px; width: 18px; height: 18px; source: @image-url("../../assets/icons/chevron-right.svg"); opacity: hit.has-hover ? 1 : 0.65; animate opacity { duration: Motion.quick; easing: ease-out; } }
         }
     }
     Ring { id: root.focus-id; radius: 4px; }
     hit := TouchArea { clicked => { Focus.request(root.focus-id, Kind.Button); root.clicked(); } }
 }
 
-export component HomePage inherits Rectangle {
+export component HomePage inherits Entrance {
     callback shelf-window(int, int, int);
     property <int> picks-first: picks-shelf.first;
     property <int> pass-first: pass-shelf.first;

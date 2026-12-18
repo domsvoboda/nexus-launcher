@@ -5,8 +5,8 @@ import { KeyboardTextInput } from "../primitives.slint";
 // without a page header.
 
 import { ScrollView } from "std-widgets.slint";
-import { Tokens } from "../tokens.slint";
-import { PrimaryButton, SecondaryButton, IconButton, Ring, Kind, Focus, Spinner, StatusDot, ProgressBar } from "../primitives.slint";
+import { Tokens, Motion } from "../tokens.slint";
+import { PrimaryButton, SecondaryButton, IconButton, Ring, Kind, Focus, Spinner, StatusDot, ProgressBar, Entrance } from "../primitives.slint";
 import { GameArt, AccountAvatar, Gamerpic, Pill } from "../components.slint";
 import { NavRow, RecentRow, Notice, QueuePreviewRow, SocialTab } from "../models.slint";
 
@@ -16,15 +16,19 @@ export component NavItem inherits Rectangle {
     in property <NavRow> nav-row;
     in property <bool> compact: false;
     in property <image> icon;
+    // False where the list draws one bar that slides between its items.
+    in property <bool> own-bar: true;
     callback activated;
     height: compact ? 56px : 51px;
     horizontal-stretch: 1.0;
     border-radius: 7px;
-    background: area.has-hover ? Tokens.nav-hover : (nav-row.active ? Tokens.nav-active : transparent);
+    background: area.has-hover ? Tokens.nav-hover : (nav-row.active ? Tokens.nav-active : transparent); animate background { duration: Motion.quick; easing: ease-out; }
 
 
-    Rectangle {
-        visible: nav-row.active && !compact;
+    if root.own-bar: Rectangle {
+        visible: !compact;
+        opacity: nav-row.active ? 1 : 0;
+        animate opacity { duration: Motion.quick; easing: ease-out; }
         x: 0px;
         y: (parent.height - 25px) / 2;
         width: 3px;
@@ -122,6 +126,8 @@ export component Sidebar inherits Rectangle {
         width: parent.width - 26px;
         height: parent.height - 32px;
         background: transparent;
+        property <int> nav-current: 0;
+        property <bool> nav-shown: false;
         // Account header: 36px avatar, 13px name, membership line, bell.
         Rectangle {
             x: 0px;
@@ -134,7 +140,7 @@ export component Sidebar inherits Rectangle {
                 y: 0px;
                 width: root.compact ? 44px : parent.width - 48px;
                 height: root.compact ? 44px : 58px;
-                background: account-area.has-hover ? #30343a : transparent;
+                background: account-area.has-hover ? #30343a : transparent; animate background { duration: Motion.quick; easing: ease-out; }
                 border-radius: 4px;
                 AccountAvatar {
                     x: compact ? (parent.width - 36px) / 2 : 8px;
@@ -168,7 +174,7 @@ export component Sidebar inherits Rectangle {
                 width: 44px;
                 height: 44px;
                 border-radius: 4px;
-                background: bell-area.has-hover ? #3a3e44 : transparent;
+                background: bell-area.has-hover ? #3a3e44 : transparent; animate background { duration: Motion.quick; easing: ease-out; }
                 Image { source: @image-url("../../assets/icons/bell.svg"); x: 12px; y: 12px; width: 19px; height: 19px; }
                 Rectangle {
                     visible: root.unread-count > 0;
@@ -194,11 +200,30 @@ export component Sidebar inherits Rectangle {
             width: parent.width;
             spacing: compact ? 2px : 2px;
             for item[i] in root.nav : NavItem {
+                property <bool> current: item.active;
+                function track() {
+                    if self.current { pad.nav-current = i; pad.nav-shown = true; }
+                    else if pad.nav-current == i { pad.nav-shown = false; }
+                }
+                init => { self.track(); }
+                changed current => { self.track(); }
+                own-bar: false;
                 nav-row: item;
                 compact: root.compact;
                 icon: root.nav-icons[i];
                 activated => { root.nav-activated(item.key); }
             }
+        }
+        Rectangle {
+            visible: !root.compact;
+            opacity: pad.nav-shown ? 1 : 0;
+            animate opacity { duration: Motion.quick; easing: ease-out; }
+            x: 0px;
+            y: 58px + 13px + pad.nav-current * 53px + 13px;
+            animate y { duration: Motion.enter; easing: ease-out; }
+            width: 3px;
+            height: 25px;
+            background: Tokens.nav-bar;
         }
         // Recents (hidden in compact mode and when empty).
         Text {
@@ -221,7 +246,7 @@ export component Sidebar inherits Rectangle {
                 viewport-width: self.width; viewport-height: root.recents.length * 86px;
                 for entry[i] in root.recents : recent := Rectangle {
                     y: i * 86px; height: 82px; width: parent.width; clip: true;
-                    border-radius: 5px; background: recent-area.has-hover ? #30343a : transparent;
+                    border-radius: 5px; background: recent-area.has-hover ? #30343a : transparent; animate background { duration: Motion.quick; easing: ease-out; }
                     GameArt { x: 4px; y: 10px; width: 60px; height: 60px; source: entry.art; loaded: entry.loaded; fit: true; border-radius: 5px; }
                     recent-title := Text {
                         x: 76px; y: 10px; width: parent.width - 80px; height: min(40px, self.preferred-height);
@@ -264,7 +289,7 @@ export component Sidebar inherits Rectangle {
             width: parent.width;
             height: root.queue-busy ? 62px : 50px;
             border-radius: 4px;
-            background: (queue-area.has-hover || root.queue-active) ? (root.queue-active ? #303d30 : #30343a) : transparent;
+            background: (queue-area.has-hover || root.queue-active) ? (root.queue-active ? #303d30 : #30343a) : transparent; animate background { duration: Motion.quick; easing: ease-out; }
             Rectangle {
                 visible: root.queue-active && !root.compact;
                 x: 0px;
@@ -307,7 +332,7 @@ export component Sidebar inherits Rectangle {
 }
 
 // Pointer-transparent preview; only the sidebar shortcut opens the queue.
-export component QueuePreview inherits Rectangle {
+export component QueuePreview inherits Entrance {
     in property <[QueuePreviewRow]> rows;
     in property <int> entries;
     in property <length> available-height;
@@ -335,7 +360,7 @@ export component QueuePreview inherits Rectangle {
 
 // ----------------------------------------------------------- notification bell panel
 
-export component NotificationPanel inherits Rectangle {
+export component NotificationPanel inherits Entrance {
     in property <[Notice]> notices;
     in property <string> title;
     in property <string> empty;
@@ -370,7 +395,7 @@ export component NotificationPanel inherits Rectangle {
             width: 44px;
             height: 44px;
             border-radius: 3px;
-            background: close-area.has-hover ? #3a3e44 : transparent;
+            background: close-area.has-hover ? #3a3e44 : transparent; animate background { duration: Motion.quick; easing: ease-out; }
             Image { source: @image-url("../../assets/icons/x.svg"); x: 13px; y: 13px; width: 17px; height: 17px; }
             ring5 := Ring { id: root.close-id;  radius: 3px; }
             close-area := TouchArea { clicked => { Focus.request(root.close-id, Kind.Button); root.closed(); } }
@@ -399,7 +424,7 @@ export component NotificationPanel inherits Rectangle {
             width: parent.width;
             horizontal-stretch: 1.0;
             border-radius: 4px;
-            background: notice-area.has-hover ? (notice.unread ? #3a4936 : #393f47) : (notice.unread ? #30382f : transparent);
+            background: notice-area.has-hover ? (notice.unread ? #3a4936 : #393f47) : (notice.unread ? #30382f : transparent); animate background { duration: Motion.quick; easing: ease-out; }
             notice-kind-icon := Image {
                 source: notice.kind == "update" ? @image-url("../../assets/icons/arrow-down-to-line.svg") : notice.kind == "cloud" ? @image-url("../../assets/icons/circle-alert.svg") : @image-url("../../assets/icons/message-circle.svg");
                 x: 10px;
@@ -430,7 +455,7 @@ export component NotificationPanel inherits Rectangle {
             if notice.dismiss-id != 0: Rectangle {
                 x: parent.width - 34px; y: (parent.height - 32px) / 2;
                 width: 32px; height: 32px; border-radius: 4px;
-                background: remove-hit.has-hover ? #424850 : transparent;
+                background: remove-hit.has-hover ? #424850 : transparent; animate background { duration: Motion.quick; easing: ease-out; }
                 accessible-role: button; accessible-label: root.dismiss-label;
                 accessible-action-default => { root.dismissed(notice.key); }
                 Image { x: 9px; y: 9px; width: 14px; height: 14px; source: @image-url("../../assets/icons/x.svg"); }
@@ -502,7 +527,7 @@ export component GlobalSearch inherits Rectangle {
         width: 28px;
         height: 28px;
         border-radius: 4px;
-        background: clear-area.has-hover ? #3a3e44 : transparent;
+        background: clear-area.has-hover ? #3a3e44 : transparent; animate background { duration: Motion.quick; easing: ease-out; }
         Image { source: @image-url("../../assets/icons/x.svg"); x: 7px; y: 7px; width: 15px; height: 15px; }
         Ring {id:14098;enabled:root.query!="";radius:4px;}
         clear-area := TouchArea {
@@ -516,6 +541,8 @@ export component GlobalSearch inherits Rectangle {
     // `search-results`: top 43px, same width, max 8 rows plus the Search row.
     results-box := Rectangle {
         visible: root.open && (root.results.length > 0 || root.show-search-all);
+        opacity: self.visible ? 1 : 0;
+        animate opacity { duration: Motion.quick; easing: ease-out; }
         x: 0px;
         y: root.height + 8px;
         width: parent.width;
@@ -534,7 +561,7 @@ export component GlobalSearch inherits Rectangle {
             for result[i] in root.results : row := Rectangle {
                 height: 52px;
                 horizontal-stretch: 1.0;
-                background: result-area.has-hover ? #373b40 : transparent;
+                background: result-area.has-hover ? #373b40 : transparent; animate background { duration: Motion.quick; easing: ease-out; }
                 GameArt { x: 6px; y: 6px; width: 40px; height: 40px; source: result.art; loaded: result.loaded; }
                 VerticalLayout {
                     x: 56px;
@@ -555,7 +582,7 @@ export component GlobalSearch inherits Rectangle {
             y: 8px + root.results.length * 52px + max(0,root.results.length - 1) * 8px + (root.results.length > 0 ? 8px : 0px);
             width: parent.width - 16px;
             height: 52px;
-            background: search-all-area.has-hover ? #373b40 : transparent;
+            background: search-all-area.has-hover ? #373b40 : transparent; animate background { duration: Motion.quick; easing: ease-out; }
             if root.results.length > 0: Rectangle { x:0px; y:0px; width: parent.width; height:1px; background:Tokens.line; }
             if root.loading: Spinner {x:10px;y:16px;spinner-size:20px;}
             if !root.loading: Image { source: @image-url("../../assets/icons/search.svg"); x: 10px; y: 16px; width: 20px; height: 20px; }
@@ -577,7 +604,7 @@ export component TopStatus inherits Rectangle {
     border-radius: 4px;
     visible: visible-notice;
     horizontal-stretch: 0.0;
-    background: notice-area.has-hover ? #2d4531 : #25382a;
+    background: notice-area.has-hover ? #2d4531 : #25382a; animate background { duration: Motion.quick; easing: ease-out; }
     Image { source: @image-url("../../assets/icons/arrow-down-to-line.svg"); x: 14px; y: (parent.height - self.height) / 2; width: 18px; height: 18px; }
     notice-text := Text { x: 34px; y: 0px; height: parent.height; text: root.label; color: #83c975; font-size: 12px; font-weight: 650; vertical-alignment: center; }
     ring := Ring {enabled:root.visible; id: root.focus-id;  radius: 4px; }
@@ -647,7 +674,7 @@ export component SocialToggle inherits Rectangle {
     height: Tokens.control-height;
     horizontal-stretch: 0.0;
     border-radius: Tokens.control-radius;
-    background: toggle-area.has-hover ? Tokens.secondary-hover : Tokens.secondary-background;
+    background: toggle-area.has-hover ? Tokens.secondary-hover : Tokens.secondary-background; animate background { duration: Motion.quick; easing: ease-out; }
     border-width: 1px;
     border-color: Tokens.control-border;
     Image { source: @image-url("../../assets/icons/copy.svg"); x: 12px; y: 13px; width: 18px; height: 18px; }
@@ -659,7 +686,7 @@ export component SocialToggle inherits Rectangle {
 
 // ---------------------------------------------------------------- toast
 
-export component Toast inherits Rectangle {
+export component Toast inherits Entrance {
     in property <string> kind: "info";
     in property <string> message;
     in property <string> close-label;
@@ -695,7 +722,7 @@ export component Toast inherits Rectangle {
         width: 32px;
         height: 32px;
         border-radius: 3px;
-        background: close-area.has-hover ? #ffffff14 : transparent;
+        background: close-area.has-hover ? #ffffff14 : transparent; animate background { duration: Motion.quick; easing: ease-out; }
         accessible-role: button;
         accessible-label: root.close-label;
         accessible-action-default => { root.closed(); }

@@ -8,8 +8,8 @@ import { KeyboardTextInput } from "../primitives.slint";
 // honest notices.
 
 import { ScrollView } from "std-widgets.slint";
-import { Tokens } from "../tokens.slint";
-import { SecondaryButton, Ring, Kind, Focus, Spinner, DesktopSelect, SelectControl } from "../primitives.slint";
+import { Tokens, Motion } from "../tokens.slint";
+import { SecondaryButton, Ring, Kind, Focus, Spinner, DesktopSelect, SelectControl, Entrance } from "../primitives.slint";
 import { Gamerpic, AccountAvatar, GameArt } from "../components.slint";
 import { SocialTab, PartyAction, SocialPerson, SocialConversation, SocialMessage, PartyMember, InviteRow, RuntimeInviteRow, RuntimePickerRow, ProfileGame, ProfileCount, MenuEntry } from "../models.slint";
 
@@ -27,16 +27,20 @@ export component SocialTabs inherits Rectangle {
 
     height: 66px;
     background: Tokens.social-app;
-    HorizontalLayout {
+    property <int> current: 0;
+    strip := HorizontalLayout {
         x: (parent.width - self.preferred-width) / 2;
         y: 6px;
         height: 60px;
         spacing: root.own-profile ? 8px : 16px;
         for tab[i] in root.tabs : button := Rectangle {
+            property <bool> chosen: tab.selected;
+            init => { if self.chosen { root.current = i; } }
+            changed chosen => { if self.chosen { root.current = i; } }
             width: 60px;
             height: 60px;
             border-radius: 4px;
-            background: tab-hit.has-hover ? Tokens.social-button : transparent;
+            background: tab-hit.has-hover ? Tokens.social-button : transparent; animate background { duration: Motion.quick; easing: ease-out; }
             Image {
                 x: 18px;
                 y: 18px;
@@ -54,17 +58,17 @@ export component SocialTabs inherits Rectangle {
                 loaded: root.own-avatar-loaded;
                 initial: root.own-initial;
             }
-            Rectangle {
-                visible: tab.selected;
-                y: parent.height - 4px;
-                width: parent.width;
-                height: 4px;
-                border-radius: 4px;
-                background: Tokens.social-accent;
-            }
             t-ring := Ring { id: tab.focus-id; radius: 4px; }
             tab-hit := TouchArea { clicked => { Focus.request(tab.focus-id, Kind.Tab); root.selected(tab.key); } }
         }
+    }
+    Rectangle {
+        private property <length> offset: root.current * (60px + strip.spacing);
+        animate offset { duration: Motion.enter; easing: ease-out; }
+        visible: root.tabs.length > 0;
+        x: strip.x + self.offset;
+        y: 62px; width: 60px; height: 4px; border-radius: 4px;
+        background: Tokens.social-accent;
     }
 }
 
@@ -75,7 +79,7 @@ export component PersonRow inherits Rectangle {
     callback opened;
     callback menu;
     height: 72px;
-    background: row-hit.has-hover ? Tokens.social-hover : transparent;
+    background: row-hit.has-hover ? Tokens.social-hover : transparent; animate background { duration: Motion.quick; easing: ease-out; }
     border-radius: 4px;
     Gamerpic {
         x: 8px;
@@ -100,7 +104,7 @@ export component PersonRow inherits Rectangle {
         width: 32px;
         height: 32px;
         border-radius: 4px;
-        background: more-hit.has-hover ? Tokens.social-button : transparent;
+        background: more-hit.has-hover ? Tokens.social-button : transparent; animate background { duration: Motion.quick; easing: ease-out; }
         Image { source: @image-url("../../assets/icons/ellipsis.svg"); x: 8px; y: 8px; width: 16px; height: 16px; }
         m-ring := Ring { id: person.menu-id; radius: 4px; }
         more-hit := TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; clicked => { Focus.request(person.menu-id, Kind.Button); root.menu(); } }
@@ -118,7 +122,7 @@ export component InboxRow inherits Rectangle {
     in property <SocialConversation> conversation;
     callback opened;
     height: 72px;
-    background: row-hit.has-hover ? Tokens.social-hover : transparent;
+    background: row-hit.has-hover ? Tokens.social-hover : transparent; animate background { duration: Motion.quick; easing: ease-out; }
     border-radius: 4px;
     opacity: conversation.enabled ? 1.0 : 0.6;
     Gamerpic { x: 8px; y: 12px; picture: conversation.avatar; loaded: conversation.avatar-loaded; initial: conversation.gamertag; }
@@ -222,7 +226,7 @@ export component ChatView inherits Rectangle {
             accessible-enabled: root.profile-enabled;
             accessible-label: root.profile-label + ": " + root.heading;
             accessible-action-default => { if root.profile-enabled { root.open-profile(); } }
-            background: root.profile-enabled && identity-hit.has-hover ? Tokens.secondary-hover : transparent;
+            background: root.profile-enabled && identity-hit.has-hover ? Tokens.secondary-hover : transparent; animate background { duration: Motion.quick; easing: ease-out; }
             Gamerpic { x: 8px; y: 4px; gamerpic-size: 40px; picture: root.avatar; loaded: root.avatar-loaded; initial: root.avatar-initial; }
             VerticalLayout {
                 x: 60px; y: 4px; width: parent.width - 68px; height: self.preferred-height; spacing: 2px;
@@ -233,13 +237,13 @@ export component ChatView inherits Rectangle {
         }
         if root.pop-out-enabled: Rectangle {
             x: parent.width - 88px; y: 16px; width: 32px; height: 32px; border-radius: 16px;
-            background: pop-hit.has-hover ? Tokens.secondary-hover : Tokens.secondary-background;
+            background: pop-hit.has-hover ? Tokens.secondary-hover : Tokens.secondary-background; animate background { duration: Motion.quick; easing: ease-out; }
             accessible-role: button; accessible-label: root.pop-out-label;
             Image { x: 7px; y: 7px; width: 18px; height: 18px; source: @image-url("../../assets/icons/external-link.svg"); }
             Ring { id: 9452; radius: 16px; }
             pop-hit := TouchArea { clicked => { Focus.request(9452, Kind.Button); root.pop-out(); } }
         }
-        Rectangle { x: parent.width - 48px; y: 16px; width: 32px; height: 32px; border-radius: 16px; background: refresh-hit.has-hover ? Tokens.secondary-hover : Tokens.secondary-background;
+        Rectangle { x: parent.width - 48px; y: 16px; width: 32px; height: 32px; border-radius: 16px; background: refresh-hit.has-hover ? Tokens.secondary-hover : Tokens.secondary-background; animate background { duration: Motion.quick; easing: ease-out; }
             if !root.loading: Image { x: 7px; y: 7px; width: 18px; height: 18px; source: @image-url("../../assets/icons/refresh-cw.svg"); }
             if root.loading: Spinner { x: 7px; y: 7px; spinner-size: 18px; spinner-color: #ffffff; }
             Ring { id: 9200; radius: 16px; enabled: !root.loading && !root.sending; }
@@ -317,7 +321,7 @@ export component ChatView inherits Rectangle {
         }
         Rectangle {
             x: parent.width - 56px; y: parent.height - 52px; width: 40px; height: 40px; border-radius: 20px;
-            background: send-hit.has-hover ? Tokens.social-hover : transparent;
+            background: send-hit.has-hover ? Tokens.social-hover : transparent; animate background { duration: Motion.quick; easing: ease-out; }
             opacity: (root.sending || (root.send-permitted && root.typed > 0 && root.typed <= root.limit)) ? 1 : 0.45;
             if !root.sending: Image { x: 10px; y: 10px; width: 20px; height: 20px; source: @image-url("../../assets/icons/send.svg"); }
             if root.sending: Spinner { x: 10px; y: 10px; spinner-size: 20px; spinner-color: #ffffff; }
@@ -376,7 +380,7 @@ export component PartyPanel inherits Rectangle {
                 width: mic-text.preferred-width + 28px;
                 height: 40px;
                 border-radius: 4px;
-                background: mic-hit.has-hover ? Tokens.social-hover : Tokens.social-button;
+                background: mic-hit.has-hover ? Tokens.social-hover : Tokens.social-button; animate background { duration: Motion.quick; easing: ease-out; }
                 mic-text := Text { x: 14px; y: 0px; height: parent.height; text: root.mic-label; color: #ffffff; font-size: 14px; vertical-alignment: center; }
                 mring := Ring { id: 9300; radius: 4px; }
                 mic-hit := TouchArea { enabled: !root.busy; clicked => { Focus.request(9300, Kind.Button); root.toggle-mic(); } }
@@ -386,7 +390,7 @@ export component PartyPanel inherits Rectangle {
                 width: enable-text.preferred-width + 28px;
                 height: 40px;
                 border-radius: 4px;
-                background: enable-hit.has-hover ? #00a85a : #008746;
+                background: enable-hit.has-hover ? #00a85a : #008746; animate background { duration: Motion.quick; easing: ease-out; }
                 enable-text := Text { x: 14px; y: 0px; height: parent.height; text: root.enable-label; color: #ffffff; font-size: 14px; vertical-alignment: center; }
                 ering := Ring { id: 9301; radius: 4px; }
                 enable-hit := TouchArea { clicked => { Focus.request(9301, Kind.Button); root.enable-audio(); } }
@@ -396,7 +400,7 @@ export component PartyPanel inherits Rectangle {
                 width: leave-text.preferred-width + 28px;
                 height: 40px;
                 border-radius: 4px;
-                background: leave-hit.has-hover ? Tokens.social-hover : Tokens.social-button;
+                background: leave-hit.has-hover ? Tokens.social-hover : Tokens.social-button; animate background { duration: Motion.quick; easing: ease-out; }
                 leave-text := Text { x: 14px; y: 0px; height: parent.height; text: root.leave-label; color: #ffffff; font-size: 14px; vertical-alignment: center; }
                 lring := Ring { id: 9302; radius: 4px; }
                 leave-hit := TouchArea { enabled: !root.busy; clicked => { Focus.request(9302, Kind.Button); root.leave(); } }
@@ -418,7 +422,7 @@ export component PartyPanel inherits Rectangle {
                     width: 76px;
                     height: 28px;
                     border-radius: 4px;
-                    background: mute-hit.has-hover ? Tokens.social-hover : Tokens.social-button;
+                    background: mute-hit.has-hover ? Tokens.social-hover : Tokens.social-button; animate background { duration: Motion.quick; easing: ease-out; }
                     mute-text := Text { x: 0px; y: 0px; width: parent.width; height: parent.height; text: member.muted ? "Unmute" : "Mute"; color: #ffffff; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
                     mur-ring := Ring { id: member.focus-id; radius: 4px; }
                     mute-hit := TouchArea { clicked => { Focus.request(member.focus-id, Kind.Button); root.mute-member(member.xuid, !member.muted); } }
@@ -438,7 +442,7 @@ export component PartyPanel inherits Rectangle {
                     width: 110px;
                     height: 32px;
                     border-radius: 4px;
-                    background: invite-hit.has-hover ? Tokens.social-hover : Tokens.social-button;
+                    background: invite-hit.has-hover ? Tokens.social-hover : Tokens.social-button; animate background { duration: Motion.quick; easing: ease-out; }
                     Text { x: 0px; y: 0px; width: parent.width; height: parent.height; text: invite.title; color: #ffffff; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
                     iring := Ring { id: invite.focus-id; radius: 4px; }
                     invite-hit := TouchArea { enabled: !invite.expired; clicked => { Focus.request(invite.focus-id, Kind.Button); root.join(invite.id); } }
@@ -633,7 +637,7 @@ export component SocialPanel inherits Rectangle {
                 width: 44px;
                 height: 44px;
                 border-radius: Tokens.control-radius;
-                background: back-hit.has-hover ? Tokens.secondary-hover : Tokens.secondary-background;
+                background: back-hit.has-hover ? Tokens.secondary-hover : Tokens.secondary-background; animate background { duration: Motion.quick; easing: ease-out; }
                 accessible-role: button; accessible-label: root.back-label;
                 Image { x: 13px; y: 13px; width: 18px; height: 18px; source: @image-url("../../assets/icons/arrow-left.svg"); }
                 b-ring := Ring { id: 9400; radius: Tokens.control-radius; }
@@ -645,7 +649,7 @@ export component SocialPanel inherits Rectangle {
                 border-radius: Tokens.control-radius;
                 accessible-role: button; accessible-label: root.full-profile-label;
                 accessible-action-default => { root.open-full-profile(); }
-                background: full-hit.has-hover ? Tokens.secondary-hover : Tokens.secondary-background;
+                background: full-hit.has-hover ? Tokens.secondary-hover : Tokens.secondary-background; animate background { duration: Motion.quick; easing: ease-out; }
                 Image { x: 13px; y: 13px; width: 18px; height: 18px; source: @image-url("../../assets/icons/external-link.svg"); }
                 Ring { id: 9448; radius: Tokens.control-radius; }
                 full-hit := TouchArea { clicked => { Focus.request(9448, Kind.Button); root.open-full-profile(); } }
@@ -655,7 +659,7 @@ export component SocialPanel inherits Rectangle {
                 width: 44px;
                 height: 44px;
                 border-radius: Tokens.control-radius;
-                background: close-hit.has-hover ? Tokens.secondary-hover : Tokens.secondary-background;
+                background: close-hit.has-hover ? Tokens.secondary-hover : Tokens.secondary-background; animate background { duration: Motion.quick; easing: ease-out; }
                 Image { source: @image-url("../../assets/icons/x.svg"); x: 13px; y: 13px; width: 18px; height: 18px; }
                 c-ring := Ring { id: 9401; radius: Tokens.control-radius; }
                 close-hit := TouchArea { clicked => { Focus.request(9401, Kind.Button); root.closed(); } }
@@ -691,11 +695,13 @@ export component SocialPanel inherits Rectangle {
         selected(key) => { root.tab-selected(key); }
     }
 
-    content := Rectangle {
+    Rectangle { y: content.y; width: parent.width; height: content.height; background: Tokens.social-surface; }
+    content := Entrance {
+        view: root.active-tab + (root.in-detail ? "/detail" : "") + (root.choosing-chat ? "/choose" : "");
+        x: self.travel * 24px;
         y: (root.signed-in ? 64px : 140px) + (!root.expanded-profile && (!root.in-detail || root.own-profile) ? 66px : 0px);
         width: parent.width;
         height: parent.height - self.y;
-        background: Tokens.social-surface;
         clip: true;
 
         // People tab.
@@ -900,7 +906,7 @@ export component SocialPanel inherits Rectangle {
                     width: 44px;
                     height: 44px;
                     border-radius: Tokens.control-radius;
-                    background: new-hit.has-hover ? Tokens.social-hover : Tokens.social-button;
+                    background: new-hit.has-hover ? Tokens.social-hover : Tokens.social-button; animate background { duration: Motion.quick; easing: ease-out; }
                     Image { source: @image-url("../../assets/icons/plus.svg"); x: 13px; y: 13px; width: 18px; height: 18px; }
                     nring := Ring { id: 9411; radius: Tokens.control-radius; }
                     new-hit := TouchArea { clicked => { Focus.request(9411, Kind.Button); root.new-chat(); } }
@@ -978,7 +984,7 @@ export component SocialPanel inherits Rectangle {
                     Text { x: 0px; width: parent.width; y: profile-name.y + profile-name.preferred-height + 8px; text: root.profile-score; color: Tokens.social-muted; font-size: 14px; overflow: elide; horizontal-alignment: center; }
                 }
                 if !root.profile-is-own && root.relationship-message-allowed: Rectangle {
-                    height: 44px; background: message-profile-hit.has-hover ? Tokens.secondary-hover : Tokens.secondary-background; border-radius: Tokens.control-radius;
+                    height: 44px; background: message-profile-hit.has-hover ? Tokens.secondary-hover : Tokens.secondary-background; animate background { duration: Motion.quick; easing: ease-out; } border-radius: Tokens.control-radius;
                     Image { x: 10px; y: 12px; width: 16px; height: 16px; source: @image-url("../../assets/icons/message-circle.svg"); }
                     Text { x: 34px; width: parent.width - 44px; height: parent.height; text: root.profile-message-label; color: #ffffff; font-size: 13px; vertical-alignment: center; }
                     Ring { id: 9420; radius: 4px; }

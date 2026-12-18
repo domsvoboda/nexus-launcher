@@ -137,7 +137,8 @@ fn gamepad_parity_compiled_library_store_and_scroll_layers() {
     use slint::Model;
     let window=MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let clock=Rc::new(Cell::new(Duration::ZERO));slint::platform::set_platform(Box::new(ScenePlatform{window:window.clone(),clock:clock.clone()})).unwrap();
-    let ui=crate::generated::App::new().unwrap();ui.set_booting(false);
+    let ui=crate::generated::App::new().unwrap();
+    ui.global::<crate::generated::Motion>().set_reduced(true); // samples settled coloursui.set_booting(false);
     window.set_size(PhysicalSize::new(1280,900));ui.show().unwrap();
     let ctrl=Rc::new(RefCell::new(Controller::new(crate::i18n::Lang::new("en"))));
     let (wire,_)=crate::wire::Wire::capturing_for_tests();
@@ -2550,6 +2551,7 @@ fn compiled_install_queue_card_spacing_and_clear_finished() {
     let clock = Rc::new(Cell::new(Duration::ZERO));
     slint::platform::set_platform(Box::new(ScenePlatform { window: window.clone(), clock: clock.clone() })).unwrap();
     let ui = crate::generated::App::new().unwrap();
+    ui.global::<crate::generated::Motion>().set_reduced(true); // samples settled colours
     window.set_size(PhysicalSize::new(1280, 760));
     ui.show().unwrap();
     let ctrl = Rc::new(RefCell::new(Controller::new(crate::i18n::Lang::new("en"))));
@@ -2766,7 +2768,7 @@ fn compiled_background_repaint_preserves_only_the_pressed_target() {
     let hit=press_at(notice);tick(&mut state,14);draw();release(hit);
     assert_eq!(ctrl.borrow().detail.id,"beta");assert!(!ui.get_notifications_open());
 
-    intent("detail-close","","");intent("social-toggle","","");draw();
+    intent("detail-close","","");intent("social-toggle","","");draw();draw(); // the drawer has finished sliding
     let hit=press(9502);tick(&mut state,15);draw();release(hit);
     assert_eq!(ui.get_social_tab(),"chats","A progress snapshot must not swallow a tab click");
 
@@ -3203,6 +3205,7 @@ fn soft_solid_play_and_library_actions_keep_their_visuals_and_hits() {
     let clock=Rc::new(Cell::new(Duration::ZERO));
     slint::platform::set_platform(Box::new(ScenePlatform{window:window.clone(),clock:clock.clone()})).unwrap();
     let ui=crate::generated::App::new().unwrap();
+    ui.global::<crate::generated::Motion>().set_reduced(true); // samples settled colours
     window.set_size(PhysicalSize::new(1440,1050));ui.show().unwrap();ui.set_booting(false);
     let hits=Rc::new(RefCell::new(std::collections::BTreeMap::new()));let out=hits.clone();
     ui.global::<crate::generated::Focus>().on_publish(move|_,id,_,x,y,w,h,enabled|{
@@ -3446,6 +3449,7 @@ fn detail_show_more_moves_screenshots_and_collapse_restores_layout() {
     let clock=Rc::new(Cell::new(Duration::ZERO));
     slint::platform::set_platform(Box::new(ScenePlatform{window:window.clone(),clock:clock.clone()})).unwrap();
     let ui=crate::generated::App::new().unwrap();
+    ui.global::<crate::generated::Motion>().set_reduced(true); // samples settled geometry
     window.set_size(PhysicalSize::new(1440,1180));ui.show().unwrap();
     ui.set_booting(false);ui.set_detail_open(true);ui.set_detail_title("Fixture game".into());
     ui.set_detail_description(("The verified preview has multiple lines of original text. ".repeat(45)).into());
@@ -3860,6 +3864,7 @@ fn launcher_error_toast_is_above_social_at_the_bottom_right() {
     let clock=Rc::new(Cell::new(Duration::ZERO));
     slint::platform::set_platform(Box::new(ScenePlatform{window:window.clone(),clock:clock.clone()})).unwrap();
     let ui=crate::generated::App::new().unwrap();
+    ui.global::<crate::generated::Motion>().set_reduced(true); // samples settled colours
     window.set_size(PhysicalSize::new(900,660));ui.show().unwrap();
     ui.set_booting(false);ui.set_toast_visible(true);ui.set_toast_kind("error".into());ui.set_toast_message("Test error".into());
     let seen=Rc::new(Cell::new(None));let observed=seen.clone();
@@ -5419,4 +5424,68 @@ fn release_notes_compiled_settings_route_filters_reader_and_pad_back() {
     ctrl.borrow_mut().pad_action(&ui, &wire, PadAction::Back);
     assert_eq!(ui.get_page(), "settings");
     assert!(frames.try_recv().is_err(), "reading notes never starts a component operation");
+}
+
+#[test]
+fn transitions_pass_through_intermediate_frames_and_cut_under_reduced_motion() {
+    use crate::generated::{Motion,NavRow};
+    use slint::{LogicalPosition,ModelRc,VecModel,platform::WindowEvent};
+    const W:usize=1280;
+    const H:usize=800;
+    let window=MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock=Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform{window:window.clone(),clock:clock.clone()})).unwrap();
+    let ui=crate::generated::App::new().unwrap();
+    ui.set_booting(false);window.set_size(PhysicalSize::new(W as u32,H as u32));ui.show().unwrap();
+    let nav=|active:usize|ui.set_nav(ModelRc::new(VecModel::from((0..3).map(|i|NavRow{key:format!("{i}").into(),label:"Item".into(),active:i==active,focus_id:1101+i as i32}).collect::<Vec<_>>())));
+    let frame=|ms:u64|{
+        clock.set(clock.get()+Duration::from_millis(ms));slint::platform::update_timers_and_animations();
+        let mut pixels=vec![Rgb8Pixel::default();W*H];
+        window.request_redraw();window.draw_if_needed(|r|{r.render(&mut pixels,W);});
+        pixels
+    };
+    let settle=||{for _ in 0..4{frame(200);}frame(200)};
+    let differing=|a:&[Rgb8Pixel],b:&[Rgb8Pixel]|a.iter().zip(b).filter(|(a,b)|a!=b).count();
+    // Rows of the 3px selection bar at the left edge of the sidebar list.
+    let bar=|pixels:&[Rgb8Pixel]|{
+        let lit=(0..H).filter(|y|{let p=pixels[y*W+14];(p.r,p.g,p.b)==(0x8e,0x96,0x9e)}).collect::<Vec<_>>();
+        (lit.first().copied(),lit.len())
+    };
+    let hover=|x:f32,y:f32|ui.window().dispatch_event(WindowEvent::PointerMoved{position:LogicalPosition::new(x,y)});
+    let changes:[(&str,&dyn Fn(bool));7]=[
+        ("page",&|on|ui.set_page(if on{"settings"}else{"downloads"}.into())),
+        ("downloads tab",&|on|ui.set_queue_updates(on)),
+        ("game detail",&|on|ui.set_detail_open(on)),
+        ("dialog",&|on|{ui.set_dialog_title("Title".into());ui.set_dialog_open(on);}),
+        ("hover",&|on|hover(if on{150.}else{700.},if on{170.}else{790.})),
+        ("social drawer",&|on|ui.set_social_open(on)),
+        ("social view",&|on|{ui.set_social_open(true);ui.set_social_tab(if on{"chats"}else{"friends"}.into());}),
+    ];
+    nav(0);changes.iter().for_each(|(_,set)|set(false));settle();
+    for reduced in [false,true] {
+        ui.global::<Motion>().set_reduced(reduced);
+        for (name,set) in &changes {
+            set(false);let before=settle();
+            set(true);frame(0);let middle=frame(60);let after=settle();
+            assert!(differing(&before,&after)>0,"{name} changes the scene");
+            if reduced {assert_eq!(differing(&middle,&after),0,"{name} cuts under reduced motion");}
+            else {
+                assert!(differing(&middle,&before)>0,"{name} has started");
+                assert!(differing(&middle,&after)>0,"{name} is still moving");
+            }
+            set(false);
+        }
+        nav(0);let start=bar(&settle());
+        nav(2);frame(0);let middle=bar(&frame(60));let end=bar(&settle());
+        assert_eq!((start.1,end.1),(25,25));
+        assert_eq!(end.0.unwrap()-start.0.unwrap(),106,"the bar moves two rows");
+        if reduced {assert_eq!(middle,end);}
+        else {assert!(middle.0>start.0&&middle.0<end.0,"the bar slides: {start:?} {middle:?} {end:?}");}
+    }
+    // A drawer opened with the pad stays put when the pointer takes over.
+    let pad=|on|{ui.set_pad(on);ui.global::<crate::generated::Focus>().set_pad(on);};
+    ui.global::<Motion>().set_reduced(false);
+    ui.set_social_open(false);settle();let pointer={ui.set_social_open(true);settle()};
+    ui.set_social_open(false);pad(true);settle();ui.set_social_open(true);settle();
+    pad(false);assert_eq!(differing(&settle(),&pointer),0);
 }

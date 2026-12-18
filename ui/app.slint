@@ -5,8 +5,8 @@
 // displayed string comes from a typed view model computed in Rust from the
 // real AppSnapshot / API results.
 
-import { Tokens } from "tokens.slint";
-import { Focus, Ring, Kind, Spinner, PrimaryButton, SecondaryButton, BootScreen } from "primitives.slint";
+import { Tokens, Motion } from "tokens.slint";
+import { Focus, Ring, Kind, Spinner, PrimaryButton, SecondaryButton, BootScreen, Entrance } from "primitives.slint";
 import { Sidebar, QueuePreview, Topbar, SocialToggle, Toast, HintBar, NotificationPanel } from "features/shell.slint";
 import { HomePage } from "features/home.slint";
 import { LibraryPage } from "features/library.slint";
@@ -28,15 +28,12 @@ import { SocialPerson, SocialConversation, SocialMessage, RuntimeInviteRow, Runt
 import { MenuItem as MenuItemRow, MenuEntry, CatalogCard } from "models.slint";
 import { NavRow, RecentRow, Notice, GameCard } from "models.slint";
 
-export { Tokens }
+export { Tokens, Motion }
 export { Focus, LaunchToolFields, ControllerModeFieldData }
 export { NotesView, NotesRow, NotesFilter, NotesBlock } from "features/release-notes.slint";
 
 // Static icon textures available to every page (compiled, not filesystem
 // loaded at runtime).
-// Drawer slide state (180 ms, cubic ease-out approximation of
-// cubic-bezier(.2,.8,.2,1)). The clock itself is a Slint animation on the panel
-// offset, so repaints never restart it.
 export { PadScroll, PadScrollLayer } from "primitives.slint";
 
 export global SocialMotion {
@@ -948,7 +945,7 @@ export component App inherits Window {
             if root.detail-open: Image {
                 x: 0px; y: 0px; width: parent.width; height: parent.height;
                 source: root.detail-backdrop; image-fit: fill; opacity: root.detail-backdrop-loaded ? 0.39 : 0;
-                animate opacity { duration: 160ms; easing: ease-out; }
+                animate opacity { duration: Motion.enter; easing: ease-out; }
             }
             page-area := Rectangle {
                 y: (root.page == "home" && !root.detail-open ? 0px : Tokens.topbar-height);
@@ -957,6 +954,7 @@ export component App inherits Window {
                 clip: true;
 
                 if root.page=="home"&&!root.detail-open: HomePage {
+                    y: self.travel * 16px;
                     visible: root.page == "home" && !root.detail-open;
                     width: parent.width;
                     height: parent.height;
@@ -1025,6 +1023,7 @@ export component App inherits Window {
                 }
 
                 if root.page=="library"&&!root.detail-open: LibraryPage {
+                    y: self.travel * 16px;
                     pad: root.pad;
                     suspend-selects: root.dialog-open || root.picker-open;
                     access-options: root.library-access-options;
@@ -1034,7 +1033,6 @@ export component App inherits Window {
                     play-selected(value) => { root.intent("library-play-select", "", value); }
                     sort-selected(value) => { root.intent("library-sort-select", "", value); }
                     x: 0px;
-                    y: 0px;
                     visible: root.page == "library" && !root.detail-open;
                     width: parent.width;
                     height: parent.height;
@@ -1094,8 +1092,8 @@ export component App inherits Window {
                 }
 
                 if root.page=="store"&&!root.detail-open: StorePage {
+                    y: self.travel * 16px;
                     x: 0px;
-                    y: 0px;
                     width: parent.width;
                     height: parent.height;
                     visible: root.page == "store" && !root.detail-open;
@@ -1132,8 +1130,8 @@ export component App inherits Window {
                 }
 
                 if root.page=="downloads"&&!root.detail-open: QueuePage {
+                    y: self.travel * 16px;
                     x: 0px;
-                    y: 0px;
                     visible: root.page == "downloads" && !root.detail-open;
                     width: parent.width;
                     height: parent.height;
@@ -1161,8 +1159,8 @@ export component App inherits Window {
                 }
 
                 if root.detail-open: GameDetailPage {
+                    x: self.travel * 32px;
                     pad: root.pad;
-                    x: 0px;
                     y: 0px;
                     width: parent.width;
                     height: parent.height;
@@ -1266,6 +1264,7 @@ export component App inherits Window {
                 }
 
                 if root.page == "release-notes" && !root.detail-open: ReleaseNotesPage {
+                    y: self.travel * 16px;
                     width: parent.width; height: parent.height;
                     data: root.release-notes;
                     compact: root.notes-compact;
@@ -1276,6 +1275,7 @@ export component App inherits Window {
                 }
 
                 if root.page=="settings"&&!root.detail-open: SettingsPage {
+                    y: self.travel * 16px;
                     pad: root.pad;
                     language-options: root.settings-language-options;
                     language-enabled: root.settings-language-enabled;
@@ -1292,7 +1292,6 @@ export component App inherits Window {
                     shader-enabled: root.settings-shader-enabled;
                     language-selected(value) => { root.intent("settings-language-select", "", value); }
                     x: 0px;
-                    y: 0px;
                     visible: root.page == "settings" && !root.detail-open;
                     width: parent.width;
                     height: parent.height;
@@ -1565,11 +1564,8 @@ export component App inherits Window {
             }
 
             // Social drawer content: 440px panel sliding in from the right over
-            // 180 ms cubic-bezier(.2,.8,.2,1) (removed under reduced motion).
-            // 180 ms slide-in: content is instantiated only while the shelf is
-            // open (Slint `visible:false` would still reserve space); the panel
-            // offset is driven by a 15 ms timer over 12 steps (180 ms) with a
-            // cubic ease-out of the source cubic-bezier(.2,.8,.2,1).
+            // Motion.enter. Content is instantiated only while the shelf is open
+            // (Slint `visible:false` would still reserve space).
 
 
             // Search suggestions must paint and receive input above page cards.
@@ -1601,23 +1597,16 @@ export component App inherits Window {
             }
 
             // Single source shelf layer: above page/topbar subtree, below floating toggle.
-            if root.social-open: drawer-host := Rectangle {
+            if root.social-open: drawer-host := Entrance {
                 x: 0px;
                 y: Tokens.topbar-height;
                 width: parent.width;
                 height: parent.height - Tokens.topbar-height;
                 background: #00000033;
                 clip: true;
-                // The panel starts fully off-screen and animates to 0 over
-                // 180 ms (cubic-bezier(.2,.8,.2,1) approximated by ease-out).
-                // `animate x` is a Slint animation, so panel repaints never
-                // restart or reset it.
-                property <bool> entered: false;
-                init => { drawer-host.entered = true; }
                 scrim := TouchArea { clicked => { root.intent("social-close", "", ""); } }
                 panel := Rectangle {
-                    x: root.expanded-profile ? 0px : drawer-host.entered ? parent.width - 440px : parent.width;
-                    animate x { duration: root.expanded-profile ? 0ms : 180ms; easing: ease-out; }
+                    x: root.expanded-profile ? 0px : parent.width - 440px * (1 - drawer-host.travel);
                     y: 0px;
                     width: root.expanded-profile ? parent.width : 440px;
                     height: max(0px, parent.height - (root.pad ? root.pad-bottom-inset * 1px : root.expanded-profile ? 0px : 60px));

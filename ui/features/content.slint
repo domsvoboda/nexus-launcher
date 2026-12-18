@@ -6,10 +6,10 @@ import { PadScrollHook, PadScrollLayer } from "../primitives.slint";
 
 import { ScrollView } from "std-widgets.slint";
 import { Tokens } from "../tokens.slint";
-import { SecondaryButton, Ring, Kind, Focus, Spinner } from "../primitives.slint";
+import { SecondaryButton, Ring, Kind, Focus, Spinner, Entrance } from "../primitives.slint";
 import { ContentItem } from "../models.slint";
 
-export component ContentDialog inherits Rectangle {
+export component ContentDialog inherits Entrance {
     in property <string> title;
     in property <string> game-title;
     in property <string> policy;

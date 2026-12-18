@@ -5,9 +5,9 @@ import { KeyboardTextInput } from "../primitives.slint";
 // installed/account grid and the source pagination + notes. Card hover/select
 // colors and the "..." menu follow styles.css.
 
-import { Tokens } from "../tokens.slint";
+import { Tokens, Motion } from "../tokens.slint";
 
-import { DesktopSelect, PrimaryButton, SecondaryButton, CatalogAction, Ring, Kind, Focus, Spinner, SelectControl, CheckField } from "../primitives.slint";
+import { DesktopSelect, PrimaryButton, SecondaryButton, CatalogAction, Ring, Kind, Focus, Spinner, SelectControl, CheckField, Entrance } from "../primitives.slint";
 import { GameArt, Pill, Tag } from "../components.slint";
 import { GameCard, LibraryRow } from "../models.slint";
 
@@ -18,9 +18,9 @@ export component LibraryGameCard inherits Rectangle {
     callback opened;
     callback menu-opened;
 
-    background: (card.focus-id > 0 && Focus.focused == card.focus-id) || hover-hit.has-hover ? #24272b : Tokens.card-background;
+    background: (card.focus-id > 0 && Focus.focused == card.focus-id) || hover-hit.has-hover ? #24272b : Tokens.card-background; animate background { duration: Motion.quick; easing: ease-out; }
     border-width: 1px;
-    border-color: card.focus-id > 0 && Focus.focused == card.focus-id ? #5a5f66 : (hover-hit.has-hover ? #50555b : Tokens.card-border);
+    border-color: card.focus-id > 0 && Focus.focused == card.focus-id ? #5a5f66 : (hover-hit.has-hover ? #50555b : Tokens.card-border); animate border-color { duration: Motion.quick; easing: ease-out; }
     border-radius: Tokens.card-radius;
     // square cover + 71px text block + 34px status + margins
     height: root.width - 2px + 132px;
@@ -73,7 +73,7 @@ export component LibraryGameCard inherits Rectangle {
         width: 28px;
         height: 28px;
         border-radius: 4px;
-        background: menu-hit.has-hover ? #464b52 : #17191cd9;
+        background: menu-hit.has-hover ? #464b52 : #17191cd9; animate background { duration: Motion.quick; easing: ease-out; }
         border-width: 1px;
         border-color: #ffffff33;
         Image { source: @image-url("../../assets/icons/ellipsis.svg"); x: 5px; y: 5px; width: 17px; height: 17px; }
@@ -95,9 +95,9 @@ export component LibraryProductCard inherits Rectangle {
     callback opened;
     callback install;
 
-    background: hover-hit.has-hover ? #24272b : Tokens.card-background;
+    background: hover-hit.has-hover ? #24272b : Tokens.card-background; animate background { duration: Motion.quick; easing: ease-out; }
     border-width: 1px;
-    border-color: hover-hit.has-hover ? #50555b : Tokens.card-border;
+    border-color: hover-hit.has-hover ? #50555b : Tokens.card-border; animate border-color { duration: Motion.quick; easing: ease-out; }
     border-radius: Tokens.card-radius;
     height: root.width - 2px + 132px;
     horizontal-stretch: 1.0;
@@ -134,9 +134,9 @@ export component LibraryProductCard inherits Rectangle {
         border-radius: 5px;
         border-width: 1px;
         border-color: #ffffff29;
-        background: install-hit.has-hover && card.action-enabled ? #388e35 : #34383d;
+        background: install-hit.has-hover && card.action-enabled ? #388e35 : #34383d; animate background { duration: Motion.quick; easing: ease-out; }
         opacity: card.action-enabled ? 1.0 : 0.42;
-        Text { x: 0px; width: parent.width; height: parent.height; text: card.action; color: install-hit.has-hover && card.action-enabled ? #ffffff : Tokens.text; font-size: 11px; font-weight: 650; horizontal-alignment: center; vertical-alignment: center; }
+        Text { x: 0px; width: parent.width; height: parent.height; text: card.action; color: install-hit.has-hover && card.action-enabled ? #ffffff : Tokens.text; animate color { duration: Motion.quick; easing: ease-out; } font-size: 11px; font-weight: 650; horizontal-alignment: center; vertical-alignment: center; }
         ring1_LibraryProductCard := Ring { id: card.action-id; radius: 5px; }
         install-hit := TouchArea { enabled: card.action-enabled; clicked => { Focus.request(card.action-id, Kind.Button); root.install(); } }
     }
@@ -267,7 +267,7 @@ export component LibraryFilters inherits Rectangle {
         width: 44px;
         height: 44px;
                 border-radius: Tokens.control-radius;
-                background: refresh-hit.has-hover && root.refresh-enabled ? Tokens.secondary-hover : Tokens.secondary-background;
+                background: refresh-hit.has-hover && root.refresh-enabled ? Tokens.secondary-hover : Tokens.secondary-background; animate background { duration: Motion.quick; easing: ease-out; }
                 border-width: 1px;
                 border-color: Tokens.control-border;
                 opacity: root.refresh-enabled ? 1.0 : 0.5;
@@ -289,9 +289,9 @@ export component LibraryCard inherits Rectangle {
     callback menu-at(length, length);
     callback installed;
 
-    background: hovered || (card.focus-id > 0 && Focus.focused == card.focus-id) ? #24272b : Tokens.card-background;
+    background: hovered || (card.focus-id > 0 && Focus.focused == card.focus-id) ? #24272b : Tokens.card-background; animate background { duration: Motion.quick; easing: ease-out; }
     border-width: 1px;
-    border-color: root.selected ? Tokens.focus-ring : (hovered || (card.focus-id > 0 && Focus.focused == card.focus-id) ? #5a5f66 : Tokens.card-border);
+    border-color: root.selected ? Tokens.focus-ring : (hovered || (card.focus-id > 0 && Focus.focused == card.focus-id) ? #5a5f66 : Tokens.card-border); animate border-color { duration: Motion.quick; easing: ease-out; }
     border-radius: Tokens.card-radius;
     height: root.width - 2px + 117px;
     clip: true;
@@ -345,7 +345,7 @@ export component LibraryCard inherits Rectangle {
         x: parent.width - 36px; y: 8px;
         width: 28px; height: 28px;
         border-radius: 4px;
-        background: menu-hit.has-hover ? #464b52 : #17191cd9;
+        background: menu-hit.has-hover ? #464b52 : #17191cd9; animate background { duration: Motion.quick; easing: ease-out; }
         border-width: 1px; border-color: #ffffff33;
         Image { source: @image-url("../../assets/icons/ellipsis.svg"); x: 5px; y: 5px; width: 17px; height: 17px; }
         Ring { id: card.menu-id; radius: 4px; }
@@ -363,7 +363,7 @@ export component LibraryCard inherits Rectangle {
     cring := Ring { id: card.focus-id; radius: Tokens.card-radius; }
 }
 
-export component LibraryPage inherits Rectangle {
+export component LibraryPage inherits Entrance {
     in property <bool> suspend-selects: false;
     in property <string> title;
     in property <string> check-updates;
