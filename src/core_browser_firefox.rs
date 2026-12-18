@@ -128,7 +128,7 @@ user_pref("browser.download.manager.addToRecentDocs",false);
         )?;
         let mut command = match launch {
             Launch::Snap(_) if !launch.is_firefox() => return Err(fault()),
-            Launch::Native(binary) => Command::new(binary),
+            Launch::Native { path, .. } => Command::new(path),
             Launch::Snap(_) => {
                 // Use the Firefox snap's own confinement and desktop command-chain,
                 // but not its first-run launcher (which imports personal profiles).

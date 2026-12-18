@@ -63,7 +63,7 @@ impl ChromiumPipe {
     #[cfg(test)]
     pub fn spawn(scratch: &Path, display: &[(&str, &str)]) -> io::Result<Self> {
         let browser = crate::core_login_browser::test_browser().ok_or_else(fault)?;
-        Self::spawn_selected(scratch, display, &crate::core_login_browser::Launch::Native(browser))
+        Self::spawn_selected(scratch, display, &browser)
     }
 
     pub(crate) fn spawn_selected(scratch: &Path, display: &[(&str, &str)], browser: &crate::core_login_browser::Launch) -> io::Result<Self> {
@@ -86,12 +86,9 @@ impl ChromiumPipe {
                 // and sources the user's chromium-browser.init. No user text is shell code.
                 let mut c=Command::new("/usr/bin/snap");
                 c.args(["run","--shell",app.command,"-c",r#"export HOME="$1" TMPDIR="$1/tmp" BRAVE_CONFIG_HOME="$1/config" CHROME_CONFIG_HOME="$1/config" XDG_CONFIG_HOME="$1/config" XDG_CACHE_HOME="$1/cache" XDG_DATA_HOME="$1/data" XDG_STATE_HOME="$1/state"; exe="$SNAP/$2"; shift 2; exec "$exe" "$@" 3<&0 4>&1 </dev/null >/dev/null"#,"nexus-chromium"]).arg(scratch).arg(app.binary);
-                // Vivaldi's extension-based UI can stall CDP attachment on first start.
-                // Use the same sandboxed Vivaldi binary in its standard Chromium UI.
-                if app.package=="vivaldi" {c.arg("--disable-vivaldi");}
                 c
             }
-            Launch::Native(binary)=>Command::new(binary),
+            Launch::Native{path,..}=>Command::new(path),
             Launch::Flatpak(app)=>{
                 let mut c=Command::new(&app.binary);
                 c.args(["run",&format!("--{}",app.installation),&format!("--arch={}",app.arch),&format!("--branch={}",app.branch),
@@ -105,6 +102,9 @@ impl ChromiumPipe {
                 c.args(["--command=sh",&app.app,"-c","exec \"$@\" 3<&0 4>&1 </dev/null >/dev/null","nexus-signin",&app.command]);c
             }
         };
+        // Vivaldi's extension-based UI can stall CDP attachment on first start.
+        // Use the same installed browser binary in its standard Chromium UI.
+        if browser.disables_vivaldi_ui() {command.arg("--disable-vivaldi");}
         command.env_clear().env("PATH", "/usr/bin:/bin").env("HOME", scratch)
             .env("TMPDIR", scratch)
             .env("XDG_CONFIG_HOME", scratch.join("config")).env("XDG_CACHE_HOME", scratch.join("cache"))
@@ -208,8 +208,8 @@ pub enum BrowserPipe {
 impl BrowserPipe {
     #[cfg(test)]
     pub fn spawn(scratch:&Path,display:&[(&str,&str)])->io::Result<Self>{
-        let path=crate::core_login_browser::test_browser().ok_or_else(fault)?;
-        Self::spawn_selected(scratch,display,&crate::core_login_browser::Launch::Native(path))
+        let browser=crate::core_login_browser::test_browser().ok_or_else(fault)?;
+        Self::spawn_selected(scratch,display,&browser)
     }
     pub(crate) fn spawn_selected(scratch:&Path,display:&[(&str,&str)],browser:&crate::core_login_browser::Launch)->io::Result<Self>{
         if browser.is_firefox(){crate::core_browser_firefox::FirefoxPipe::spawn(scratch,display,browser).map(Self::Firefox)}
@@ -298,5 +298,34 @@ mod tests {
         assert!(targets["targetInfos"].as_array().unwrap().iter().any(|target| target["type"] == "page" && target["url"] == "about:blank"));
         pipe.close().unwrap();
         println!("PASS: pinned browser answered CDP over inherited Rust pipes, showed only the blank test target, and exited cleanly.");
+    }
+
+    #[test]
+    #[ignore = "requires native Vivaldi in NEXUS_VIVALDI_BINARY, display and owned empty directory"]
+    fn actual_native_vivaldi_starts_private_signin_navigation() {
+        let binary = std::env::var_os("NEXUS_VIVALDI_BINARY").expect("explicit Vivaldi binary");
+        let scratch = std::env::var("NEXUS_PRIVATE_BROWSER_TEST_ROOT").unwrap();
+        let desktop: Vec<_> = ["DISPLAY","WAYLAND_DISPLAY","XAUTHORITY","XDG_RUNTIME_DIR","DBUS_SESSION_BUS_ADDRESS"]
+            .into_iter().filter_map(|key| std::env::var(key).ok().map(|value| (key.to_owned(),value))).collect();
+        let refs: Vec<_> = desktop.iter().map(|(k,v)| (k.as_str(), v.as_str())).collect();
+        let launch = crate::core_login_browser::Launch::Native { path: binary.into(), id: "vivaldi" };
+        let mut pipe = BrowserPipe::spawn_selected(Path::new(&scratch), &refs, &launch).unwrap();
+        let url = crate::core_auth_protocol::trusted_url("https://login.live.com/").unwrap();
+        let mut guard = crate::core_browser_navigation::DocumentGuard::attach(
+            &mut pipe, url.clone(), std::collections::BTreeMap::new()).unwrap();
+        pipe.send(Some(guard.session()), "Page.navigate", json!({"url": url.as_str()})).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut started = false;
+        while Instant::now() < deadline {
+            let message = pipe.read(deadline).unwrap();
+            if let Some((method, _)) = guard.action(&message).unwrap() {
+                assert_eq!(method, "Fetch.continueRequest");
+                started = true;
+                break;
+            }
+        }
+        assert!(started, "the Vivaldi private window did not start the Microsoft sign-in request");
+        pipe.close().unwrap();
+        println!("PASS: native Vivaldi answered CDP, attached to its private tab and started the Microsoft sign-in navigation before close.");
     }
 }
