@@ -5499,3 +5499,56 @@ fn transitions_pass_through_intermediate_frames_and_cut_under_reduced_motion() {
     assert_eq!(four.unwrap()-three.unwrap(),38,"centred strip grows by half a tab, and Chats moves one right");
     assert_eq!(tabs(&["friends","chats","profile"],"party"),(None,0));
 }
+
+#[test]
+fn store_card_artwork_grows_into_the_details_hero() {
+    use crate::generated::{CardZoom,CatalogCard,CatalogRow,Motion};
+    use slint::{LogicalPosition,ModelRc,VecModel,platform::{PointerEventButton::Left,WindowEvent}};
+    const W:usize=1280;
+    const H:usize=800;
+    let window=MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock=Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform{window:window.clone(),clock:clock.clone()})).unwrap();
+    let ui=crate::generated::App::new().unwrap();
+    ui.set_booting(false);window.set_size(PhysicalSize::new(W as u32,H as u32));ui.show().unwrap();
+    let solid=|r,g,b|{let mut image=slint::SharedPixelBuffer::<Rgb8Pixel>::new(64,64);image.make_mut_slice().fill(Rgb8Pixel{r,g,b});slint::Image::from_rgb8(image)};
+    ui.set_page("store".into());ui.set_store_featured_loading(false);
+    ui.set_store_rows(ModelRc::new(VecModel::from(vec![CatalogRow{cards:ModelRc::new(VecModel::from(vec![CatalogCard{product_id:"one".into(),title:"One".into(),art:solid(250,0,250),loaded:true,focus_id:3300,..Default::default()}])),..Default::default()}])));
+    let rect=Rc::new(Cell::new(None));let seen=rect.clone();
+    ui.global::<crate::generated::Focus>().on_publish(move|_,id,_,x,y,w,h,_|if id==3300{seen.set(Some((x+w/2.,y+h/3.)));});
+    let weak=ui.as_weak();
+    ui.on_intent(move|action,target,_|if action=="store-open"{let ui=weak.unwrap();ui.set_detail_view_key(target);ui.set_detail_title("One".into());ui.set_detail_open(true);});
+    let frame=|ms:u64|{
+        clock.set(clock.get()+Duration::from_millis(ms));slint::platform::update_timers_and_animations();
+        let mut pixels=vec![Rgb8Pixel::default();W*H];
+        window.request_redraw();window.draw_if_needed(|r|{r.render(&mut pixels,W);});
+        pixels
+    };
+    let settle=||{for _ in 0..6{frame(200);}frame(200)};
+    // Width of the card artwork on screen, whatever scrim darkens it.
+    let art=|pixels:&[Rgb8Pixel]|{
+        let columns=pixels.iter().enumerate().filter(|(_,p)|p.r>60&&p.r==p.b&&p.g<p.r/3).map(|(i,_)|i%W).collect::<std::collections::BTreeSet<_>>();
+        columns.len()
+    };
+    for (reduced,pad) in [(false,false),(false,true),(true,false)] {
+        ui.global::<Motion>().set_reduced(reduced);ui.set_pad(pad);ui.global::<crate::generated::Focus>().set_pad(pad);
+        ui.set_detail_hero_loaded(false);ui.set_detail_open(false);
+        let card=art(&settle());assert!(card>100,"the card shows its art: {card}");
+        let (x,y)=rect.get().unwrap();let position=LogicalPosition::new(x,y);
+        for event in [WindowEvent::PointerMoved{position},WindowEvent::PointerPressed{position,button:Left},WindowEvent::PointerReleased{position,button:Left}]{ui.window().dispatch_event(event);}
+        assert!(ui.get_detail_open());
+        let first=art(&frame(0));let middle=art(&frame(50));let landed=art(&settle());
+        if reduced {assert_eq!((first,middle),(landed,landed),"reduced motion cuts to the hero");}
+        else {
+            assert!(first.abs_diff(card)<=4,"starts on the card: {card} {first}");
+            assert!(first<middle&&middle<landed,"grows: {first} {middle} {landed}");
+        }
+        assert!(landed>900,"fills the banner while the hero loads: {landed}");
+        ui.set_detail_hero(solid(0,200,0));ui.set_detail_hero_loaded(true);
+        assert_eq!(art(&settle()),0,"the real hero replaces it");
+        assert!(!ui.global::<CardZoom>().get_armed());
+    }
+    // Opening a page without a card afterwards must not reuse the artwork.
+    ui.set_detail_hero_loaded(false);ui.set_detail_open(false);settle();
+    ui.set_detail_open(true);assert_eq!(art(&frame(0)),0);assert_eq!(art(&settle()),0);
+}

@@ -247,7 +247,7 @@ export component Sidebar inherits Rectangle {
                 for entry[i] in root.recents : recent := Rectangle {
                     y: i * 86px; height: 82px; width: parent.width; clip: true;
                     border-radius: 5px; background: recent-area.has-hover ? #30343a : transparent; animate background { duration: Motion.quick; easing: ease-out; }
-                    GameArt { x: 4px; y: 10px; width: 60px; height: 60px; source: entry.art; loaded: entry.loaded; fit: true; border-radius: 5px; }
+                    cover := GameArt { x: 4px; y: 10px; width: 60px; height: 60px; source: entry.art; loaded: entry.loaded; fit: true; border-radius: 5px; }
                     recent-title := Text {
                         x: 76px; y: 10px; width: parent.width - 80px; height: min(40px, self.preferred-height);
                         text: entry.title; color: Tokens.text; font-size: 14px; font-weight: 650;
@@ -258,7 +258,7 @@ export component Sidebar inherits Rectangle {
                         text: entry.detail; color: #b7bdc4; font-size: 12px; overflow: elide;
                     }
                     Ring { id: entry.focus-id; radius: 5px; }
-                    recent-area := TouchArea { clicked => { Focus.request(entry.focus-id, Kind.Button); root.recent-activated(entry.id); } }
+                    recent-area := TouchArea { clicked => { Focus.request(entry.focus-id, Kind.Button); cover.launch(); root.recent-activated(entry.id); } }
                 }
             }
         }
@@ -562,7 +562,7 @@ export component GlobalSearch inherits Rectangle {
                 height: 52px;
                 horizontal-stretch: 1.0;
                 background: result-area.has-hover ? #373b40 : transparent; animate background { duration: Motion.quick; easing: ease-out; }
-                GameArt { x: 6px; y: 6px; width: 40px; height: 40px; source: result.art; loaded: result.loaded; }
+                cover := GameArt { x: 6px; y: 6px; width: 40px; height: 40px; source: result.art; loaded: result.loaded; }
                 VerticalLayout {
                     x: 56px;
                     width: parent.width - 62px;
@@ -573,7 +573,7 @@ export component GlobalSearch inherits Rectangle {
                     Text { text: result.detail; color: Tokens.muted; font-size: 10px; overflow: elide; }
                 }
                 Ring {id:result.focus-id;radius:4px;enabled:root.open;}
-                result-area := TouchArea { clicked => {Focus.request(result.focus-id,Kind.Card);root.picked(result.id);} }
+                result-area := TouchArea { clicked => {Focus.request(result.focus-id,Kind.Card);cover.launch();root.picked(result.id);} }
             }
         }
         search-all := Rectangle {

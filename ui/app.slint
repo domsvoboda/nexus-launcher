@@ -28,7 +28,8 @@ import { SocialPerson, SocialConversation, SocialMessage, RuntimeInviteRow, Runt
 import { MenuItem as MenuItemRow, MenuEntry, CatalogCard } from "models.slint";
 import { NavRow, RecentRow, Notice, GameCard } from "models.slint";
 
-export { Tokens, Motion }
+import { CardZoom } from "components.slint";
+export { Tokens, Motion, CardZoom }
 export { Focus, LaunchToolFields, ControllerModeFieldData }
 export { NotesView, NotesRow, NotesFilter, NotesBlock } from "features/release-notes.slint";
 
@@ -882,6 +883,8 @@ export component App inherits Window {
 
     // One root FocusScope ancestors all interactive content so Escape and other
     // keys bubble up from any focused control, and forward-focus returns here.
+    // A card that did not lead to a details page must not animate the next one.
+    Timer { interval: 100ms; running: CardZoom.armed && !root.detail-open; triggered => { CardZoom.armed = false; } }
     shell := Rectangle {
         width: parent.width;
         height: parent.height;
@@ -1159,7 +1162,7 @@ export component App inherits Window {
                 }
 
                 if root.detail-open: GameDetailPage {
-                    x: self.travel * 32px;
+                    x: 0px;
                     pad: root.pad;
                     y: 0px;
                     width: parent.width;

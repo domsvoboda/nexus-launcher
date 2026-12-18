@@ -9,7 +9,7 @@ import { PadScrollHook, PadScrollLayer } from "../primitives.slint";
 import { ScrollView } from "std-widgets.slint";
 import { Tokens, Motion } from "../tokens.slint";
 import { DesktopSelect, PrimaryButton, SecondaryButton, IconButton, PageBackLink, FlatRefreshButton, TextAction, Ring, Kind, Focus, Spinner, ProgressBar, Entrance } from "../primitives.slint";
-import { GameArt, Pill } from "../components.slint";
+import { GameArt, Pill, CardZoom } from "../components.slint";
 import { GameCard, AchievementRow, GalleryThumb, FactRow } from "../models.slint";
 
 // One gallery thumbnail (`.gd-gallery button img`, zoom on hover).
@@ -250,11 +250,47 @@ component ActivityDatum inherits HorizontalLayout {
     Text { text: root.value; color: Tokens.text; font-size: 17px; font-weight: 650; vertical-alignment: center; overflow: elide; }
 }
 
-export component GameDetailPage inherits Entrance {
+export component GameDetailPage inherits Rectangle {
     in property <bool> narrow: false;
     in property <bool> pad: false;
     in property <string> view-key;
-    changed view-key => { page-scroll.content-y = 0px; root.launch-log-expanded = false; }
+    // Opened from a card, the page grows out of that card's artwork; opened any
+    // other way it slides in. The zoom holds no Rings, so the pad gets it too.
+    private property <bool> zooming: CardZoom.armed;
+    private property <int> zoom-seen: -1;
+    private property <bool> landed: !root.zooming || clock.remaining < 0.05;
+    init => { root.zoom-seen = CardZoom.sequence; }
+    clock := Entrance {
+        width: 0px; height: 0px;
+        view: root.view-key + "/" + CardZoom.sequence;
+        length: root.zooming ? Motion.zoom : Motion.enter;
+    }
+    Timer {
+        interval: 300ms;
+        running: root.zooming && root.landed && root.hero-loaded;
+        triggered => { CardZoom.armed = false; }
+    }
+    if root.zooming: Rectangle {
+        private property <float> left: clock.remaining;
+        private property <length> hero-x: hero-panel.absolute-position.x - root.absolute-position.x;
+        private property <length> hero-y: hero-panel.absolute-position.y - root.absolute-position.y;
+        x: self.hero-x + (CardZoom.x - root.absolute-position.x - self.hero-x) * self.left;
+        y: self.hero-y + (CardZoom.y - root.absolute-position.y - self.hero-y) * self.left;
+        width: hero-panel.width + (CardZoom.width - hero-panel.width) * self.left;
+        height: hero-panel.height + (CardZoom.height - hero-panel.height) * self.left;
+        clip: true;
+        opacity: root.landed && root.hero-loaded ? 0 : 1;
+        animate opacity { duration: Motion.enter; easing: ease-out; }
+        Image { width: parent.width; height: parent.height; source: CardZoom.art; image-fit: cover; }
+        // Keeps the title readable while the real hero is still loading.
+        Rectangle { opacity: 1 - parent.left; background: @linear-gradient(0deg, #0a0c10ec, #0a0c1000); }
+    }
+    changed view-key => {
+        // Another page opened without a card: its art must not be the last one's.
+        if CardZoom.sequence == root.zoom-seen { CardZoom.armed = false; }
+        root.zoom-seen = CardZoom.sequence;
+        page-scroll.content-y = 0px; root.launch-log-expanded = false;
+    }
     in property <string> back-label;
     in property <string> title;
     in property <string> publisher;
@@ -374,6 +410,8 @@ export component GameDetailPage inherits Entrance {
         : root.about-width >= 690px ? 3 : 2;
 
     page-scroll := ScrollView {
+        x: root.zooming ? 0px : clock.travel * 32px;
+        opacity: root.zooming ? clamp(1 - clock.remaining * 3, 0, 1) : 1 - clock.remaining;
         PadScrollHook { layer: PadScrollLayer.page; advance(delta) => { page-scroll.content-y = max(min(0px, page-scroll.visible-height - page-scroll.content-height), min(0px, page-scroll.content-y - delta)); } }
         width: parent.width;
         height: parent.height;
@@ -409,7 +447,7 @@ export component GameDetailPage inherits Entrance {
                 // flashing a different colored plate behind them.
                 Image {
                     x: 0px; y: 0px; width: parent.width; height: parent.height;
-                    source: root.hero; image-fit: fill; opacity: root.hero-loaded ? 1 : 0;
+                    source: root.hero; image-fit: fill; opacity: root.hero-loaded && root.landed ? 1 : 0;
                     animate opacity { duration: Motion.enter; easing: ease-out; }
                 }
                 hero-copy := VerticalLayout {

@@ -298,7 +298,7 @@ export component LibraryCard inherits Rectangle {
     horizontal-stretch: 1.0;
     vertical-stretch: 0.0;
 
-    GameArt { x: 1px; y: 1px; width: parent.width - 2px; height: parent.width - 2px; source: card.art; loaded: card.loaded; fit: card.fit; }
+    cover := GameArt { x: 1px; y: 1px; width: parent.width - 2px; height: parent.width - 2px; source: card.art; loaded: card.loaded; fit: card.fit; }
     Rectangle {
         visible: card.product && card.badge != "";
         x: 9px; y: 9px; width: card.badge == "PC" ? 26px : 80px; height: 18px;
@@ -321,7 +321,7 @@ export component LibraryCard inherits Rectangle {
         x: 0px; y: 0px;
         width: parent.width;
         height: card.product ? parent.height - 46px : parent.height;
-        clicked => { Focus.request(card.focus-id, Kind.Card); root.opened(); }
+        clicked => { Focus.request(card.focus-id, Kind.Card); cover.launch(); root.opened(); }
         pointer-event(event) => {
             if (!card.product && event.button == PointerEventButton.right && event.kind == PointerEventKind.up && self.has-hover) {
                 Focus.request(card.menu-id, Kind.Button);

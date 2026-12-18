@@ -25,7 +25,7 @@ export component StoreCard inherits Rectangle {
     horizontal-stretch: 1.0;
     vertical-stretch: 0.0;
 
-    GameArt { x: 1px; y: 1px; width: parent.width - 2px; height: parent.width - 2px; source: card.art; loaded: card.loaded; }
+    cover := GameArt { x: 1px; y: 1px; width: parent.width - 2px; height: parent.width - 2px; source: card.art; loaded: card.loaded; }
     Rectangle {
         visible: card.support != "";
         x: 9px; y: 9px; width: card.support == "PC" ? 26px : 80px; height: 18px;
@@ -54,7 +54,7 @@ export component StoreCard inherits Rectangle {
         enabled: root.card.action-enabled;
         busy: root.card.busy;
         focus-id: root.card.action-id;
-        clicked => { root.action(); }
+        clicked => { if !root.card.install-action { cover.launch(); } root.action(); }
     }
     cring := Ring { id: card.focus-id; radius: Tokens.card-radius; }
     hit := TouchArea {
@@ -62,7 +62,7 @@ export component StoreCard inherits Rectangle {
         y: 0px;
         width: parent.width;
         height: root.width + 70px;
-        clicked => { Focus.request(card.focus-id, Kind.Card); root.opened(); }
+        clicked => { Focus.request(card.focus-id, Kind.Card); cover.launch(); root.opened(); }
     }
 }
 
@@ -86,7 +86,7 @@ export component FeaturedTile inherits Rectangle {
     clip: true;
     property <bool> hovered: hit.has-hover;
 
-    GameArt { x: 0px; y: 0px; width: parent.width; height: parent.height; source: root.art; loaded: root.art-loaded; }
+    cover := GameArt { x: 0px; y: 0px; width: parent.width; height: parent.height; source: root.art; loaded: root.art-loaded; }
     Rectangle {
         x: 0px;
         y: parent.height * 0.25;
@@ -104,7 +104,7 @@ export component FeaturedTile inherits Rectangle {
         Text { text: root.subtitle; color: #e1e3e6; font-size: 11px; overflow: elide; }
     }
     fring := Ring { id: root.focus-id; radius: 7px; }
-    hit := TouchArea { clicked => { Focus.request(root.focus-id, Kind.Card); root.opened(); } }
+    hit := TouchArea { clicked => { Focus.request(root.focus-id, Kind.Card); cover.launch(); root.opened(); } }
 }
 
 export component StorePage inherits Entrance {

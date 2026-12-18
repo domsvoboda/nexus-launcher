@@ -2,6 +2,26 @@
 
 import { Tokens, Motion } from "tokens.slint";
 
+// The artwork a details page grows out of. A card launches it just before it
+// opens the page; the page disarms it once its own hero has taken over.
+export global CardZoom {
+    in-out property <bool> armed: false;
+    in-out property <int> sequence: 0;
+    out property <image> art;
+    out property <length> x;
+    out property <length> y;
+    out property <length> width;
+    out property <length> height;
+    public function launch(art: image, loaded: bool, x: length, y: length, width: length, height: length) {
+        self.armed = loaded;
+        if loaded {
+            self.art = art;
+            self.x = x; self.y = y; self.width = width; self.height = height;
+            self.sequence += 1;
+        }
+    }
+}
+
 // Cover/hero art with the source object-fit rules and a real placeholder icon
 // when the artwork is absent (never generated or fictional art).
 export component GameArt inherits Rectangle {
@@ -10,6 +30,9 @@ export component GameArt inherits Rectangle {
     in property <bool> fit; // true = object-fit: contain (local logo)
     background: Tokens.placeholder-background;
     clip: true;
+    public function launch() {
+        CardZoom.launch(root.source, root.loaded, root.absolute-position.x, root.absolute-position.y, root.width, root.height);
+    }
     Image {
         visible: loaded;
         opacity: loaded ? 1 : 0;

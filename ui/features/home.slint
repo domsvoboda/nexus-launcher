@@ -2,7 +2,7 @@ import { PadScrollHook, PadScrollLayer } from "../primitives.slint";
 // Home uses horizontal shelves, not a width-dependent grid of cropped heroes.
 import { Tokens, Motion } from "../tokens.slint";
 import { PrimaryButton, SecondaryButton, Ring, Kind, Focus, Spinner, Entrance } from "../primitives.slint";
-import { GameArt } from "../components.slint";
+import { GameArt, CardZoom } from "../components.slint";
 import { GameCard } from "../models.slint";
 
 component ShelfCard inherits Rectangle {
@@ -16,7 +16,7 @@ component ShelfCard inherits Rectangle {
     changed hovered => { root.hover(root.hovered); }
     height: self.width + 60px;
     background: transparent;
-    GameArt {
+    cover := GameArt {
         y: hit.has-hover ? 0px : 3px;
         width: parent.width; height: parent.width;
         source: root.card.art; loaded: root.card.loaded; fit: true;
@@ -34,7 +34,7 @@ component ShelfCard inherits Rectangle {
     card-title := Text { y: parent.width + 14px; width: parent.width; height: 20px; text: root.card.title; color: Tokens.text; font-size: 14px; font-weight: 650; wrap: no-wrap; vertical-alignment: center; overflow: elide; }
     if root.card.subtitle != "": Text { y: card-title.y + card-title.height + 4px; width: parent.width; height: 18px; text: root.card.subtitle; color: #a9aeb5; font-size: 12px; overflow: elide; }
     Ring { y: 3px; width: parent.width; height: parent.width; id: root.card.focus-id; enabled: root.focus-eligible; radius: 7px; }
-    hit := TouchArea { clicked => { Focus.request(root.card.focus-id, Kind.Card); root.clicked(); } }
+    hit := TouchArea { clicked => { Focus.request(root.card.focus-id, Kind.Card); cover.launch(); root.clicked(); } }
 }
 
 component Shelf inherits Rectangle {
@@ -244,7 +244,7 @@ export component HomePage inherits Entrance {
                             background: @linear-gradient(0deg, #0a0c10ec, #0a0c1000);
                         }
                         Ring { id: root.secondary-button-id; radius: 9px; inset: true; }
-                         TouchArea { clicked => { Focus.request(root.secondary-button-id,Kind.Card); root.featured-opened(featured-action); } }
+                         TouchArea { clicked => { Focus.request(root.secondary-button-id,Kind.Card); CardZoom.launch(root.featured-card.art, root.featured-card.loaded, self.absolute-position.x, self.absolute-position.y, self.width, self.height); root.featured-opened(featured-action); } }
                         VerticalLayout {
                             x: 24px; y: 24px; width: parent.width - 48px; height: parent.height - 48px; spacing: 10px;
                             Rectangle { vertical-stretch: 1.0; }
@@ -270,12 +270,12 @@ export component HomePage inherits Entrance {
                         x: tiles.lead-width + tiles.gap; y: (i - 1) * (tiles.small-height + tiles.gap);
                         width: max(0px, parent.width - self.x); height: tiles.small-height;
                         background: #161a20; border-radius: 8px; clip: true;
-                        GameArt { width: parent.width; height: parent.height; source: card.art; loaded: card.loaded; fit: card.fit; }
+                        cover := GameArt { width: parent.width; height: parent.height; source: card.art; loaded: card.loaded; fit: card.fit; }
                         Rectangle { x: 0px; y: parent.height * 0.55; width: parent.width; height: parent.height - self.y; background: @linear-gradient(0deg,#101215ed,transparent); }
                         Text { x: 14px; y: parent.height - (card.subtitle == "" ? 35px : 50px); width: parent.width - 28px; height: 22px; text: card.title; color: Tokens.text; font-size: 14px; font-weight: 650; overflow: elide; }
                         if card.subtitle != "": Text { x: 14px; y: parent.height - 26px; width: parent.width - 28px; height: 16px; text: card.subtitle; color: Tokens.muted; font-size: 11px; overflow: elide; }
                         Ring { id: card.focus-id; enabled: parent.visible; radius: 8px; }
-                        TouchArea { clicked => { Focus.request(card.focus-id, Kind.Card); root.open-game(card.key); } }
+                        TouchArea { clicked => { Focus.request(card.focus-id, Kind.Card); cover.launch(); root.open-game(card.key); } }
                     }
                     if !root.has-featured: VerticalLayout {
                         x: 4px; y: 16px; spacing: 12px;
