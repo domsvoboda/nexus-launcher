@@ -117,6 +117,33 @@ pub fn interface_languages() -> Vec<&'static str> {
     names
 }
 
+pub(crate) fn resolve_local(preference: Option<&str>) -> String {
+    // Keep the frontend and Core on the same locale, including System default.
+    let mut system = Vec::new();
+    if preference.is_none_or(|value| value == "system" || canonical(value).is_none()) {
+        for key in ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Ok(value) = std::env::var(key) {
+                for part in value.split(':') {
+                    let code = part.split(['.', '@']).next().unwrap_or("").replace('_', "-");
+                    if !code.is_empty() && !system.contains(&code) {
+                        system.push(code);
+                    }
+                }
+            }
+        }
+    }
+    resolve(preference, &system)
+}
+
+pub(crate) const CORE_SYSTEM_LANGUAGE: &str = "NEXUS_CORE_SYSTEM_LANGUAGE";
+
+pub(crate) fn resolve_core(preference: Option<&str>) -> String {
+    match std::env::var(CORE_SYSTEM_LANGUAGE) {
+        Ok(system) => resolve(preference, &[system]),
+        Err(_) => resolve_local(preference),
+    }
+}
+
 /// Resolves a `settings.interfaceLanguage` preference against the system
 /// locales. Mirrors `resolveInterfaceLanguage` (exact locale, Chinese by
 /// script, then progressive truncation), with English as the final fallback.

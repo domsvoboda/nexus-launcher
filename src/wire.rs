@@ -196,6 +196,7 @@ pub fn spawn_core(profile: &Path) -> Result<(Arc<Wire>, Child), WireError> {
     if let Some(market) = host_catalog_market() {
         command.env("NEXUS_CORE_LOCALE_MARKET", market);
     }
+    command.env(crate::i18n::CORE_SYSTEM_LANGUAGE, crate::i18n::resolve_local(None));
     crate::core_play::forward_configuration(&mut command);
     crate::core_login::forward_display(&mut command);
     crate::app_paths::forward_core(&mut command);
