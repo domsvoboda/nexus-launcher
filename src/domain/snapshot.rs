@@ -218,6 +218,7 @@ pub struct DownloadVm {
     pub network_bytes: Option<f64>,
     pub transfer_rate: Option<String>,
     pub bytes_per_second: Option<f64>,
+    pub eta_bytes_per_second: Option<f64>,
     pub cover_url: Option<String>,
     pub phase: String,
     pub log: Vec<String>,
@@ -262,6 +263,7 @@ impl DownloadVm {
             network_bytes: value.number("networkBytes"),
             transfer_rate: value.text("transferRate").map(str::to_string),
             bytes_per_second:value.number("bytesPerSecond").filter(|n|n.fract()==0.0&&(1.0..=9_007_199_254_740_991.0).contains(n)),
+            eta_bytes_per_second: value.number("etaBytesPerSecond").filter(|n| n.is_finite() && *n > 0.0),
             cover_url: value.text("coverUrl").map(str::to_string),
             phase: value.string("phase"),
             log: value.items("log").iter().rev().take(128).rev().filter_map(Json::as_str)

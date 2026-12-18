@@ -1,9 +1,11 @@
 //! Observe native installer progress, acknowledge controls and settle one transfer.
 #![allow(dead_code)] // The framed Core queue is the next consumer of this supervisor.
 
+use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::os::{fd::AsRawFd, unix::process::{CommandExt, ExitStatusExt}};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use nix::fcntl::{fcntl, FcntlArg, OFlag};
 use serde_json::{json, Value};
@@ -14,6 +16,55 @@ use crate::core_install_state::{FinalizationFailure, Receipt};
 
 const PREFIX: &[u8] = b"NEXUS_PROGRESS ";
 const MAX_LINE: usize = 4096;
+const ETA_SAMPLE: Duration = Duration::from_secs(1);
+const ETA_WARMUP: Duration = Duration::from_secs(5);
+const ETA_WINDOW: Duration = Duration::from_secs(30);
+const ETA_STALL: Duration = Duration::from_secs(8);
+
+#[derive(Default)]
+struct DownloadEta {
+    samples: VecDeque<(Instant, u64)>,
+    last_advance: Option<Instant>,
+}
+
+impl DownloadEta {
+    fn observe(&mut self, now: Instant, completed: u64, advanced: bool) {
+        if advanced || self.last_advance.is_none() {
+            self.last_advance = Some(now);
+        }
+        if let Some((at, bytes)) = self.samples.back_mut() {
+            // Progress records drained in the same poll share a timestamp.
+            if now == *at {
+                *bytes = completed;
+            }
+            if now - *at < ETA_SAMPLE {
+                return;
+            }
+        }
+        // Keep one anchor at or just before the edge of the rolling window.
+        while self.samples.get(1).is_some_and(|(at, _)| now - *at >= ETA_WINDOW) {
+            self.samples.pop_front();
+        }
+        self.samples.push_back((now, completed));
+    }
+
+    fn rate(&self) -> Option<f64> {
+        let (start, before) = self.samples.front()?;
+        let (end, after) = self.samples.back()?;
+        let elapsed = *end - *start;
+        (elapsed >= ETA_WARMUP && after > before)
+            .then(|| (after - before) as f64 / elapsed.as_secs_f64())
+    }
+
+    fn expire(&mut self, now: Instant) -> bool {
+        if !self.last_advance.is_some_and(|at| now - at >= ETA_STALL) {
+            return false;
+        }
+        let was_visible = self.rate().is_some();
+        *self = Self::default();
+        was_visible
+    }
+}
 
 #[derive(Default)]
 struct Stream {
@@ -21,10 +72,11 @@ struct Stream {
     last: Option<Value>,
     terminal: bool,
     reached_finalization: bool,
+    eta: DownloadEta,
 }
 
 impl Stream {
-    fn accept(&mut self, bytes: &[u8]) -> io::Result<bool> {
+    fn accept(&mut self, bytes: &[u8], now: Instant) -> io::Result<bool> {
         let mut changed = false;
         for &byte in bytes {
             if byte != b'\n' {
@@ -46,6 +98,21 @@ impl Stream {
                 }
                 self.terminal = matches!(phase,"complete"|"failed");
                 self.reached_finalization |= matches!(phase, "finalizing" | "complete");
+                let completed = value["completedBytes"].as_u64().unwrap();
+                let previous = self.last.as_ref().and_then(|frame| frame["completedBytes"].as_u64());
+                let total = value["totalBytes"].as_u64();
+                if phase != "downloading" || value["paused"] == true || !total.is_some_and(|n| completed < n) {
+                    self.eta = DownloadEta::default();
+                } else {
+                    if self.last.as_ref().is_some_and(|frame| frame["totalBytes"].as_u64() != total)
+                        || previous.is_some_and(|n| completed < n)
+                    {
+                        self.eta = DownloadEta::default();
+                    }
+                    // CLI rate samples can be only 200 ms long. Base the ETA on
+                    // completed work over wall time instead of the latest burst.
+                    self.eta.observe(now, completed, previous.is_some_and(|n| completed > n));
+                }
                 self.last = Some(value);
                 changed = true;
             }
@@ -71,8 +138,9 @@ impl Stream {
             .map(|n| (100.0 * completed as f64 / n as f64).min(99.9)).into();
         row["networkBytes"] = counter("networkBytes").into();
         row["reusedBytes"] = counter("reusedBytes").into();
-        row["bytesPerSecond"] = (allow_live_rate && self.phase() == "downloading" && !self.paused() && !self.terminal)
-            .then(|| counter("bytesPerSecond").filter(|n| *n > 0)).flatten().into();
+        let live = allow_live_rate && self.phase() == "downloading" && !self.paused() && !self.terminal;
+        row["bytesPerSecond"] = live.then(|| counter("bytesPerSecond").filter(|n| *n > 0)).flatten().into();
+        row["etaBytesPerSecond"] = live.then(|| self.eta.rate()).flatten().into();
         row["transferRate"] = Value::Null;
     }
 
@@ -198,13 +266,15 @@ impl<'a> Job<'a> {
 
     pub(crate) fn poll(&mut self) -> io::Result<Progress> {
         self.scan_stderr();
-        let mut changed = false;
+        let now = Instant::now();
+        // A stalled backend may send no new frames. Publish the ETA clearing once.
+        let mut changed = !self.cancelled && self.stream.eta.expire(now);
         if let Some(output) = self.output.as_mut() {
             let mut chunk = [0;8192];
             for _ in 0..8 {
                 match output.read(&mut chunk) {
                     Ok(0) => { self.output.take(); break; }
-                    Ok(n) if !self.cancelled => { changed |= self.stream.accept(&chunk[..n])?; }
+                    Ok(n) if !self.cancelled => { changed |= self.stream.accept(&chunk[..n], now)?; }
                     Ok(_) => (),
                     Err(e) if e.kind()==io::ErrorKind::WouldBlock => break,
                     Err(e) if e.kind()==io::ErrorKind::Interrupted => continue,
@@ -252,10 +322,15 @@ impl Drop for Job<'_> {
 }
 
 #[cfg(test)]
-pub(crate) fn fixture_download_telemetry(row:&mut Value,frame:&Value,live:bool){
+pub(crate) fn fixture_download_telemetry(row: &mut Value, frames: &[(u64, &Value)], live: bool) {
     let mut stream=Stream::default();
-    let message=format!("NEXUS_PROGRESS {frame}\n");
-    assert!(stream.accept(message.as_bytes()).unwrap());
+    let start = Instant::now();
+    for (seconds, frame) in frames {
+        let message = format!("NEXUS_PROGRESS {frame}\n");
+        let now = start + Duration::from_secs(*seconds);
+        stream.eta.expire(now);
+        assert!(stream.accept(message.as_bytes(), now).unwrap());
+    }
     stream.project_telemetry(row,live);
 }
 
@@ -312,28 +387,91 @@ mod tests {
     fn download_telemetry_only_shows_measured_rate_and_fresh_optional_counters() {
         let mut row=json!({"progress":75,"transferRate":"legacy"});
         let mut frame=json!({"schema":1,"event":"progress","sequence":1,"phase":"downloading","paused":false,"canPause":true,"completedBytes":8,"totalBytes":16,"bytesPerSecond":4,"networkBytes":3,"reusedBytes":5});
-        fixture_download_telemetry(&mut row,&frame,true);
-        assert_eq!(row,json!({"progress":50.0,"transferRate":null,"totalBytes":16,"downloadedBytes":8,"bytesPerSecond":4,"networkBytes":3,"reusedBytes":5}));
-        frame["paused"]=true.into();fixture_download_telemetry(&mut row,&frame,true);
+        fixture_download_telemetry(&mut row,&[(0,&frame)],true);
+        assert_eq!(row,json!({"progress":50.0,"transferRate":null,"totalBytes":16,"downloadedBytes":8,"bytesPerSecond":4,"etaBytesPerSecond":null,"networkBytes":3,"reusedBytes":5}));
+        frame["paused"]=true.into();fixture_download_telemetry(&mut row,&[(0,&frame)],true);
         assert!(row["bytesPerSecond"].is_null());assert_eq!(row["networkBytes"],3);
         frame["paused"]=false.into();frame["totalBytes"]=Value::Null;
         frame["networkBytes"]="bad".into();frame["reusedBytes"]=(1_u64<<53).into();
-        fixture_download_telemetry(&mut row,&frame,true);
+        fixture_download_telemetry(&mut row,&[(0,&frame)],true);
         assert!(row["progress"].is_null()&&row["totalBytes"].is_null());assert!(row["networkBytes"].is_null()&&row["reusedBytes"].is_null());assert_eq!(row["bytesPerSecond"],4);
         for phase in ["metadata","finalizing","complete","failed"] {
-            frame["phase"]=phase.into();fixture_download_telemetry(&mut row,&frame,true);assert!(row["bytesPerSecond"].is_null());
+            frame["phase"]=phase.into();fixture_download_telemetry(&mut row,&[(0,&frame)],true);assert!(row["bytesPerSecond"].is_null());
         }
-        frame["phase"]="downloading".into();fixture_download_telemetry(&mut row,&frame,false);assert!(row["bytesPerSecond"].is_null());
+        frame["phase"]="downloading".into();fixture_download_telemetry(&mut row,&[(0,&frame)],false);assert!(row["bytesPerSecond"].is_null());
+    }
+
+    #[test]
+    fn download_eta_averages_bursts_and_adapts_to_a_sustained_slowdown() {
+        let start = Instant::now();
+        let mut eta = DownloadEta::default();
+        let baseline = 10_000_000; // Already on disk before the resumed transfer.
+        for sec in 0..=60 {
+            let completed = baseline + (sec / 2) * 2_000; // One burst every two seconds.
+            eta.observe(start + Duration::from_secs(sec), completed, sec > 0 && sec % 2 == 0);
+            match sec {
+                0..=4 => assert!(eta.rate().is_none()),
+                5 => assert_eq!(eta.rate(), Some(800.0)),
+                30..=60 => assert_eq!(eta.rate(), Some(1_000.0)),
+                _ => (),
+            }
+        }
+        let completed = baseline + 60_000;
+        // A genuine change converges in one window rather than waiting on the
+        // average since the beginning of the transfer.
+        for sec in 61..=90 {
+            eta.observe(start + Duration::from_secs(sec), completed + (sec - 60) * 200, true);
+            if sec == 66 {
+                assert_eq!(eta.rate(), Some(840.0));
+            }
+        }
+        assert_eq!(eta.rate(), Some(200.0));
+        assert!(eta.samples.len() <= 31);
+        assert!(!eta.expire(start + Duration::from_secs(97)));
+        assert!(eta.expire(start + Duration::from_secs(98)));
+        assert!(eta.rate().is_none());
+        assert!(!eta.expire(start + Duration::from_secs(99)));
+    }
+
+    #[test]
+    fn download_eta_resets_at_transfer_boundaries_and_hides_when_not_live() {
+        let mut row = json!({});
+        let first = json!({"schema":1,"event":"progress","sequence":1,"phase":"downloading","paused":false,"canPause":true,"completedBytes":1000,"totalBytes":4000,"bytesPerSecond":200});
+        let mut second = first.clone();
+        second["sequence"] = 2.into();
+        second["completedBytes"] = 2000.into();
+        fixture_download_telemetry(&mut row, &[(0, &first), (5, &second)], true);
+        assert_eq!(row["etaBytesPerSecond"], 200.0);
+        fixture_download_telemetry(&mut row, &[(0, &first), (5, &second)], false);
+        assert!(row["etaBytesPerSecond"].is_null());
+
+        for (field, value) in [
+            ("paused", json!(true)), ("phase", json!("metadata")), ("phase", json!("finalizing")),
+            ("totalBytes", Value::Null), ("totalBytes", json!(3000)),
+            ("completedBytes", json!(1000)), ("completedBytes", json!(4000)),
+        ] {
+            let mut boundary = second.clone();
+            boundary["sequence"] = 3.into();
+            boundary[field] = value;
+            let mut resumed = second.clone();
+            resumed["sequence"] = 4.into();
+            resumed["completedBytes"] = 2200.into();
+            fixture_download_telemetry(&mut row, &[(0, &first), (5, &second), (6, &boundary)], true);
+            assert!(row["etaBytesPerSecond"].is_null(), "{boundary}");
+            fixture_download_telemetry(&mut row, &[(0, &first), (5, &second), (6, &boundary), (7, &resumed)], true);
+            assert!(row["etaBytesPerSecond"].is_null(), "{boundary}");
+        }
     }
 
     #[test]
     fn progress_buffers_fragments_and_rejects_duplicate_sequence() {
         let mut stream=Stream::default();
         let frame=b"NEXUS_PROGRESS {\"schema\":1,\"event\":\"progress\",\"sequence\":1,\"phase\":\"downloading\",\"paused\":false,\"canPause\":true,\"completedBytes\":8,\"totalBytes\":16,\"bytesPerSecond\":4}\n";
-        assert!(!stream.accept(&frame[..42]).unwrap());
-        assert!(stream.accept(&frame[42..]).unwrap());
+        let now = Instant::now();
+        assert!(!stream.accept(&frame[..42], now).unwrap());
+        assert!(stream.accept(&frame[42..], now).unwrap());
         assert!(stream.can_pause());
-        assert!(stream.accept(frame).is_err());
+        assert!(stream.accept(frame, now).is_err());
     }
 
     #[test]

@@ -5125,9 +5125,10 @@ fn download_telemetry_compiled_queue_shows_rate_breakdown_and_eta_only_when_know
     slint::platform::set_platform(Box::new(ScenePlatform{window:window.clone(),clock})).unwrap();
     let ui=crate::generated::App::new().unwrap();window.set_size(PhysicalSize::new(1280,800));ui.show().unwrap();
     let mut ctrl=Controller::new(crate::i18n::Lang::new("en"));ctrl.page="downloads".into();
-    let row=|ctrl:&mut Controller,frame:&Value,status:&str|{
+    let row=|ctrl:&mut Controller,frames:&[(u64,&Value)],status:&str|{
+        let frame = frames.last().unwrap().1;
         let mut transfer=json!({"id":"inert","title":"Inert telemetry","status":status,"phase":frame["phase"]});
-        crate::core_install_job::fixture_download_telemetry(&mut transfer,frame,status=="running");
+        crate::core_install_job::fixture_download_telemetry(&mut transfer,frames,status=="running");
         let input=json!({"settings":{"firstRunCompleted":true},"downloads":[transfer]});
         let frame=json!({"v":crate::wire::VERSION,"kind":"event","seq":1,"target":"main","name":"snapshot","data":input});
         let wire=crate::wire::encode_frame(&frame,1024*1024).unwrap();
@@ -5135,14 +5136,24 @@ fn download_telemetry_compiled_queue_shows_rate_breakdown_and_eta_only_when_know
         ctrl.apply_snapshot(&ui,&snapshot["data"]);
         ui.get_queue_rows().row_data(0).unwrap()
     };
-    let mut frame=json!({"schema":1,"event":"progress","phase":"downloading","sequence":1,"completedBytes":2097152,"totalBytes":10485760,"bytesPerSecond":1048576,"reusedBytes":1048576,"networkBytes":1048576,"paused":false,"canPause":true});
-    let active=row(&mut ctrl,&frame,"running");
-    assert_eq!(active.percent,"20%");assert!(active.status.contains("1.00 MiB/s"),"{}",active.status);
+    let first=json!({"schema":1,"event":"progress","phase":"downloading","sequence":1,"completedBytes":2097152,"totalBytes":15728640,"bytesPerSecond":1048576,"reusedBytes":1048576,"networkBytes":1048576,"paused":false,"canPause":true});
+    let warmup=row(&mut ctrl,&[(0,&first)],"running");
+    assert!(warmup.status.contains("1.00 MiB/s"));assert!(!warmup.status.contains("left"));
+
+    let mut frame=first.clone();
+    frame["sequence"]=2.into();frame["completedBytes"]=7340032.into();frame["bytesPerSecond"]=104857600.into();
+    let active=row(&mut ctrl,&[(0,&first),(5,&frame)],"running");
+    assert_eq!(active.percent,"47%");assert!(active.status.contains("100.00 MiB/s"),"{}",active.status);
     assert!(active.status.contains("~8s left"),"{}",active.status);assert!(active.status.contains("reused locally"));
-    frame["totalBytes"]=Value::Null;frame["networkBytes"]=Value::Null;frame["bytesPerSecond"]=32.into();
-    let unknown=row(&mut ctrl,&frame,"running");assert!(unknown.indeterminate);assert!(unknown.status.contains("32 B/s"));assert!(!unknown.status.contains("left"));assert!(!unknown.status.contains("0 B downloaded"));
-    frame["paused"]=true.into();let paused=row(&mut ctrl,&frame,"paused");assert!(paused.status.starts_with("Paused"));assert!(!paused.status.contains("/s"));
-    frame["phase"]="complete".into();frame["paused"]=false.into();let complete=row(&mut ctrl,&frame,"completed");assert_eq!(complete.percent,"100%");assert!(!complete.status.contains("/s"));
+    frame["bytesPerSecond"]=0.into();
+    let quiet=row(&mut ctrl,&[(0,&first),(5,&frame)],"running");
+    assert!(quiet.status.contains("~8s left"));assert!(!quiet.status.contains("/s"));
+
+    let active_frame=frame.clone();
+    frame["sequence"]=3.into();frame["totalBytes"]=Value::Null;frame["networkBytes"]=Value::Null;frame["bytesPerSecond"]=32.into();
+    let unknown=row(&mut ctrl,&[(0,&first),(5,&active_frame),(6,&frame)],"running");assert!(unknown.indeterminate);assert!(unknown.status.contains("32 B/s"));assert!(!unknown.status.contains("left"));assert!(!unknown.status.contains("0 B downloaded"));
+    frame["paused"]=true.into();let paused=row(&mut ctrl,&[(0,&first),(5,&active_frame),(6,&frame)],"paused");assert!(paused.status.starts_with("Paused"));assert!(!paused.status.contains("/s") && !paused.status.contains("left"));
+    frame["phase"]="complete".into();frame["paused"]=false.into();let complete=row(&mut ctrl,&[(0,&first),(5,&active_frame),(6,&frame)],"completed");assert_eq!(complete.percent,"100%");assert!(!complete.status.contains("/s") && !complete.status.contains("left"));
 }
 
 #[test]

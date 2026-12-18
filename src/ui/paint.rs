@@ -1656,9 +1656,16 @@ fn paint_queue(ctrl: &mut Controller, ui: &App) {
             let display=measured.map(|n|if n<1024.0 {format!("{n:.0} B/s")} else if n<1024.0*1024.0 {format!("{:.2} KiB/s",n/1024.0)}else{format!("{:.2} MiB/s",n/1048576.0)}).or_else(||task.transfer_rate.clone());
             if let Some(rate)=display {
                 phase.push_str(&format!(" · {rate}"));
-                let eta=if let Some(bytes)=measured {snapshot::estimate_time_remaining_bytes(bytes,task.downloaded_bytes,task.total_bytes)}
-                    else{snapshot::estimate_time_remaining(Some(&rate),task.downloaded_bytes,task.total_bytes)};
-                if let Some(eta)=eta{phase.push_str(&format!(" · {}",localized_eta(&t,&eta)));}
+            }
+            let eta = if let Some(rate) = task.eta_bytes_per_second {
+                snapshot::estimate_time_remaining_bytes(rate, task.downloaded_bytes, task.total_bytes)
+            } else if measured.is_none() {
+                snapshot::estimate_time_remaining(task.transfer_rate.as_deref(), task.downloaded_bytes, task.total_bytes)
+            } else {
+                None
+            };
+            if let Some(eta) = eta {
+                phase.push_str(&format!(" · {}", localized_eta(&t, &eta)));
             }
         }
         let expanded = ctrl.expanded_download.as_deref() == Some(task.id.as_str());
