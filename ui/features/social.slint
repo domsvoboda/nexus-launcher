@@ -28,6 +28,7 @@ export component SocialTabs inherits Rectangle {
     height: 66px;
     background: Tokens.social-app;
     property <int> current: 0;
+    property <bool> any-chosen: false;
     strip := HorizontalLayout {
         x: (parent.width - self.preferred-width) / 2;
         y: 6px;
@@ -35,8 +36,12 @@ export component SocialTabs inherits Rectangle {
         spacing: root.own-profile ? 8px : 16px;
         for tab[i] in root.tabs : button := Rectangle {
             property <bool> chosen: tab.selected;
-            init => { if self.chosen { root.current = i; } }
-            changed chosen => { if self.chosen { root.current = i; } }
+            function track() {
+                if self.chosen { root.current = i; root.any-chosen = true; }
+                else if root.current == i { root.any-chosen = false; }
+            }
+            init => { self.track(); }
+            changed chosen => { self.track(); }
             width: 60px;
             height: 60px;
             border-radius: 4px;
@@ -65,7 +70,7 @@ export component SocialTabs inherits Rectangle {
     Rectangle {
         private property <length> offset: root.current * (60px + strip.spacing);
         animate offset { duration: Motion.enter; easing: ease-out; }
-        visible: root.tabs.length > 0;
+        visible: root.any-chosen;
         x: strip.x + self.offset;
         y: 62px; width: 60px; height: 4px; border-radius: 4px;
         background: Tokens.social-accent;

@@ -5488,4 +5488,14 @@ fn transitions_pass_through_intermediate_frames_and_cut_under_reduced_motion() {
     ui.set_social_open(false);settle();let pointer={ui.set_social_open(true);settle()};
     ui.set_social_open(false);pad(true);settle();ui.set_social_open(true);settle();
     pad(false);assert_eq!(differing(&settle(),&pointer),0);
+    // The Social underline follows its tab when rows shift, and leaves with it.
+    let tabs=|keys:&[&str],chosen:&str|{
+        ui.set_social_tabs(ModelRc::new(VecModel::from(keys.iter().enumerate().map(|(i,key)|crate::generated::SocialTab{key:(*key).into(),selected:*key==chosen,focus_id:9500+i as i32,..Default::default()}).collect::<Vec<_>>())));
+        let lit=settle().iter().enumerate().filter(|(_,p)|(p.r,p.g,p.b)==(0,0xcc,0x6a)).map(|(i,_)|i%W).collect::<std::collections::BTreeSet<_>>();
+        (lit.first().copied(),lit.len())
+    };
+    let (three,width)=tabs(&["friends","chats","profile"],"chats");assert!((56..=60).contains(&width),"{width}");
+    let (four,_)=tabs(&["party","friends","chats","profile"],"chats");
+    assert_eq!(four.unwrap()-three.unwrap(),38,"centred strip grows by half a tab, and Chats moves one right");
+    assert_eq!(tabs(&["friends","chats","profile"],"party"),(None,0));
 }
