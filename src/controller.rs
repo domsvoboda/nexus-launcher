@@ -3438,7 +3438,7 @@ impl Controller {
     fn apply_language(&mut self) {
         let settings = SettingsVm::from_json(&self.snapshot);
         self.language_preference = settings.interface_language.clone();
-        let resolved = crate::i18n::resolve(Some(&settings.interface_language), &[]);
+        let resolved = crate::i18n::resolve_local(Some(&settings.interface_language));
         self.lang = Lang::new(&resolved);
     }
 

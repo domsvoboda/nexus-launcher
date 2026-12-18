@@ -233,7 +233,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             crate::native_instance::Instance::Secondary=>return Ok(()),
         }
     };
-    let language = Lang::new(&crate::i18n::resolve(None, &system_languages()));
+    let language = Lang::new(&crate::i18n::resolve_local(None));
     #[cfg(debug_assertions)]
     let probe = std::env::var("NEXUS_SLINT_INSTALL_PROBE").ok().filter(|id| crate::core_entitlements::product_id(id));
     let ui = match App::new() {
@@ -924,22 +924,6 @@ fn save_snapshot(ui: &App, path: &Path) {
         }
         Err(error) => eprintln!("[nexus] take_snapshot failed: {error}"),
     }
-}
-
-fn system_languages() -> Vec<String> {
-    // navigator.languages equivalent: the locale environment, primary first.
-    let mut out = Vec::new();
-    for key in ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(value) = std::env::var(key) {
-            for part in value.split(':') {
-                let code = part.split(['.', '@']).next().unwrap_or("").replace('_', "-");
-                if !code.is_empty() && !out.contains(&code) {
-                    out.push(code);
-                }
-            }
-        }
-    }
-    out
 }
 
 fn wire_host_callbacks(ui: &App, host: &Rc<Host>) {
