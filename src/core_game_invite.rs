@@ -15,7 +15,7 @@ use subtle::ConstantTimeEq;
 
 #[path = "core_game_invite_incoming.rs"]
 mod incoming;
-pub(crate) use incoming::{mailbox_previews, valid_id};
+pub(crate) use incoming::{mailbox_previews, valid_id, RecentAccepts};
 use incoming::{wall_millis, Incoming};
 #[path = "core_game_invite_picker.rs"]
 mod picker;
@@ -584,11 +584,19 @@ pub(crate) struct Bridge {
     worker: Option<JoinHandle<()>>,
 }
 impl Bridge {
+    #[cfg(test)]
     pub(crate) fn start(title: u32, log: Option<File>) -> io::Result<Self> {
-        // Presence failure must not disable invitations or hold up game start.
-        Self::start_with_presence(title, presence::Publisher::start(log).ok())
+        Self::start_with_recent(title, log, RecentAccepts::default())
     }
+    #[cfg(test)]
     fn start_with_presence(title: u32, publisher: Option<presence::Publisher>) -> io::Result<Self> {
+        Self::start_session(title, publisher, RecentAccepts::default())
+    }
+    pub(crate) fn start_with_recent(title: u32, log: Option<File>, recent: RecentAccepts) -> io::Result<Self> {
+        // Presence failure must not disable invitations or hold up game start.
+        Self::start_session(title, presence::Publisher::start(log).ok(), recent)
+    }
+    fn start_session(title: u32, publisher: Option<presence::Publisher>, recent: RecentAccepts) -> io::Result<Self> {
         let secret = random::<32>()?
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -598,6 +606,7 @@ impl Bridge {
         let port = listener.local_addr()?.port();
         let mut session = State::new(title, Instant::now());
         session.presence = publisher;
+        session.incoming = Incoming::for_launch(title, recent);
         let state = Arc::new(Mutex::new(session));
         let shared = state.clone();
         let capability = secret.clone();
@@ -972,10 +981,7 @@ mod tests {
             bridge.fixture_exchange(&["hello-events", "42", "123"]).0,
             OK
         );
-        assert_eq!(
-            bridge.incoming(),
-            vec![json!({"id":ID,"sender":"Fixture friend","senderXuid":"88","expires":end.parse::<u64>().unwrap()})]
-        );
+        assert_invite_projection(bridge.incoming(), json!({"id":ID,"sender":"Fixture friend","senderXuid":"88","expires":end.parse::<u64>().unwrap()}));
         assert!(!json!(bridge.incoming())
             .to_string()
             .contains("ms-xbl-multiplayer"));
@@ -1034,6 +1040,15 @@ mod tests {
         eprintln!("[invite-loopback] incoming=true capability-redacted=true acceptance-ordered=true replay-blocked=true player-revocation=true");
     }
 
+    fn assert_invite_projection(rows: Vec<Value>, expected: Value) {
+        let [mut row]: [Value; 1] = rows.try_into().unwrap();
+        let notice = row.as_object_mut().unwrap().remove("noticeId").unwrap();
+        let notice = notice.as_str().unwrap();
+        assert_eq!(notice.len(), 32);
+        assert!(notice.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(row, expected);
+    }
+
     #[test]
     fn game_invite_repeated_mpsd_handle_cannot_activate_twice() {
         const FIRST: &str = "12345678-1234-1234-1234-123456789abc";
@@ -1046,7 +1061,7 @@ mod tests {
         let mut sequence = 0;
         assert!(incoming.offer(&[FIRST, ORIGINAL, "Friend", "20000"], "42", now, wall));
         assert!(incoming.offer(&[SECOND, REPLAY, "Duplicate", "30000"], "42", now, wall));
-        assert_eq!(incoming.project(), vec![json!({"id":FIRST,"sender":"Friend","senderXuid":"88","expires":20_000})]);
+        assert_invite_projection(incoming.project(), json!({"id":FIRST,"sender":"Friend","senderXuid":"88","expires":20_000}));
         assert!(incoming.accept(FIRST, false, &mut sequence));
         assert_eq!(incoming.consume(sequence), ["1", "accepted", ORIGINAL]);
         let after_expiry = now + Duration::from_millis(10_001);

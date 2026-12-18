@@ -1,9 +1,11 @@
 //! Main Social UI for incoming invitations. Only opaque IDs reach IPC.
 use super::*;
 use crate::core_game_invite::{valid_id, ACCEPT};
+use std::collections::VecDeque;
 
 const MAX_ROWS: usize = 32;
 const MAX_IDS_PER_LAUNCH: usize = 128;
+const MAX_SHOWN_NOTICES: usize = 256;
 const FIRST_FOCUS: i32 = 14400;
 const FAILURE: &str = "ui.the_invitation_could_not_be_processed_check_that_0e251ae";
 pub(super) const CHAT_INBOX: &str = "chat-game-invite-inbox";
@@ -61,7 +63,7 @@ pub(super) fn owner(snapshot: &Json) -> Option<Owner> {
     })
 }
 
-fn choices(snapshot: &Json) -> impl Iterator<Item = (&str, &str)> {
+fn invite_rows(snapshot: &Json) -> impl Iterator<Item = (&str, &str, i64, Option<&str>)> {
     let now = chrono::Utc::now().timestamp_millis() as f64;
     snapshot
         .child("gameOperation")
@@ -79,8 +81,14 @@ fn choices(snapshot: &Json) -> impl Iterator<Item = (&str, &str)> {
             let sender = row
                 .text("sender")
                 .filter(|s| !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control))?;
-            Some((id, sender))
+            let notice_key = row.text("noticeId")
+                .filter(|key| key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()));
+            Some((id, sender, expires as i64, notice_key))
         })
+}
+
+fn choices(snapshot: &Json) -> impl Iterator<Item = (&str, &str)> {
+    invite_rows(snapshot).map(|(id, sender, _, _)| (id, sender))
 }
 
 pub(super) fn game_title(snapshot: &Json) -> Option<&str> {
@@ -98,8 +106,15 @@ pub(super) fn game_title(snapshot: &Json) -> Option<&str> {
 struct Slot {
     id: String,
     queued: bool,
-    // None: not attempted. Some(None): optional delivery was unavailable.
+    notice_key: String,
+    notice_until: i64,
+    // None: not attempted. Some(None): desktop fallback unavailable or used.
     notice: Option<Option<u64>>,
+}
+
+pub(super) struct InviteNoticeReceipt {
+    key: String,
+    until: i64,
 }
 
 #[derive(Default)]
@@ -107,6 +122,7 @@ pub(super) struct IncomingInvites {
     owner: Option<Owner>,
     // Keep button identity stable when another invite disappears above it.
     slots: Vec<Slot>,
+    shown: VecDeque<(String, i64)>,
     pending: Option<(String, String)>,
     failed: bool,
 }
@@ -117,22 +133,38 @@ impl IncomingInvites {
         if next != self.owner {
             *self = Self {
                 owner: next,
+                shown: std::mem::take(&mut self.shown),
                 ..Self::default()
             };
         }
-        if self.owner.is_none() {
-            return;
-        }
-        for (id, _) in choices(snapshot) {
+        let now = chrono::Utc::now().timestamp_millis();
+        self.shown.retain(|(_, until)| *until > now);
+        let Some(owner) = self.owner.as_ref() else { return };
+        for (id, _, expires, notice_key) in invite_rows(snapshot) {
             if self.slots.len() < MAX_IDS_PER_LAUNCH && !self.slots.iter().any(|slot| slot.id == id)
             {
                 self.slots.push(Slot {
                     id: id.into(),
                     queued: false,
+                    notice_key: notice_key.map(str::to_owned).unwrap_or_else(|| {
+                        // Older companions only have a launch-scoped row ID.
+                        format!("{}\0{}\0{}\0{id}", owner.operation, owner.store, owner.player)
+                    }),
+                    notice_until: expires.saturating_add(999 - expires % 1000),
                     notice: None,
                 });
             }
         }
+    }
+
+    fn notice_pending(&self, slot: &Slot) -> bool {
+        !slot.queued && slot.notice.is_none() && !self.shown.iter().any(|(key, _)| *key == slot.notice_key)
+    }
+
+    fn remember_notice(&mut self, receipt: InviteNoticeReceipt) {
+        if self.shown.iter().any(|(key, _)| *key == receipt.key) { return; }
+        if self.shown.len() == MAX_SHOWN_NOTICES { self.shown.pop_front(); }
+        self.shown.push_back((receipt.key, receipt.until));
     }
 }
 
@@ -149,26 +181,20 @@ impl Controller {
             return Vec::new();
         }
         choices(&self.snapshot)
-            .filter(|(id, _)| {
-                self.game_invites
-                    .slots
-                    .iter()
-                    .any(|slot| slot.id == *id && !slot.queued && slot.notice.is_none())
-            })
+            .filter(|(id, _)| self.game_invites.slots.iter().any(|slot| slot.id == *id && self.game_invites.notice_pending(slot)))
             .map(|(id, sender)| (id.into(), sender.into()))
             .collect()
     }
 
-    pub(crate) fn mark_game_notice_invite(&mut self, id: &str) {
-        if let Some(slot) = self
-            .game_invites
-            .slots
-            .iter_mut()
-            .find(|slot| slot.id == id && slot.notice.is_none())
-        {
-            // Only real desktop notices have an ID usable by their desktop action.
-            slot.notice = Some(None);
-        }
+    pub(super) fn game_invite_notice_receipt(&self, id: &str) -> Option<InviteNoticeReceipt> {
+        self.game_invites.slots.iter().find(|slot| slot.id == id).map(|slot| InviteNoticeReceipt {
+            key: slot.notice_key.clone(),
+            until: slot.notice_until,
+        })
+    }
+
+    pub(super) fn remember_game_invite_notice(&mut self, receipt: InviteNoticeReceipt) {
+        self.game_invites.remember_notice(receipt);
     }
 
     pub(super) fn game_invite_sender_peer(&self, invitation: &str) -> Option<&str> {
@@ -367,61 +393,31 @@ impl Controller {
         self.paint(ui);
     }
 
-    pub(crate) fn notify_incoming_invites(
-        &mut self,
-        mut send: impl FnMut(&str, &str) -> Option<u64>,
-    ) {
-        if self.game_invites.owner.is_none()
-            || !self.implemented(ACCEPT)
-            || !self.companion_note.is_empty()
-        {
-            return;
-        }
-        let Some(game) = game_title(&self.snapshot) else {
-            return;
-        };
+    pub(crate) fn notify_incoming_invites(&mut self, mut send: impl FnMut(&str, &str) -> Option<u64>) {
+        let Some(game) = game_title(&self.snapshot).map(str::to_owned) else { return };
         let heading = self.lang.t("native.game_invitation_00f505a");
-        for (id, sender) in choices(&self.snapshot) {
-            if self.game_notices.owns_invite(id) {
-                continue;
-            }
-            let Some(slot) = self
-                .game_invites
-                .slots
-                .iter_mut()
-                .find(|slot| slot.id == id && !slot.queued && slot.notice.is_none())
-            else {
-                continue;
-            };
+        for (id, sender) in self.game_notice_invites() {
+            if self.game_notices.owns_invite(&id) { continue; }
             let body = self.lang.t_values(
                 "native._invited_you_to_open_friends_to_accept_8dc0050",
-                &[("sender", sender), ("game", game)],
+                &[("sender", &sender), ("game", &game)],
             );
-            slot.notice = Some(send(&heading, &body));
+            let desktop = send(&heading, &body);
+            if let Some(slot) = self.game_invites.slots.iter_mut().find(|slot| slot.id == id) {
+                // A failed fallback can be tried in a later launch, not on every tick.
+                slot.notice = Some(desktop);
+            }
+            if let Some(receipt) = desktop.and_then(|_| self.game_invite_notice_receipt(&id)) {
+                self.remember_game_invite_notice(receipt);
+            }
         }
     }
 
     pub(crate) fn open_friends_for_invite(&mut self, ui: &App, wire: &Wire, notice: u64) -> bool {
-        if self.game_invites.owner.is_none()
-            || !self.companion_note.is_empty()
-            || !self.implemented(ACCEPT)
-        {
-            return false;
-        }
-        let Some(slot) = self
-            .game_invites
-            .slots
-            .iter_mut()
-            .find(|slot| slot.notice == Some(Some(notice)))
-        else {
-            return false;
-        };
+        if self.incoming_owner().is_none() { return false; }
+        let Some(slot) = self.game_invites.slots.iter_mut().find(|slot| slot.notice == Some(Some(notice))) else { return false };
         slot.notice = Some(None);
-        if slot.queued || !choices(&self.snapshot).any(|(id, _)| id == slot.id) {
-            return false;
-        }
-        // This is navigation only. The user still has to press Accept in the
-        // Friends pane; no invitation or cloud-warning IPC is sent by a click.
+        if slot.queued || !choices(&self.snapshot).any(|(id, _)| id == slot.id) { return false; }
         self.show_invite_friends(ui, wire);
         true
     }
