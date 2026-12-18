@@ -138,7 +138,8 @@ fn gamepad_parity_compiled_library_store_and_scroll_layers() {
     let window=MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let clock=Rc::new(Cell::new(Duration::ZERO));slint::platform::set_platform(Box::new(ScenePlatform{window:window.clone(),clock:clock.clone()})).unwrap();
     let ui=crate::generated::App::new().unwrap();
-    ui.global::<crate::generated::Motion>().set_reduced(true); // samples settled coloursui.set_booting(false);
+    ui.global::<crate::generated::Motion>().set_reduced(true); // samples settled colours
+    ui.set_booting(false);
     window.set_size(PhysicalSize::new(1280,900));ui.show().unwrap();
     let ctrl=Rc::new(RefCell::new(Controller::new(crate::i18n::Lang::new("en"))));
     let (wire,_)=crate::wire::Wire::capturing_for_tests();
@@ -5551,6 +5552,58 @@ fn store_card_artwork_grows_into_the_details_hero() {
     // Opening a page without a card afterwards must not reuse the artwork.
     ui.set_detail_hero_loaded(false);ui.set_detail_open(false);settle();
     ui.set_detail_open(true);assert_eq!(art(&frame(0)),0);assert_eq!(art(&settle()),0);
+}
+
+#[test]
+fn opening_a_game_zooms_its_card_for_the_pointer_and_the_gamepad() {
+    use crate::{generated::CardZoom,input::PadAction};
+    use slint::{LogicalPosition,Model,platform::{PointerEventButton::Left,WindowEvent}};
+    let window=MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock=Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform{window:window.clone(),clock:clock.clone()})).unwrap();
+    let ui=crate::generated::App::new().unwrap();
+    ui.set_booting(false);window.set_size(PhysicalSize::new(1280,900));ui.show().unwrap();
+    let ctrl=Rc::new(RefCell::new(Controller::new(crate::i18n::Lang::new("en"))));
+    let (wire,_frames)=crate::wire::Wire::capturing_for_tests();
+    let reports=Rc::new(RefCell::new(Vec::new()));let out=reports.clone();
+    ui.global::<crate::generated::Focus>().on_publish(move|generation,id,layer,x,y,width,height,enabled|out.borrow_mut().push(FocusRectDto{generation,id,layer,x,y,width,height,enabled}));
+    let c=ctrl.clone();let back=ui.as_weak();let w=wire.clone();
+    ui.on_intent(move|action,target,value|{if crate::scene_input::intent_allowed(){c.borrow_mut().intent(&back.unwrap(),&w,"zoom-fixture",&crate::domain::connection::Connection::Ready,&action,&target,&value);}});
+    let c=ctrl.clone();let back=ui.as_weak();
+    ui.global::<crate::generated::Focus>().on_request(move|id,_|{if crate::scene_input::focus_requested(id){c.borrow_mut().focus_moved(&back.unwrap(),id);}});
+    // Width of the card's artwork on screen after `ms` more milliseconds.
+    let frame=|ms:u64|{
+        clock.set(clock.get()+Duration::from_millis(ms));slint::platform::update_timers_and_animations();
+        let mut pixels=vec![Rgb8Pixel::default();1280*900];
+        window.request_redraw();window.draw_if_needed(|r|{r.render(&mut pixels,1280);});
+        let mut c=ctrl.borrow_mut();for rect in reports.borrow_mut().drain(..){c.publish_geometry(rect);}c.flush_geometry();
+        pixels.iter().enumerate().filter(|(_,p)|p.r>60&&p.r==p.b&&p.g<p.r/3).map(|(i,_)|i%1280).collect::<std::collections::BTreeSet<_>>().len()
+    };
+    let settle=||{for _ in 0..6{frame(200);}frame(200)};
+    for pad in [false,true] {
+        ui.set_pad(pad);ctrl.borrow_mut().page="library".into();
+        ctrl.borrow_mut().apply_snapshot(&ui,&serde_json::json!({"settings":{"firstRunCompleted":true,"libraryFilters":{"kind":"all"}},
+            "games":[{"id":"one","title":"One","path":"/inert/one","installState":"ready"}],"downloads":[]}));
+        settle(); // Layout settles the column count, which replaces the rows.
+        let cards=ui.get_library_rows().row_data(0).unwrap().cards;let mut card=cards.row_data(0).unwrap();
+        let mut art=slint::SharedPixelBuffer::<Rgb8Pixel>::new(64,64);art.make_mut_slice().fill(Rgb8Pixel{r:250,g:0,b:250});
+        card.art=slint::Image::from_rgb8(art);card.loaded=true;cards.set_row_data(0,card.clone());
+        let before=settle();assert!(before>60,"the card shows its art: {before}");
+        let rect=ctrl.borrow().registry.rect(card.focus_id).unwrap();
+        if pad {
+            ctrl.borrow_mut().focus_moved(&ui,card.focus_id);
+            let effect=ctrl.borrow_mut().pad_action(&ui,&wire,PadAction::Accept);
+            let Some(UiInput::Activate(id,generation))=effect else{panic!("Accept activates the card")};
+            let rect=ctrl.borrow().activation_rect(id,generation,&ui).unwrap();crate::app::activate_scene_control(&ui,id,rect);
+        } else {
+            let position=LogicalPosition::new((rect.left+rect.right)/2.,rect.top+40.);
+            for event in [WindowEvent::PointerMoved{position},WindowEvent::PointerPressed{position,button:Left},WindowEvent::PointerReleased{position,button:Left}]{ui.window().dispatch_event(event);}
+        }
+        assert!(ui.get_detail_open()&&ui.global::<CardZoom>().get_armed(),"pad={pad}");
+        let (first,middle,landed)=(frame(0),frame(120),settle());
+        assert!(first.abs_diff(before)<=8&&first<middle&&middle<landed,"pad={pad}: {before} {first} {middle} {landed}");
+        ctrl.borrow_mut().pad_action(&ui,&wire,PadAction::Back);settle();assert!(!ui.get_detail_open());
+    }
 }
 
 #[test]
