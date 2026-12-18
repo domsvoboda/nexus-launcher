@@ -2230,7 +2230,8 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":false,"error":{"code":"STORE_REGION_UNAVAILABLE","message":"Choose your Store region in Settings.","retryable":false}}))?;continue;
             };
             let captured=market.clone();let operation=operation.to_owned();let args=args.clone();let games=data["games"].clone();
-            catalog_jobs.push((id.to_owned(),market,None,std::thread::spawn(move||crate::core_catalog::request(&operation,&args,&captured,&games)),None));continue;
+            let language = data["settings"]["interfaceLanguage"].as_str().map(str::to_owned);
+            catalog_jobs.push((id.to_owned(),market,None,std::thread::spawn(move||crate::core_catalog::request(&operation,&args,&captured,&games,language.as_deref())),None));continue;
         }
         if let Some(operation @ ("add-game-library" | "set-default-game-library" | "remove-game-library")) = method {
             let result = (|| -> Result<Value, RpcError> {

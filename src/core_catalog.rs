@@ -396,6 +396,7 @@ pub(crate) fn request(
     args: &[Value],
     market: &str,
     games: &Value,
+    interface_language: Option<&str>,
 ) -> io::Result<Value> {
     if !market_code(market) {
         return Err(bad());
@@ -407,10 +408,8 @@ pub(crate) fn request(
                 return Err(bad());
             };
             let id = detail_id(target, games)?;
-            Ok(crate::core_library::resolved_metadata(&[&id], market)?
-                .into_iter()
-                .next()
-                .unwrap_or(Value::Null))
+            let language = crate::i18n::resolve_core(interface_language);
+            crate::core_library::detail_metadata(&id, market, &language)
         }
         "catalog-featured" => {
             if !args.is_empty() {
@@ -539,6 +538,33 @@ mod recent_art_tests {
     use super::*;
 
     #[test]
+    #[ignore = "uses the public Microsoft catalog and mutable published descriptions"]
+    fn game_detail_localizes_library_and_store_with_english_fallback() {
+        let gears = "C2KDNLT2H7DM";
+        let games = json!([{"id":"local-gears","productId":gears}]);
+        let library = json!("local-gears");
+        let store = json!({"productId":gears,"scope":"public-store"});
+        let detail = |target, language| request("game-details", &[target], "CZ", &games, Some(language)).unwrap();
+
+        // Warm the cache in English, switch language and use both selectors.
+        let en = detail(store.clone(), "en");
+        let cs = detail(library, "cs");
+        assert_eq!(cs["productId"], gears);
+        assert!(en["description"].as_str().unwrap().contains("celebrated campaign"));
+        assert!(cs["description"].as_str().unwrap().contains("kampaň"));
+        assert_eq!(detail(store.clone(), "cs")["description"], cs["description"]);
+        assert_eq!(detail(store, "en")["description"], en["description"]);
+        assert_eq!(cs["installability"], en["installability"]);
+
+        // DOOM Eternal PC does not currently have Czech catalog copy.
+        let doom = json!({"productId":"9P74BRFBXXC6","scope":"public-store"});
+        let fallback = detail(doom.clone(), "cs");
+        assert!(fallback["description"].as_str().unwrap().contains("Doom Eternal")
+            || fallback["description"].as_str().unwrap().contains("Hell’s armies"));
+        assert_eq!(fallback["description"], detail(doom, "en")["description"]);
+    }
+
+    #[test]
     fn public_artwork_batch_projects_only_requested_ids_and_safe_images() {
         const A: &str = "9AAAAAAAAAAA";
         const B: &str = "9BBBBBBBBBBB";
@@ -599,7 +625,7 @@ mod recent_art_tests {
             assert!(title_art_id(&json!({"xboxTitleId":value})).is_none());
         }
         for value in [json!({"xboxTitleId":42}), json!({"xboxTitleId":"42","market":"US"}), json!({"notXboxTitleId":"42"})] {
-            assert_eq!(request("catalog-search", &[value], "US", &Value::Null).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(request("catalog-search", &[value], "US", &Value::Null, None).unwrap_err().kind(), io::ErrorKind::InvalidInput);
         }
         assert_eq!(title_art_id(&json!({"xboxTitleId":SNIPER_TITLE})), Some(SNIPER_TITLE));
     }

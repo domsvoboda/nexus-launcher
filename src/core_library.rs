@@ -18,6 +18,7 @@ const PAGE: usize = 60;
 const BATCH: usize = 25;
 const LIMIT: usize = 8_000_000;
 const ENDPOINT: &str = "https://displaycatalog.mp.microsoft.com/v7.0/products";
+const DEFAULT_LANGUAGES: &str = "en-us,neutral";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Error {
@@ -184,18 +185,31 @@ fn normalize_products(data: &Value, wanted: &[&str], all_types:bool, market:Opti
 }
 
 pub(crate) fn fetch_metadata(ids: &[&str], market: &str) -> io::Result<Vec<Value>> {
-    fetch_metadata_mode(ids, market, false)
+    fetch_metadata_mode(ids, market, DEFAULT_LANGUAGES, false)
 }
 
-fn fetch_metadata_mode(ids: &[&str], market: &str, parallel: bool) -> io::Result<Vec<Value>> {
+fn detail_languages(language: &str) -> String {
+    match crate::game_locale::windows(language).map(|locale| locale.to_ascii_lowercase()) {
+        Ok(locale) if locale != "en-us" => format!("{locale},{DEFAULT_LANGUAGES}"),
+        _ => DEFAULT_LANGUAGES.to_owned(),
+    }
+}
+
+fn products_url(ids: &[&str], market: &str, languages: &str) -> io::Result<Url> {
+    let mut url = Url::parse(ENDPOINT).map_err(|_| catalog_error())?;
+    url.query_pairs_mut().append_pair("bigIds", &ids.join(","))
+        .append_pair("market", market).append_pair("languages", languages);
+    Ok(url)
+}
+
+fn fetch_metadata_mode(ids: &[&str], market: &str, languages: &str, parallel: bool) -> io::Result<Vec<Value>> {
     if ids.len() > PAGE || !market_code(market) || ids.iter().any(|id| !product_id(id)) { return Err(catalog_error()); }
     if ids.is_empty() { return Ok(Vec::new()); }
     static AGENT:std::sync::OnceLock<ureq::Agent>=std::sync::OnceLock::new();
     let agent=AGENT.get_or_init(||ureq::Agent::config_builder().https_only(true).max_redirects(0)
         .timeout_global(Some(Duration::from_secs(8))).build().into());
     public_batches(ids, parallel, |batch| {
-        let mut url = Url::parse(ENDPOINT).map_err(|_| catalog_error())?;
-        url.query_pairs_mut().append_pair("bigIds", &batch.join(",")).append_pair("market", market).append_pair("languages", "en-us,neutral");
+        let url = products_url(batch, market, languages)?;
         let response = agent.get(url.as_str()).header("Accept", "application/json").call().map_err(|_| catalog_error())?;
         if response.status().as_u16() != 200 { return Err(catalog_error()); }
         let mut raw = Vec::new();
@@ -231,7 +245,31 @@ pub(crate) fn resolved_metadata(ids:&[&str],market:&str)->io::Result<Vec<Value>>
 }
 
 fn resolved_metadata_mode(ids:&[&str],market:&str,parallel:bool)->io::Result<Vec<Value>>{
-    let mut roots=catalog_metadata_mode(ids,market,parallel)?;
+    let mut roots = catalog_metadata_mode(ids, market, parallel)?;
+    resolve_bundle_support(&mut roots, market, parallel);
+    Ok(roots)
+}
+
+pub(crate) fn detail_metadata(id: &str, market: &str, language: &str) -> io::Result<Value> {
+    let languages = detail_languages(language);
+    let mut roots = catalog_metadata_with_languages(&[id], market, &languages, false)?;
+    if languages != DEFAULT_LANGUAGES {
+        if roots.is_empty() {
+            roots = catalog_metadata(&[id], market)?;
+        } else if roots[0]["description"] == "" {
+            // Microsoft negotiates the locale, not individual fields.
+            if let Ok(english) = catalog_metadata(&[id], market) {
+                if let Some(description) = english.first().and_then(|row| row["description"].as_str()) {
+                    roots[0]["description"] = description.into();
+                }
+            }
+        }
+    }
+    resolve_bundle_support(&mut roots, market, false);
+    Ok(roots.pop().unwrap_or(Value::Null))
+}
+
+fn resolve_bundle_support(roots: &mut [Value], market: &str, parallel: bool) {
     let mut details:HashMap<String,Value>=roots.iter().filter_map(|v|Some((v["productId"].as_str()?.to_owned(),v.clone()))).collect();
     let mut requested:HashSet<String>=details.keys().cloned().collect();
     let deadline=std::time::Instant::now()+Duration::from_secs(35);
@@ -245,8 +283,7 @@ fn resolved_metadata_mode(ids:&[&str],market:&str,parallel:bool)->io::Result<Vec
             if let Ok(rows)=catalog_metadata_mode(&refs,market,parallel){for row in rows{if let Some(id)=row["productId"].as_str(){details.insert(id.to_owned(),row);}}}
         }
     }
-    for row in &mut roots {project_bundle_support(row,&details);}
-    Ok(roots)
+    for row in roots {project_bundle_support(row,&details);}
 }
 
 fn project_bundle_support(row:&mut Value,details:&HashMap<String,Value>) {
@@ -288,22 +325,27 @@ pub(crate) fn catalog_metadata(ids:&[&str],market:&str)->io::Result<Vec<Value>>{
 }
 
 fn catalog_metadata_mode(ids:&[&str],market:&str,parallel:bool)->io::Result<Vec<Value>>{
+    catalog_metadata_with_languages(ids, market, DEFAULT_LANGUAGES, parallel)
+}
+
+fn catalog_metadata_with_languages(ids: &[&str], market: &str, languages: &str, parallel: bool) -> io::Result<Vec<Value>> {
     use std::sync::{Mutex,OnceLock};use std::time::Instant;
-    type Cache=HashMap<(String,String),(Instant,Value)>;
+    type Cache=HashMap<(String,String,String),(Instant,Value)>;
     static CACHE:OnceLock<Mutex<Cache>>=OnceLock::new();
     if ids.len()>PAGE||!market_code(market)||ids.iter().any(|id|!product_id(id)){return Err(catalog_error());}
+    let key = |id: &str| (market.to_owned(), languages.to_owned(), id.to_owned());
     let cache=CACHE.get_or_init(||Mutex::new(HashMap::new()));let now=Instant::now();let mut found=HashMap::new();
     {let locked=cache.lock().map_err(|_|catalog_error())?;
-        for id in ids{if let Some((at,value))=locked.get(&(market.to_owned(),(*id).to_owned())).filter(|(at,_)|now.duration_since(*at)<Duration::from_secs(600)){let _=at;found.insert((*id).to_owned(),value.clone());}}
+        for id in ids{if let Some((_,value))=locked.get(&key(id)).filter(|(at,_)|now.duration_since(*at)<Duration::from_secs(600)){found.insert((*id).to_owned(),value.clone());}}
     }
     let missing:Vec<_>=ids.iter().copied().filter(|id|!found.contains_key(*id)).collect();
     if !missing.is_empty(){
-        let fetched=if parallel { fetch_metadata_mode(&missing,market,true)? } else { fetch_metadata(&missing,market)? };
+        let fetched=fetch_metadata_mode(&missing,market,languages,parallel)?;
         let mut locked=cache.lock().map_err(|_|catalog_error())?;
         for value in fetched{
             let Some(id)=value["productId"].as_str().map(str::to_owned)else{continue;};
             if locked.len()>=192{if let Some(key)=locked.iter().min_by_key(|(_,entry)|entry.0).map(|(key,_)|key.clone()){locked.remove(&key);}}
-            locked.insert((market.to_owned(),id.clone()),(Instant::now(),value.clone()));found.insert(id,value);
+            locked.insert(key(&id),(Instant::now(),value.clone()));found.insert(id,value);
         }
     }
     Ok(ids.iter().filter_map(|id|found.get(*id).cloned()).collect())
@@ -551,6 +593,24 @@ mod tests {
     fn page_finish_without_a_prepared_proof_is_expired() {
         let mut library = Library::default();
         assert_eq!(library.finish(Path::new("/unexecuted")), Err(Error::Expired));
+    }
+
+    #[test]
+    fn game_detail_uses_interface_locale_without_changing_the_store_market() {
+        for (locale, expected) in [
+            ("en", "en-us,neutral"),
+            ("cs", "cs-cz,en-us,neutral"),
+            ("es", "es-es,en-us,neutral"),
+            ("pt-BR", "pt-br,en-us,neutral"),
+            ("zh-CN", "zh-cn,en-us,neutral"),
+            ("zh-Hant", "zh-tw,en-us,neutral"),
+        ] {
+            let url = products_url(&["C2KDNLT2H7DM"], "US", &detail_languages(locale)).unwrap();
+            let query: HashMap<_, _> = url.query_pairs().collect();
+            assert_eq!(query["languages"], expected, "{locale}");
+            assert_eq!(query["market"], "US");
+            assert_eq!(query["bigIds"], "C2KDNLT2H7DM");
+        }
     }
 
     #[test]
