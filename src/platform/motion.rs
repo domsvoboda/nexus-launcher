@@ -62,17 +62,25 @@ mod tests {
     use std::{cell::RefCell, io::BufRead, process::{Command, Stdio}, time::Duration};
     use zbus::{message::Type, zvariant::Value, MessageStream};
 
+    struct Bus(std::process::Child);
+    impl Drop for Bus {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
     #[test]
     fn portal_preference_applies_at_start_and_when_it_changes() {
         let slot = tempfile::tempdir().unwrap();
-        let mut daemon = Command::new("/usr/bin/dbus-daemon")
+        let mut daemon = Bus(Command::new("/usr/bin/dbus-daemon")
             .args(["--session", "--nofork", "--print-address=1"])
             .arg(format!("--address=unix:path={}/bus", slot.path().display()))
             .stdout(Stdio::piped())
             .spawn()
-            .unwrap();
+            .unwrap());
         let mut address = String::new();
-        std::io::BufReader::new(daemon.stdout.take().unwrap()).read_line(&mut address).unwrap();
+        std::io::BufReader::new(daemon.0.stdout.take().unwrap()).read_line(&mut address).unwrap();
         let seen = RefCell::new(Vec::new());
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {
@@ -99,8 +107,6 @@ mod tests {
                 done = tokio::time::timeout(Duration::from_secs(10), portal) => done.expect("preference was not followed"),
             }
         });
-        daemon.kill().unwrap();
-        daemon.wait().unwrap();
         assert_eq!(*seen.borrow(), [true, false, true]);
     }
 }
