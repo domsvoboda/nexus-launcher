@@ -1,6 +1,6 @@
 //! Independent native desktop conversations. Only the launcher owns the wire.
 use super::{App, Controller, Fields, Json, Value, Wire};
-use crate::generated::DesktopChat;
+use crate::generated::{DesktopChat, Motion};
 use serde_json::json;
 use slint::{winit_030::WinitWindowAccessor as _, ComponentHandle};
 use std::{
@@ -249,6 +249,8 @@ impl Controller {
         }
         let result = (|| -> Result<Chat, slint::PlatformError> {
             let view = DesktopChat::new()?;
+            // Slint globals belong to one window, so this one needs its own copy.
+            view.global::<Motion>().set_reduced(ui.global::<Motion>().get_reduced());
             let chat = Chat::new(view);
             self.paint_pop_chat_identity(peer, &chat.view);
             chat.view.set_subtitle("Xbox".into());
