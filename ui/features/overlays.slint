@@ -48,6 +48,7 @@ export component ContextMenu inherits Entrance {
             }
             r := Ring { id: item.focus-id; radius: 3px; enabled: item.enabled; }
             row-hit := TouchArea {
+                mouse-cursor: MouseCursor.pointer;
                 enabled: item.enabled;
                 clicked => { Focus.request(item.focus-id, Kind.MenuItem); root.picked(i, item.key); }
             }
@@ -283,7 +284,7 @@ export component SelectPicker inherits Entrance {
                     border-color: #59616a;
                     Text { x: 12px; width: parent.width - 24px; height: parent.height; text: option.label; color: option.enabled ? Tokens.text : Tokens.muted; font-size: 13px; vertical-alignment: center; overflow: elide; }
                     if option.enabled: Ring { id: option.focus-id; radius: 3px; inset: true; active: row.active-row; }
-                    row-hit := TouchArea { enabled: option.enabled; clicked => { Focus.request(option.focus-id, Kind.MenuItem); root.picked(option.key); } }
+                    row-hit := TouchArea { mouse-cursor: MouseCursor.pointer; enabled: option.enabled; clicked => { Focus.request(option.focus-id, Kind.MenuItem); root.picked(option.key); } }
                 }
             }
         }

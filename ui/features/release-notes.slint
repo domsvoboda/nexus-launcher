@@ -28,7 +28,7 @@ component NotesButton inherits Rectangle {
         horizontal-alignment: center; vertical-alignment: center; overflow: elide; color: Tokens.text; font-size: 13px;
         font-weight: root.active ? 650 : 500; }
     Ring { id: root.focus-id; }
-    hit := TouchArea { clicked => { Focus.request(root.focus-id, Kind.Tab); root.clicked(); } }
+    hit := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { Focus.request(root.focus-id, Kind.Tab); root.clicked(); } }
 }
 
 component NotesItem inherits Rectangle {
@@ -47,7 +47,7 @@ component NotesItem inherits Rectangle {
     Text { x: 12px; y: 43px; width: parent.width - 24px; text: root.entry.detail; color: Tokens.muted;
         font-size: 12px; overflow: elide; }
     Ring { id: root.entry.focus-id; inset: true; }
-    row-hit := TouchArea { clicked => { Focus.request(root.entry.focus-id, Kind.Button); root.opened(); } }
+    row-hit := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { Focus.request(root.entry.focus-id, Kind.Button); root.opened(); } }
 }
 
 component NotesList inherits Rectangle {

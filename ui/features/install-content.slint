@@ -73,6 +73,7 @@ export component InstallContentDialog inherits Entrance {
                                 }
                                 Ring { id: 11900 + i; enabled: item.enabled; radius: 5px; inset: true; }
                                 pick-hit := TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
                                     enabled: item.enabled;
                                     clicked => {
                                         // Acknowledge the real target before emitting its intent.
@@ -104,7 +105,7 @@ export component InstallContentDialog inherits Entrance {
                             checked: item.checked; enabled: false;
                         }
                         row-focus := Ring { id: 11900 + i; enabled: item.enabled; radius: 6px; inset: true; }
-                        row-hit := TouchArea { enabled: item.enabled; clicked => { Focus.request(11900 + i, Kind.Toggle); root.toggled(item.content-id); } }
+                        row-hit := TouchArea { mouse-cursor: MouseCursor.pointer; enabled: item.enabled; clicked => { Focus.request(11900 + i, Kind.Toggle); root.toggled(item.content-id); } }
                     }
                 }
             }

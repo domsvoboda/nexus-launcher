@@ -64,7 +64,7 @@ export component SocialTabs inherits Rectangle {
                 initial: root.own-initial;
             }
             t-ring := Ring { id: tab.focus-id; radius: 4px; }
-            tab-hit := TouchArea { clicked => { Focus.request(tab.focus-id, Kind.Tab); root.selected(tab.key); } }
+            tab-hit := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { Focus.request(tab.focus-id, Kind.Tab); root.selected(tab.key); } }
         }
     }
     Rectangle {
@@ -112,10 +112,11 @@ export component PersonRow inherits Rectangle {
         background: more-hit.has-hover ? Tokens.social-button : transparent; animate background { duration: Motion.quick; easing: ease-out; }
         Image { source: @image-url("../../assets/icons/ellipsis.svg"); x: 8px; y: 8px; width: 16px; height: 16px; }
         m-ring := Ring { id: person.menu-id; radius: 4px; }
-        more-hit := TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; clicked => { Focus.request(person.menu-id, Kind.Button); root.menu(); } }
+        more-hit := TouchArea { mouse-cursor: MouseCursor.pointer; x: 0px; y: 0px; width: parent.width; height: parent.height; clicked => { Focus.request(person.menu-id, Kind.Button); root.menu(); } }
     }
     p-ring := Ring { id: person.focus-id; radius: 4px; }
     row-hit := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
         // A centered hit area would overlap the ellipsis at the right edge.
         x: 0px; y: 0px;
         width: parent.width - 44px; height: parent.height;
@@ -150,7 +151,7 @@ export component InboxRow inherits Rectangle {
         background: Tokens.social-accent;
     }
     i-ring := Ring { id: conversation.focus-id; radius: 4px; }
-    row-hit := TouchArea { enabled: conversation.enabled; clicked => { Focus.request(conversation.focus-id, Kind.Card); root.opened(); } }
+    row-hit := TouchArea { mouse-cursor: MouseCursor.pointer; enabled: conversation.enabled; clicked => { Focus.request(conversation.focus-id, Kind.Card); root.opened(); } }
 }
 
 // Chat conversation: identity header, message log, compose with a 256 limit.
@@ -238,7 +239,7 @@ export component ChatView inherits Rectangle {
                 Text { text: root.heading; color: #ffffff; font-size: 16px; font-weight: 600; overflow: elide; }
                 Text { text: root.subtitle; color: Tokens.social-muted; font-size: 12px; overflow: elide; }
             }
-            identity-hit := TouchArea { enabled: root.profile-enabled; clicked => { root.open-profile(); } }
+            identity-hit := TouchArea { mouse-cursor: MouseCursor.pointer; enabled: root.profile-enabled; clicked => { root.open-profile(); } }
         }
         if root.pop-out-enabled: Rectangle {
             x: parent.width - 88px; y: 16px; width: 32px; height: 32px; border-radius: 16px;
@@ -246,13 +247,13 @@ export component ChatView inherits Rectangle {
             accessible-role: button; accessible-label: root.pop-out-label;
             Image { x: 7px; y: 7px; width: 18px; height: 18px; source: @image-url("../../assets/icons/external-link.svg"); }
             Ring { id: 9452; radius: 16px; }
-            pop-hit := TouchArea { clicked => { Focus.request(9452, Kind.Button); root.pop-out(); } }
+            pop-hit := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { Focus.request(9452, Kind.Button); root.pop-out(); } }
         }
         Rectangle { x: parent.width - 48px; y: 16px; width: 32px; height: 32px; border-radius: 16px; background: refresh-hit.has-hover ? Tokens.secondary-hover : Tokens.secondary-background; animate background { duration: Motion.quick; easing: ease-out; }
             if !root.loading: Image { x: 7px; y: 7px; width: 18px; height: 18px; source: @image-url("../../assets/icons/refresh-cw.svg"); }
             if root.loading: Spinner { x: 7px; y: 7px; spinner-size: 18px; spinner-color: #ffffff; }
             Ring { id: 9200; radius: 16px; enabled: !root.loading && !root.sending; }
-            refresh-hit := TouchArea { enabled: !root.loading && !root.sending; clicked => { Focus.request(9200, Kind.Button); root.refresh(); } }
+            refresh-hit := TouchArea { mouse-cursor: MouseCursor.pointer; enabled: !root.loading && !root.sending; clicked => { Focus.request(9200, Kind.Button); root.refresh(); } }
         }
     }
     if root.game-invites.length > 0: ChatInviteCard {
@@ -331,7 +332,7 @@ export component ChatView inherits Rectangle {
             if !root.sending: Image { x: 10px; y: 10px; width: 20px; height: 20px; source: @image-url("../../assets/icons/send.svg"); }
             if root.sending: Spinner { x: 10px; y: 10px; spinner-size: 20px; spinner-color: #ffffff; }
             Ring { id: 9931; radius: 20px; enabled: root.send-permitted && !root.sending && root.typed > 0 && root.typed <= root.limit; }
-            send-hit := TouchArea { enabled: root.send-permitted && !root.sending && root.typed > 0 && root.typed <= root.limit; clicked => { Focus.request(9931, Kind.Button); root.send(); } }
+            send-hit := TouchArea { mouse-cursor: MouseCursor.pointer; enabled: root.send-permitted && !root.sending && root.typed > 0 && root.typed <= root.limit; clicked => { Focus.request(9931, Kind.Button); root.send(); } }
         }
     }
 }
@@ -388,7 +389,7 @@ export component PartyPanel inherits Rectangle {
                 background: mic-hit.has-hover ? Tokens.social-hover : Tokens.social-button; animate background { duration: Motion.quick; easing: ease-out; }
                 mic-text := Text { x: 14px; y: 0px; height: parent.height; text: root.mic-label; color: #ffffff; font-size: 14px; vertical-alignment: center; }
                 mring := Ring { id: 9300; radius: 4px; }
-                mic-hit := TouchArea { enabled: !root.busy; clicked => { Focus.request(9300, Kind.Button); root.toggle-mic(); } }
+                mic-hit := TouchArea { mouse-cursor: MouseCursor.pointer; enabled: !root.busy; clicked => { Focus.request(9300, Kind.Button); root.toggle-mic(); } }
             }
             Rectangle {
                 visible: root.audio-blocked;
@@ -398,7 +399,7 @@ export component PartyPanel inherits Rectangle {
                 background: enable-hit.has-hover ? #00a85a : #008746; animate background { duration: Motion.quick; easing: ease-out; }
                 enable-text := Text { x: 14px; y: 0px; height: parent.height; text: root.enable-label; color: #ffffff; font-size: 14px; vertical-alignment: center; }
                 ering := Ring { id: 9301; radius: 4px; }
-                enable-hit := TouchArea { clicked => { Focus.request(9301, Kind.Button); root.enable-audio(); } }
+                enable-hit := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { Focus.request(9301, Kind.Button); root.enable-audio(); } }
             }
             Rectangle {
                 visible: root.connected;
@@ -408,7 +409,7 @@ export component PartyPanel inherits Rectangle {
                 background: leave-hit.has-hover ? Tokens.social-hover : Tokens.social-button; animate background { duration: Motion.quick; easing: ease-out; }
                 leave-text := Text { x: 14px; y: 0px; height: parent.height; text: root.leave-label; color: #ffffff; font-size: 14px; vertical-alignment: center; }
                 lring := Ring { id: 9302; radius: 4px; }
-                leave-hit := TouchArea { enabled: !root.busy; clicked => { Focus.request(9302, Kind.Button); root.leave(); } }
+                leave-hit := TouchArea { mouse-cursor: MouseCursor.pointer; enabled: !root.busy; clicked => { Focus.request(9302, Kind.Button); root.leave(); } }
             }
         }
         Text { text: root.members-title; color: #ffffff; font-size: 20px; font-weight: 600; }
@@ -430,7 +431,7 @@ export component PartyPanel inherits Rectangle {
                     background: mute-hit.has-hover ? Tokens.social-hover : Tokens.social-button; animate background { duration: Motion.quick; easing: ease-out; }
                     mute-text := Text { x: 0px; y: 0px; width: parent.width; height: parent.height; text: member.muted ? "Unmute" : "Mute"; color: #ffffff; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
                     mur-ring := Ring { id: member.focus-id; radius: 4px; }
-                    mute-hit := TouchArea { clicked => { Focus.request(member.focus-id, Kind.Button); root.mute-member(member.xuid, !member.muted); } }
+                    mute-hit := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { Focus.request(member.focus-id, Kind.Button); root.mute-member(member.xuid, !member.muted); } }
                 }
             }
             Text { visible: root.members.length == 0; text: root.empty-label; color: Tokens.social-muted; font-size: 14px; wrap: word-wrap; }
@@ -450,7 +451,7 @@ export component PartyPanel inherits Rectangle {
                     background: invite-hit.has-hover ? Tokens.social-hover : Tokens.social-button; animate background { duration: Motion.quick; easing: ease-out; }
                     Text { x: 0px; y: 0px; width: parent.width; height: parent.height; text: invite.title; color: #ffffff; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
                     iring := Ring { id: invite.focus-id; radius: 4px; }
-                    invite-hit := TouchArea { enabled: !invite.expired; clicked => { Focus.request(invite.focus-id, Kind.Button); root.join(invite.id); } }
+                    invite-hit := TouchArea { mouse-cursor: MouseCursor.pointer; enabled: !invite.expired; clicked => { Focus.request(invite.focus-id, Kind.Button); root.join(invite.id); } }
                 }
             }
         }
@@ -646,7 +647,7 @@ export component SocialPanel inherits Rectangle {
                 accessible-role: button; accessible-label: root.back-label;
                 Image { x: 13px; y: 13px; width: 18px; height: 18px; source: @image-url("../../assets/icons/arrow-left.svg"); }
                 b-ring := Ring { id: 9400; radius: Tokens.control-radius; }
-                back-hit := TouchArea { clicked => { Focus.request(9400, Kind.Button); root.back(); } }
+                back-hit := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { Focus.request(9400, Kind.Button); root.back(); } }
             }
             Rectangle { horizontal-stretch: 1.0; }
             if root.full-profile-enabled: Rectangle {
@@ -657,7 +658,7 @@ export component SocialPanel inherits Rectangle {
                 background: full-hit.has-hover ? Tokens.secondary-hover : Tokens.secondary-background; animate background { duration: Motion.quick; easing: ease-out; }
                 Image { x: 13px; y: 13px; width: 18px; height: 18px; source: @image-url("../../assets/icons/external-link.svg"); }
                 Ring { id: 9448; radius: Tokens.control-radius; }
-                full-hit := TouchArea { clicked => { Focus.request(9448, Kind.Button); root.open-full-profile(); } }
+                full-hit := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { Focus.request(9448, Kind.Button); root.open-full-profile(); } }
             }
             Rectangle {
                 y: (parent.height - self.height) / 2;
@@ -667,7 +668,7 @@ export component SocialPanel inherits Rectangle {
                 background: close-hit.has-hover ? Tokens.secondary-hover : Tokens.secondary-background; animate background { duration: Motion.quick; easing: ease-out; }
                 Image { source: @image-url("../../assets/icons/x.svg"); x: 13px; y: 13px; width: 18px; height: 18px; }
                 c-ring := Ring { id: 9401; radius: Tokens.control-radius; }
-                close-hit := TouchArea { clicked => { Focus.request(9401, Kind.Button); root.closed(); } }
+                close-hit := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { Focus.request(9401, Kind.Button); root.closed(); } }
             }
         }
     }
@@ -914,7 +915,7 @@ export component SocialPanel inherits Rectangle {
                     background: new-hit.has-hover ? Tokens.social-hover : Tokens.social-button; animate background { duration: Motion.quick; easing: ease-out; }
                     Image { source: @image-url("../../assets/icons/plus.svg"); x: 13px; y: 13px; width: 18px; height: 18px; }
                     nring := Ring { id: 9411; radius: Tokens.control-radius; }
-                    new-hit := TouchArea { clicked => { Focus.request(9411, Kind.Button); root.new-chat(); } }
+                    new-hit := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { Focus.request(9411, Kind.Button); root.new-chat(); } }
                 }
             }
             list-inbox-rows := ScrollView {
@@ -993,7 +994,7 @@ export component SocialPanel inherits Rectangle {
                     Image { x: 10px; y: 12px; width: 16px; height: 16px; source: @image-url("../../assets/icons/message-circle.svg"); }
                     Text { x: 34px; width: parent.width - 44px; height: parent.height; text: root.profile-message-label; color: #ffffff; font-size: 13px; vertical-alignment: center; }
                     Ring { id: 9420; radius: 4px; }
-                    message-profile-hit := TouchArea { clicked => { Focus.request(9420, Kind.Button); root.profile-message(); } }
+                    message-profile-hit := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { Focus.request(9420, Kind.Button); root.profile-message(); } }
                 }
                 if !root.profile-is-own && root.profile-pop-out-enabled && root.relationship-message-allowed: SecondaryButton {
                     label: root.pop-out-chat-label; has-icon: true; icon: @image-url("../../assets/icons/external-link.svg");

@@ -208,7 +208,7 @@ export component TextAction inherits Rectangle {
         Text { text: root.label; font-size: root.label-size * 1px; color: area.has-hover ? #e1eada : root.text-color; animate color { duration: Motion.quick; easing: ease-out; } }
     }
     Ring { id: root.focus-id; enabled: root.visible && (root.enabled && !root.busy); radius: Tokens.button-radius; }
-    area := TouchArea { enabled: root.enabled && !root.busy; clicked => { Focus.request(root.focus-id, Kind.Button); root.clicked(); } }
+    area := TouchArea { mouse-cursor: MouseCursor.pointer; enabled: root.enabled && !root.busy; clicked => { Focus.request(root.focus-id, Kind.Button); root.clicked(); } }
 }
 
 // A surface that plays an entrance when it is instantiated and again whenever
@@ -282,6 +282,7 @@ export component PrimaryButton inherits Rectangle {
         radius: Tokens.button-radius;
     }
     hit := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
         x: 0px; y: 0px; width: root.width; height: root.height;
         enabled: enabled && !busy;
         clicked => { Focus.request(focus-id, Kind.Button); root.clicked(); }
@@ -336,6 +337,7 @@ export component SecondaryButton inherits Rectangle {
         radius: Tokens.button-radius;
     }
     hit := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
         enabled: enabled && !busy;
         clicked => { Focus.request(focus-id, Kind.Button); root.clicked(); }
     }
@@ -369,6 +371,7 @@ export component CatalogAction inherits Rectangle {
         id: root.focus-id; radius: Tokens.button-radius; enabled: root.visible && (root.enabled && !root.busy);
     }
     hit := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
         x: 0px; y: 0px; width: root.width; height: root.height;
         enabled: root.enabled && !root.busy;
         clicked => { Focus.request(root.focus-id, Kind.Button); root.clicked(); }
@@ -392,6 +395,7 @@ export component IconButton inherits Rectangle {
     animate opacity { duration: Motion.quick; easing: ease-out; }
     ring := Ring { id: focus-id; enabled: root.visible && (enabled); radius: Tokens.button-radius; }
     hit := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
         enabled: enabled;
         clicked => { Focus.request(focus-id, Kind.Button); root.clicked(); }
     }
@@ -415,7 +419,7 @@ export component PageBackLink inherits Rectangle {
     caption := Text { x: 27px; height: parent.height; vertical-alignment: center; text: root.label; color: Tokens.text; font-size: 13px; }
     if root.pad: Text { x: parent.width - 20px; width: 20px; height: parent.height; text: "B"; color: Tokens.muted; vertical-alignment: center; }
     Ring { id: root.focus-id; }
-    TouchArea { clicked => { Focus.request(root.focus-id, Kind.Button); root.clicked(); } }
+    TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { Focus.request(root.focus-id, Kind.Button); root.clicked(); } }
 }
 
 export component FlatRefreshButton inherits IconButton {
@@ -444,7 +448,7 @@ export component MoreButton inherits Rectangle {
 
     Image { x: (parent.width - 17px) / 2; y: (parent.height - 17px) / 2; width: 17px; height: 17px; source: @image-url("../assets/icons/ellipsis.svg"); }
     ring := Ring {enabled: root.visible;  id: focus-id; radius: 4px; }
-    more-hit := TouchArea { clicked => { Focus.request(focus-id, Kind.Button); root.clicked(); } }
+    more-hit := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { Focus.request(focus-id, Kind.Button); root.clicked(); } }
 }
 
 // ------------------------------------------------------------------ spinner
@@ -511,6 +515,7 @@ export component Switch inherits Rectangle {
     }
     ring := Ring { id: focus-id; enabled: root.visible && (enabled); radius: 16px; }
     pointer := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
         enabled: enabled;
         clicked => { Focus.request(focus-id, Kind.Toggle); root.toggled(!root.checked); }
     }
@@ -574,6 +579,7 @@ export component CheckField inherits Rectangle {
     }
     ring := Ring { visible: !as-switch; id: root.as-switch ? 0 : root.focus-id; enabled: root.visible && (enabled); radius: Tokens.control-radius; }
     pointer := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
         visible: !as-switch;
         enabled: enabled;
         clicked => { Focus.request(focus-id, Kind.Toggle); root.toggled(!root.checked); }
@@ -762,6 +768,7 @@ export component SelectControl inherits Rectangle {
     }
     ring := Ring { id: focus-id; enabled: root.visible && (enabled); radius: Tokens.control-radius; }
     pointer := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
         enabled: enabled;
         clicked => {
             if (keys.enabled) { keys.focus(); }
@@ -817,6 +824,7 @@ export component PathField inherits Rectangle {
     ring := Ring { x: browse-box.x; width: browse-box.width; height: browse-box.height;
         id: browse-id; radius: 6px; enabled: root.visible && root.enabled; }
     browse-hit := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
         x: parent.width - 42px;
         width: 42px;
         height: parent.height;
@@ -972,6 +980,7 @@ export component SectionTitle inherits Rectangle {
         height: 15px;
     }
     action-hit := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
         visible: root.action != "";
         x: root.width - action-text.preferred-width - 24px;
         y: 0px;

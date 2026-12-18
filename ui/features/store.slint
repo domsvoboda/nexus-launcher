@@ -58,6 +58,7 @@ export component StoreCard inherits Rectangle {
     }
     cring := Ring { id: card.focus-id; radius: Tokens.card-radius; }
     hit := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
         x: 0px;
         y: 0px;
         width: parent.width;
@@ -104,7 +105,7 @@ export component FeaturedTile inherits Rectangle {
         Text { text: root.subtitle; color: #e1e3e6; font-size: 11px; overflow: elide; }
     }
     fring := Ring { id: root.focus-id; radius: 7px; }
-    hit := TouchArea { clicked => { Focus.request(root.focus-id, Kind.Card); cover.launch(); root.opened(); } }
+    hit := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { Focus.request(root.focus-id, Kind.Card); cover.launch(); root.opened(); } }
 }
 
 export component StorePage inherits Entrance {

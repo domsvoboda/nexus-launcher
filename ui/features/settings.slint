@@ -524,6 +524,7 @@ export component SettingsPage inherits Entrance {
                                             }
                                             Ring { id: 6188; enabled: root.guide-shortcut-record-enabled; radius: 5px; }
                                             record-hit := TouchArea {
+                                                mouse-cursor: MouseCursor.pointer;
                                                 enabled: root.guide-shortcut-record-enabled;
                                                 clicked => { Focus.request(6188, Kind.Button); root.guide-shortcut-record-clicked(); }
                                             }

@@ -78,11 +78,12 @@ export component LibraryGameCard inherits Rectangle {
         border-color: #ffffff33;
         Image { source: @image-url("../../assets/icons/ellipsis.svg"); x: 5px; y: 5px; width: 17px; height: 17px; }
         ring1_LibraryGameCard := Ring { id: card.menu-id; radius: 4px; }
-        menu-hit := TouchArea { clicked => { Focus.request(card.menu-id, Kind.Button); root.menu-opened(); } }
+        menu-hit := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { Focus.request(card.menu-id, Kind.Button); root.menu-opened(); } }
     }
     // Status footer (installed games).
     ring2_LibraryGameCard := Ring { id: card.focus-id; radius: Tokens.card-radius; }
     hover-hit := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
         width: parent.width;
         height: parent.height - 44px;
         clicked => { Focus.request(card.focus-id, Kind.Card); root.opened(); }
@@ -138,10 +139,11 @@ export component LibraryProductCard inherits Rectangle {
         opacity: card.action-enabled ? 1.0 : 0.42;
         Text { x: 0px; width: parent.width; height: parent.height; text: card.action; color: install-hit.has-hover && card.action-enabled ? #ffffff : Tokens.text; animate color { duration: Motion.quick; easing: ease-out; } font-size: 11px; font-weight: 650; horizontal-alignment: center; vertical-alignment: center; }
         ring1_LibraryProductCard := Ring { id: card.action-id; radius: 5px; }
-        install-hit := TouchArea { enabled: card.action-enabled; clicked => { Focus.request(card.action-id, Kind.Button); root.install(); } }
+        install-hit := TouchArea { mouse-cursor: MouseCursor.pointer; enabled: card.action-enabled; clicked => { Focus.request(card.action-id, Kind.Button); root.install(); } }
     }
     ring2_LibraryProductCard := Ring { id: card.focus-id; radius: Tokens.card-radius; }
     hover-hit := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
         width: parent.width;
         height: parent.height - 44px;
         clicked => { Focus.request(card.focus-id, Kind.Card); root.opened(); }
@@ -274,7 +276,7 @@ export component LibraryFilters inherits Rectangle {
                 Image { visible: !root.refresh-busy; source: @image-url("../../assets/icons/refresh-cw.svg"); x: 13px; y: 13px; width: 18px; height: 18px; }
                 Spinner { visible: root.refresh-busy; spinner-size: 18px; x: 13px; y: 13px; }
                 rring := Ring { id: root.refresh-id; radius: 6px; enabled: root.refresh-enabled; }
-                refresh-hit := TouchArea { enabled: root.refresh-enabled; clicked => { Focus.request(root.refresh-id, Kind.Button); root.refreshed(); } }
+                refresh-hit := TouchArea { mouse-cursor: MouseCursor.pointer; enabled: root.refresh-enabled; clicked => { Focus.request(root.refresh-id, Kind.Button); root.refreshed(); } }
     }
 }
 
@@ -318,6 +320,7 @@ export component LibraryCard inherits Rectangle {
         Text { text: card.line3; color: #c6c9cc; font-size: 10px; overflow: elide; }
     }
     hit := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
         x: 0px; y: 0px;
         width: parent.width;
         height: card.product ? parent.height - 46px : parent.height;
@@ -349,7 +352,7 @@ export component LibraryCard inherits Rectangle {
         border-width: 1px; border-color: #ffffff33;
         Image { source: @image-url("../../assets/icons/ellipsis.svg"); x: 5px; y: 5px; width: 17px; height: 17px; }
         Ring { id: card.menu-id; radius: 4px; }
-        menu-hit := TouchArea { clicked => { Focus.request(card.menu-id, Kind.Button); root.menu-at(self.absolute-position.x, self.absolute-position.y + self.height); } }
+        menu-hit := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { Focus.request(card.menu-id, Kind.Button); root.menu-at(self.absolute-position.x, self.absolute-position.y + self.height); } }
     }
     if card.product : CatalogAction {
         x: 10px; y: root.width + 70px;

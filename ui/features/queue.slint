@@ -137,6 +137,7 @@ export component DownloadItem inherits Rectangle {
             }
             pring := Ring { id: task.pause-id; radius: 6px; enabled: task.pause-enabled; }
             pause-hit := TouchArea {
+                mouse-cursor: task.pause-enabled ? MouseCursor.pointer : MouseCursor.default;
                 clicked => { if (task.pause-enabled) { Focus.request(task.pause-id, Kind.Button); root.pause(); } }
             }
             // Keep the hover affordance even when no transfer is pausable.
@@ -155,7 +156,7 @@ export component DownloadItem inherits Rectangle {
             Spinner { visible: task.cancel-busy; spinner-size: 16px; x: (parent.width - 16px) / 2; y: (parent.height - 16px) / 2; }
             Image { visible: !task.cancel-busy; source: @image-url("../../assets/icons/x.svg"); x: (parent.width - 16px) / 2; y: (parent.height - 16px) / 2; width: 16px; height: 16px; }
             cring := Ring { id: task.cancel-id; radius: 6px; }
-            cancel-hit := TouchArea { enabled: !task.cancel-busy; clicked => { Focus.request(task.cancel-id, Kind.Button); root.cancel(); } }
+            cancel-hit := TouchArea { mouse-cursor: MouseCursor.pointer; enabled: !task.cancel-busy; clicked => { Focus.request(task.cancel-id, Kind.Button); root.cancel(); } }
         }
         if task.show-retry: Rectangle {
             width: root.action-size; height: root.action-size;
@@ -170,7 +171,7 @@ export component DownloadItem inherits Rectangle {
             accessible-enabled: task.retry-enabled;
             accessible-action-default => { if (task.retry-enabled) { root.retry(); } }
             rring := Ring { id: task.retry-id; radius: 6px; enabled: task.retry-enabled; }
-            retry-hit := TouchArea { enabled: task.retry-enabled; clicked => { Focus.request(task.retry-id, Kind.Button); root.retry(); } }
+            retry-hit := TouchArea { mouse-cursor: MouseCursor.pointer; enabled: task.retry-enabled; clicked => { Focus.request(task.retry-id, Kind.Button); root.retry(); } }
             Tooltip { text: retry-hit.has-hover ? task.retry-label : ""; x: parent.width - self.width; y: -self.height - 4px; }
         }
         Rectangle {
@@ -184,7 +185,7 @@ export component DownloadItem inherits Rectangle {
             accessible-action-default => { root.toggle-log(); }
             Image { source: @image-url("../../assets/icons/terminal.svg"); x: (parent.width - 16px) / 2; y: (parent.height - 16px) / 2; width: 16px; height: 16px; }
             lring := Ring { id: task.log-id; radius: 6px; }
-            log-hit := TouchArea { clicked => { Focus.request(task.log-id, Kind.Button); root.toggle-log(); } }
+            log-hit := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { Focus.request(task.log-id, Kind.Button); root.toggle-log(); } }
             Tooltip { text: log-hit.has-hover ? task.log-label : ""; x: parent.width - self.width; y: -self.height - 4px; }
         }
         if task.show-folder: Rectangle {
@@ -196,7 +197,7 @@ export component DownloadItem inherits Rectangle {
             opacity: task.folder-enabled ? 1.0 : 0.42;
             Image { source: @image-url("../../assets/icons/folder-open.svg"); x: (parent.width - 16px) / 2; y: (parent.height - 16px) / 2; width: 16px; height: 16px; }
             fring := Ring { id: task.folder-id; radius: 6px; enabled: task.folder-enabled; }
-            folder-hit := TouchArea { enabled: task.folder-enabled; clicked => { Focus.request(task.folder-id, Kind.Button); root.open-folder(); } }
+            folder-hit := TouchArea { mouse-cursor: MouseCursor.pointer; enabled: task.folder-enabled; clicked => { Focus.request(task.folder-id, Kind.Button); root.open-folder(); } }
         }
         if task.show-remove: Rectangle {
             width: root.action-size; height: root.action-size;
@@ -207,7 +208,7 @@ export component DownloadItem inherits Rectangle {
             opacity: task.busy ? 0.42 : 1.0;
             Image { source: @image-url("../../assets/icons/trash-2.svg"); x: (parent.width - 16px) / 2; y: (parent.height - 16px) / 2; width: 16px; height: 16px; }
             xring := Ring { id: task.remove-id; radius: 6px; enabled: !task.busy; }
-            remove-hit := TouchArea { enabled: !task.busy; clicked => { Focus.request(task.remove-id, Kind.Button); root.remove(); } }
+            remove-hit := TouchArea { mouse-cursor: MouseCursor.pointer; enabled: !task.busy; clicked => { Focus.request(task.remove-id, Kind.Button); root.remove(); } }
         }
     }
     if task.expanded: Rectangle {
@@ -256,7 +257,7 @@ component QueueTab inherits Rectangle {
     Image { x: 13px; y: 13px; width: 16px; height: 16px; source: root.icon; colorize: root.selected ? Tokens.green : Tokens.muted; }
     wording := Text { x: 37px; width: parent.width - 44px; height: parent.height; vertical-alignment: center; text: root.label; color: root.selected ? Tokens.text : Tokens.muted; font-size: 13px; font-weight: 650; }
     Ring { id: root.focus-id; radius: 6px; }
-    hit := TouchArea { clicked => { Focus.request(root.focus-id, Kind.Button); root.activated(); } }
+    hit := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { Focus.request(root.focus-id, Kind.Button); root.activated(); } }
 }
 
 export component QueuePage inherits Entrance {
