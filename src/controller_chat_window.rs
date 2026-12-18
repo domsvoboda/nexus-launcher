@@ -175,6 +175,13 @@ pub(super) struct Windows {
     chats: BTreeMap<String, Chat>,
 }
 
+/// Slint globals belong to one window, so a chat window needs its own copy.
+fn copy_motion(ui: &App, view: &DesktopChat) {
+    let (from, to) = (ui.global::<Motion>(), view.global::<Motion>());
+    to.set_reduced(from.get_reduced());
+    to.set_low_power(from.get_low_power());
+}
+
 impl Controller {
     fn pop_chat_account(&self) -> Option<Account> {
         if !self.has_snapshot
@@ -201,6 +208,15 @@ impl Controller {
         self.pop_chats
             .chats
             .retain(|_, chat| !chat.events.borrow().closed);
+    }
+    /// Applies low-power mode to every open window at once.
+    pub(super) fn paint_motion(&self, ui: &App) {
+        if self.supports_setting(crate::core_settings::ui::LOW_POWER) {
+            ui.global::<Motion>().set_low_power(crate::domain::snapshot::SettingsVm::from_json(&self.snapshot).low_power);
+        }
+        for chat in self.pop_chats.chats.values() {
+            copy_motion(ui, &chat.view);
+        }
     }
     pub(super) fn close_pop_chat(&mut self, peer: &str) {
         if let Some(chat) = self.pop_chats.chats.remove(peer) {
@@ -249,8 +265,7 @@ impl Controller {
         }
         let result = (|| -> Result<Chat, slint::PlatformError> {
             let view = DesktopChat::new()?;
-            // Slint globals belong to one window, so this one needs its own copy.
-            view.global::<Motion>().set_reduced(ui.global::<Motion>().get_reduced());
+            copy_motion(ui, &view);
             let chat = Chat::new(view);
             self.paint_pop_chat_identity(peer, &chat.view);
             chat.view.set_subtitle("Xbox".into());

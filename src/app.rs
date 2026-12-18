@@ -244,6 +244,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Err(Box::new(error));
         }
     };
+    ui.global::<crate::generated::Motion>().set_low_power(crate::core_settings::ui::startup_low_power(&options.profile));
     crate::platform::motion::follow(ui.as_weak());
     // App::new selects a backend; the Wayland/X11 identity is applied on show.
     slint::set_xdg_app_id(crate::platform::guide_shortcut::APP_ID)?;

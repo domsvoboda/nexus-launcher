@@ -1808,6 +1808,10 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     ui.set_settings_tray_help(tray_help.into());
     ui.set_settings_tray_available(tray_available);
     ui.set_settings_tray_on(settings.close_to_tray);
+    ui.set_settings_low_power_label(t.t("settings.low_power_mode").into());
+    ui.set_settings_low_power_help(t.t("settings.low_power_mode_help").into());
+    ui.set_settings_low_power_on(settings.low_power);
+    ui.set_settings_low_power_editable(ctrl.supports_setting(crate::core_settings::ui::LOW_POWER));
     ui.set_settings_launcher_check_enabled(ctrl.can_check_component_updates());
     ui.set_settings_launcher_check_busy(ctrl.component_update_check_pending());
     ui.set_settings_update_all_visible(ctrl.component_update_ready());

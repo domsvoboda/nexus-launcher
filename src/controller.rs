@@ -3861,6 +3861,13 @@ impl Controller {
                     }
                 }
             }
+            "settings-low-power" if ready && self.supports_setting(crate::core_settings::ui::LOW_POWER) => {
+                let patch = json!({(crate::core_settings::ui::LOW_POWER): target == "true"});
+                if let Err(reason) = self.send(ui, wire, "update-settings", vec![patch], "save-low-power") {
+                    self.toast(ui, "error", &self.lang.text(&reason));
+                }
+                self.paint(ui);
+            }
             "settings-controller-default" if ready && self.page == "settings" && self.dialog.is_none()
                 && self.picker.is_none() && matches!(value, "true" | "false") && self.controller_default_editable(target) => {
                 if let Err(reason) = self.send(ui, wire, "update-settings", vec![json!({(target): value == "true"})], "save-controller-default") {
@@ -8019,6 +8026,7 @@ impl Controller {
         self.notifications.sync(&self.snapshot);
         use slint::ComponentHandle;
         crate::ui::paint::paint(self, ui);
+        self.paint_motion(ui);
         if refresh_focus {
             self.prepare_input_frame(ui);
             self.finish_input_frame(ui);

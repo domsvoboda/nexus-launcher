@@ -255,6 +255,10 @@ export component App inherits Window {
     in property <string> settings-save-language;
     in property <string> settings-tray-label;
     in property <string> settings-tray-help;
+    in property <string> settings-low-power-label;
+    in property <string> settings-low-power-help;
+    in property <bool> settings-low-power-on;
+    in property <bool> settings-low-power-editable;
     in property <string> settings-launcher-version;
     in property <string> settings-release-notes-label;
     in property <NotesView> release-notes;
@@ -1305,6 +1309,9 @@ export component App inherits Window {
                     save-language: root.settings-save-language;
                     tray-label: root.settings-tray-label;
                     tray-help: root.settings-tray-help;
+                    low-power-label: root.settings-low-power-label; low-power-help: root.settings-low-power-help;
+                    low-power-on: root.settings-low-power-on; low-power-editable: root.settings-low-power-editable;
+                    low-power-toggled(value) => { root.intent("settings-low-power", value ? "true" : "false", ""); }
                      launcher-title: "Nexus Launcher";
                     launcher-version: root.settings-launcher-version;
                     release-notes-label: root.settings-release-notes-label;

@@ -7,11 +7,15 @@ const RECORD: &str = ".nexus-ui-preferences-v1.json";
 // Older AppImages reject unknown fields in the original record. Keep their
 // record usable while committing the new interface controls together.
 const INTERFACE_RECORD: &str = ".nexus-interface-preferences-v1.json";
+// Older AppImages also reject unknown fields here, so newer preferences get
+// their own record.
+const MOTION_RECORD: &str = ".nexus-motion-preferences-v1.json";
 const LOCK: &str = ".nexus-ui-preferences-v1.lock";
 const LIMIT: u64 = 512;
 pub(crate) const SCALE: &str = "interfaceScalePercent";
 pub(crate) const SCALES: &[u16] = &[0, 100, 125, 150, 175, 200];
-const KEYS: &[&str] = &["interfaceLanguage", "closeToTray", SCALE];
+pub(crate) const LOW_POWER: &str = "lowPowerMode";
+const KEYS: &[&str] = &["interfaceLanguage", "closeToTray", SCALE, LOW_POWER];
 
 pub(crate) fn scale(percent: i64) -> Option<u16> {
     u16::try_from(percent).ok().filter(|value| SCALES.contains(value))
@@ -28,7 +32,7 @@ pub(crate) fn isolated(patch: &Value) -> bool {
 fn validate(fields: &Map<String, Value>) -> bool {
     fields.iter().all(|(key, value)| match key.as_str() {
         "interfaceLanguage" => value.as_str().is_some_and(|lang| lang == "system" || crate::i18n::interface_languages().contains(&lang)),
-        "closeToTray" => value.is_boolean(),
+        "closeToTray" | LOW_POWER => value.is_boolean(),
         SCALE => value.as_i64().and_then(scale).is_some(),
         _ => false,
     })
@@ -53,8 +57,13 @@ fn load(dir: &File, owner: u32, record: &str) -> io::Result<Map<String, Value>> 
     file.take(LIMIT + 1).read_to_end(&mut raw)?;
     if raw.len() as u64 > LIMIT { return Err(invalid("UI preferences exceed their limit")); }
     let fields = serde_json::from_slice::<Map<String, Value>>(&raw)?;
-    if !validate(&fields) || (record == RECORD && fields.contains_key(SCALE))
-        || (record == INTERFACE_RECORD && fields.contains_key("closeToTray")) {
+    let belongs = |key: &String| match key.as_str() {
+        LOW_POWER => record == MOTION_RECORD,
+        SCALE => record == INTERFACE_RECORD,
+        "closeToTray" => record == RECORD,
+        _ => record != MOTION_RECORD,
+    };
+    if !validate(&fields) || !fields.keys().all(belongs) {
         return Err(invalid("Invalid saved UI preferences"));
     }
     Ok(fields)
@@ -65,6 +74,7 @@ pub(crate) fn view(dir: Option<&File>, owner: u32) -> Map<String, Value> {
     let Some(dir) = dir else { return Map::new(); };
     let mut fields = load(dir, owner, RECORD).unwrap_or_default();
     fields.extend(load(dir, owner, INTERFACE_RECORD).unwrap_or_default());
+    fields.extend(load(dir, owner, MOTION_RECORD).unwrap_or_default());
     fields
 }
 
@@ -73,6 +83,14 @@ pub(crate) fn startup_scale(profile: &Path) -> Option<String> {
     let dir = profile_directory(profile, owner).ok()?;
     let percent = load(&dir, owner, INTERFACE_RECORD).ok()?.get(SCALE)?.as_i64().and_then(scale)?;
     (percent != 0).then(|| (f32::from(percent) / 100.0).to_string())
+}
+
+pub(crate) fn startup_low_power(profile: &Path) -> bool {
+    let read = || {
+        let owner = fs::metadata("/proc/self").ok()?.uid();
+        load(&profile_directory(profile, owner).ok()?, owner, MOTION_RECORD).ok()?.get(LOW_POWER)?.as_bool()
+    };
+    read().unwrap_or(false)
 }
 
 pub(super) fn save(profile: &Path, patch: &Map<String, Value>) -> io::Result<()> {
@@ -88,7 +106,10 @@ pub(super) fn save(profile: &Path, patch: &Map<String, Value>) -> io::Result<()>
     let interface = if patch.contains_key("interfaceLanguage") || patch.contains_key(SCALE) {
         load(&dir, owner, INTERFACE_RECORD)?
     } else { Map::new() };
-    let (record, mut fields) = if patch.contains_key(SCALE) || !interface.is_empty() {
+    let (record, mut fields) = if patch.contains_key(LOW_POWER) {
+        if patch.len() > 1 { return Err(invalid("Save low-power mode separately from other interface settings")); }
+        (MOTION_RECORD, Map::new())
+    } else if patch.contains_key(SCALE) || !interface.is_empty() {
         if patch.contains_key("closeToTray") { return Err(invalid("Save tray preferences separately from interface settings")); }
         (INTERFACE_RECORD, interface)
     } else {
@@ -169,5 +190,27 @@ mod tests {
         crate::core_settings::update(&profile, &json!({(SCALE):0})).unwrap();
         assert_eq!(startup_scale(&profile),None);
         assert_eq!(crate::core::snapshot(&profile).unwrap()["settings"]["interfaceLanguage"],"de");
+    }
+
+    #[test]
+    fn low_power_mode_leaves_the_records_older_versions_read_alone() {
+        let slot = tempfile::Builder::new().prefix("ui-motion-").tempdir_in(crate::core::profiles_root()).unwrap();
+        let profile = slot.path().join("service");
+        fs::DirBuilder::new().mode(0o700).create(&profile).unwrap();
+        assert!(!startup_low_power(&profile));
+        crate::core_settings::update(&profile, &json!({"closeToTray":true})).unwrap();
+        crate::core_settings::update(&profile, &json!({"interfaceLanguage":"de",(SCALE):150})).unwrap();
+        let older = || [RECORD, INTERFACE_RECORD].map(|record| fs::read(profile.join(record)).unwrap());
+        let before = older();
+        crate::core_settings::update(&profile, &json!({(LOW_POWER):true})).unwrap();
+        assert_eq!(older(), before);
+        assert!(startup_low_power(&profile));
+        let settings = crate::core::snapshot(&profile).unwrap()["settings"].clone();
+        assert_eq!((&settings[LOW_POWER], &settings["closeToTray"], &settings[SCALE]), (&json!(true), &json!(true), &json!(150)));
+        assert!(crate::core_settings::update(&profile, &json!({(LOW_POWER):"true"})).is_err());
+        assert!(crate::core_settings::update(&profile, &json!({(LOW_POWER):false,"closeToTray":false})).is_err());
+        assert!(startup_low_power(&profile));
+        crate::core_settings::update(&profile, &json!({(LOW_POWER):false})).unwrap();
+        assert!(!startup_low_power(&profile));
     }
 }

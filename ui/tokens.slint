@@ -6,13 +6,16 @@
 // notifications.css and tooltip.css. Approved control tokens override that baseline.
 
 // Motion timings shared by every page. `reduced` follows the desktop's reduced
-// motion preference (set by Rust) and turns every transition into a cut.
+// motion preference and `low-power` the launcher's own setting, both set by
+// Rust. Either one turns every transition into a cut.
 export global Motion {
     in-out property <bool> reduced: false;
-    out property <duration> focus: root.reduced ? 0ms : 80ms;
-    out property <duration> quick: root.reduced ? 0ms : 120ms;
-    out property <duration> enter: root.reduced ? 0ms : 180ms;
-    out property <duration> zoom: root.reduced ? 0ms : 380ms;
+    in-out property <bool> low-power: false;
+    out property <bool> still: root.reduced || root.low-power;
+    out property <duration> focus: root.still ? 0ms : 80ms;
+    out property <duration> quick: root.still ? 0ms : 120ms;
+    out property <duration> enter: root.still ? 0ms : 180ms;
+    out property <duration> zoom: root.still ? 0ms : 380ms;
 }
 
 export global Tokens {

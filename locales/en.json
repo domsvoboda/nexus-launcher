@@ -1170,6 +1170,8 @@
   "message.invalid_dualshock4_compatibility_setting": "Invalid DualShock 4 compatibility setting.",
   "settings.close_to_tray": "Close to system tray",
   "settings.close_to_tray_help": "Keep Nexus Launcher and downloads running after closing the window. Choose Quit in the tray to exit. Desktop mode only.",
+  "settings.low_power_mode": "Low-power mode",
+  "settings.low_power_mode_help": "Turns off animations and transitions to use less power.",
   "settings.tray_saved": "System tray preference saved.",
   "settings.cache_limit_error": "Enter a cache limit between 0.25 and 1024 GiB.",
   "cloud.warning_title": "Cloud saves need attention",

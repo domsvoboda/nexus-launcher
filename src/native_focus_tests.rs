@@ -5552,3 +5552,116 @@ fn store_card_artwork_grows_into_the_details_hero() {
     ui.set_detail_hero_loaded(false);ui.set_detail_open(false);settle();
     ui.set_detail_open(true);assert_eq!(art(&frame(0)),0);assert_eq!(art(&settle()),0);
 }
+
+#[test]
+fn low_power_mode_switch_is_saved_and_stops_every_transition() {
+    use serde_json::{json,Value};
+    use slint::{LogicalPosition,platform::{PointerEventButton::Left,WindowEvent}};
+    let window=MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock=Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform{window:window.clone(),clock:clock.clone()})).unwrap();
+    let ui=crate::generated::App::new().unwrap();window.set_size(PhysicalSize::new(1440,1100));ui.show().unwrap();
+    let mut c=Controller::new(crate::i18n::Lang::new("en"));c.page="settings".into();c.implemented.push("update-settings".into());
+    let hits=Rc::new(RefCell::new(std::collections::HashMap::new()));let render=hits.clone();
+    ui.global::<crate::generated::Focus>().on_publish(move|_,id,_,x,y,w,h,_|{render.borrow_mut().insert(id,(x+w/2.,y+h/2.));});
+    let emitted=Rc::new(RefCell::new(Vec::new()));let intents=emitted.clone();
+    ui.on_intent(move|action,key,value|intents.borrow_mut().push((action,key,value)));
+    let motion=ui.global::<crate::generated::Motion>();
+    // The value read from disk at startup holds until Core's settings arrive.
+    motion.set_low_power(true);c.paint(&ui);assert!(motion.get_still());
+    c.apply_snapshot(&ui,&json!({"settings":{"firstRunCompleted":true,"interfaceLanguage":"en"},"editableSettings":["closeToTray","lowPowerMode"],"games":[]}));
+    assert!(!motion.get_still());
+    let mut pixels=vec![Rgb8Pixel::default();1440*1100];
+    for _ in 0..8{clock.set(clock.get()+Duration::from_millis(40));slint::platform::update_timers_and_animations();window.draw_if_needed(|r|{r.render(&mut pixels,1440);});}
+    let (wire,frames)=crate::wire::Wire::capturing_for_tests();
+    let ready=&crate::domain::connection::Connection::Ready;
+    for on in [true,false] {
+        let (x,y)=hits.borrow()[&6111];let position=LogicalPosition::new(x,y);
+        for event in [WindowEvent::PointerMoved{position},WindowEvent::PointerPressed{position,button:Left},WindowEvent::PointerReleased{position,button:Left}]{ui.window().dispatch_event(event);}
+        let (action,key,value)=emitted.borrow_mut().pop().unwrap();
+        c.intent(&ui,&wire,"fixture",ready,&action,&key,&value);
+        let request:Value=serde_json::from_slice(&frames.try_recv().unwrap()[4..]).unwrap();
+        assert_eq!((&request["method"],&request["args"]),(&json!("update-settings"),&json!([{"lowPowerMode":on}])));
+        let id=request["id"].as_str().unwrap();wire.complete_request(id);
+        c.response(&ui,&wire,id,true,&json!({"firstRunCompleted":true,"interfaceLanguage":"en","lowPowerMode":on}),None);
+        assert_eq!((ui.get_settings_low_power_on(),motion.get_still()),(on,on));
+        // The desktop's own preference still applies without low-power mode.
+        motion.set_reduced(true);assert!(motion.get_still());motion.set_reduced(false);
+    }
+}
+
+/// Frame pacing of the real transitions in a real fullscreen window. Run with
+/// `cargo test --release --locked animation_frame_pacing -- --ignored --nocapture`,
+/// and `NEXUS_BENCH_RENDERER=software` (or `femtovg`) to compare renderers.
+#[test]
+#[ignore = "opens a fullscreen window on the current Wayland desktop"]
+fn animation_frame_pacing() {
+    use crate::generated::{CatalogCard,CatalogRow};
+    use slint::{ModelRc,Timer,VecModel,winit_030::{EventResult,WinitWindowAccessor,winit}};
+    use std::{cell::RefCell,time::Instant};
+    use winit::{event_loop::EventLoop,platform::wayland::EventLoopBuilderExtWayland};
+    let mut builder=EventLoop::<slint::winit_030::SlintEvent>::with_user_event();
+    builder.with_any_thread(true).with_wayland();
+    let mut selector=slint::BackendSelector::new().backend_name("winit".into()).with_winit_event_loop_builder(builder);
+    if let Ok(name)=std::env::var("NEXUS_BENCH_RENDERER"){selector=selector.renderer_name(name);}
+    selector.select().unwrap();
+    let ui=crate::generated::App::new().unwrap();
+    ui.set_booting(false);ui.window().set_fullscreen(true);
+    let art=|seed:usize,w:u32,h:u32|{
+        let mut image=slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(w,h);
+        for (i,p) in image.make_mut_slice().iter_mut().enumerate(){*p=slint::Rgba8Pixel{r:(i*seed) as u8,g:(i/w as usize) as u8,b:(seed*40) as u8,a:255};}
+        slint::Image::from_rgba8(image)
+    };
+    let mut id=3300;
+    let rows=(0..8).map(|index|CatalogRow{index,cards:ModelRc::new(VecModel::from((0..6).map(|_|{id+=1;
+        CatalogCard{product_id:format!("{id}").into(),title:"A game title".into(),art:art(id as usize,600,900),loaded:true,focus_id:id,..Default::default()}}).collect::<Vec<_>>()))}).collect::<Vec<_>>();
+    ui.set_store_featured_loading(false);ui.set_store_rows(ModelRc::new(VecModel::from(rows)));
+    ui.set_detail_title("A game title".into());ui.set_detail_hero(art(7,1920,1080));ui.set_detail_hero_loaded(true);
+    ui.set_page("store".into());
+    let frames=Rc::new(RefCell::new(Vec::<Instant>::new()));
+    let seen=frames.clone();
+    ui.window().on_winit_window_event(move|_,event|{
+        if matches!(event,winit::event::WindowEvent::RedrawRequested){seen.borrow_mut().push(Instant::now());}
+        EventResult::Propagate
+    });
+    let results=Rc::new(RefCell::new(std::collections::BTreeMap::<&str,(usize,Vec<f64>,f64)>::new()));
+    let cpu=||{
+        let mut t=nix::libc::timespec{tv_sec:0,tv_nsec:0};
+        unsafe{nix::libc::clock_gettime(nix::libc::CLOCK_PROCESS_CPUTIME_ID,&mut t)};
+        t.tv_sec as f64+t.tv_nsec as f64/1e9
+    };
+    let steps:[(&str,fn(&crate::generated::App));6]=[
+        ("open details",|ui|{
+            let art=slint::Model::row_data(&slint::Model::row_data(&ui.get_store_rows(),0).unwrap().cards,2).unwrap().art;
+            ui.global::<crate::generated::CardZoom>().invoke_launch(art,true,700.,400.,200.,300.);ui.set_detail_open(true);
+        }),
+        ("close details",|ui|ui.set_detail_open(false)),
+        ("change page",|ui|ui.set_page("downloads".into())),
+        ("return to store",|ui|ui.set_page("store".into())),
+        ("open social",|ui|ui.set_social_open(true)),
+        ("close social",|ui|ui.set_social_open(false)),
+    ];
+    const ROUNDS:usize=5;
+    let timer=Timer::default();let step=Cell::new(0);let weak=ui.as_weak();let began=Cell::new(None::<(Instant,f64)>);let out=results.clone();
+    timer.start(slint::TimerMode::Repeated,Duration::from_millis(700),move||{
+        let ui=weak.unwrap();let index=step.get();
+        if let Some((start,busy))=began.get(){
+            // The shortest transition is 180 ms; count only frames inside it.
+            let name=steps[(index-1)%steps.len()].0;
+            let times=frames.borrow().iter().copied().filter(|t|*t>=start&&*t<start+Duration::from_millis(180)).collect::<Vec<_>>();
+            let mut all=out.borrow_mut();let entry=all.entry(name).or_default();
+            entry.0+=times.len();entry.2+=cpu()-busy;
+            entry.1.extend(times.windows(2).map(|pair|(pair[1]-pair[0]).as_secs_f64()*1000.));
+        }
+        frames.borrow_mut().clear();
+        if index==steps.len()*ROUNDS{slint::quit_event_loop().unwrap();return;}
+        if index==0&&began.get().is_none(){ui.window().with_winit_window(|w|eprintln!("[pacing] {:?} scale {} refresh {:?} mHz",w.inner_size(),w.scale_factor(),w.current_monitor().and_then(|m|m.refresh_rate_millihertz())));}
+        began.set(Some((Instant::now(),cpu())));steps[index%steps.len()].1(&ui);step.set(index+1);
+    });
+    ui.run().unwrap();
+    for (name,(count,mut gaps,busy)) in results.take() {
+        gaps.sort_by(f64::total_cmp);
+        let at=|q:f64|gaps.get(((gaps.len() as f64-1.)*q) as usize).copied().unwrap_or(f64::NAN);
+        eprintln!("[pacing] {name:<16} {:>4.0} fps  median {:>5.1} ms  p95 {:>5.1} ms  worst {:>5.1} ms  cpu {:>4.0} ms",count as f64/(ROUNDS as f64*0.18),at(0.5),at(0.95),at(1.),busy*1000./ROUNDS as f64);
+    }
+}
