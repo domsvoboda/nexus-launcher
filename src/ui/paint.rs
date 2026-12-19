@@ -2470,6 +2470,14 @@ fn paint_overlays(ctrl: &mut Controller, ui: &App) {
                 else {t.t("native.cancelling_the_download_42eb523eea").into()}
             }else{Default::default()});
             ui.set_dialog_delete_hint(if delete_hint {t.t("native.tick_the_box_to_confirm_permanent_deletion_776cfc10ec").into()}else{Default::default()});
+            // A running install without a known percentage still shows it is working.
+            let installing=match dialog.kind.as_str() {
+                "component-update-running"=>Some(ctrl.component_update_progress(&dialog.target)),
+                "runtime-import-running"=>Some(ctrl.snapshot().child("runtimeImport").filter(|v|v.text("requestId")==Some(dialog.target.as_str())).and_then(|v|v.int("progress"))),
+                _=>None,
+            };
+            ui.set_dialog_progress_visible(installing.is_some());
+            ui.set_dialog_progress(installing.flatten().map_or(-1,|percent|percent.clamp(0,100) as i32));
             ui.set_dialog_show_danger(dialog.danger.is_some());
             let manual_import = dialog.kind == "import-path";
             ui.set_dialog_import_path(manual_import);

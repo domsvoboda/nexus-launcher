@@ -278,3 +278,23 @@ fn startup_component_discovery_projects_separate_backend_and_runtime_cards() {
     assert!(p.poll(&data).unwrap().1.is_ok());
     assert_eq!(p.status(&data)["backend"]["plan"],explicit);
 }
+
+#[test]
+fn archive_progress_is_reported_only_while_a_tracked_download_runs() {
+    let transfer=Transfer::default();
+    let shown=||{let mut view=json!({});transfer.project(&mut view);view["progress"].clone()};
+    assert_eq!(shown(),Value::Null);
+    transfer.track(||{
+        let mut archive=Metered::new(io::repeat(0).take(200),Some(200));
+        assert_eq!(shown(),0);
+        archive.read_exact(&mut [0;50]).unwrap();assert_eq!(shown(),25);
+        archive.read_exact(&mut [0;150]).unwrap();assert_eq!(shown(),Value::Null,"checking the finished file has no percentage");
+        let mut stopped=Metered::new(io::repeat(0).take(200),Some(200));
+        stopped.read_exact(&mut [0;20]).unwrap();assert_eq!(shown(),10);
+        drop(stopped);assert_eq!(shown(),Value::Null);
+        let mut unsized_=Metered::new(io::repeat(0).take(200),None);
+        unsized_.read_exact(&mut [0;20]).unwrap();assert_eq!(shown(),Value::Null);
+    });
+    let mut other=Metered::new(io::repeat(0).take(200),Some(200));
+    other.read_exact(&mut [0;20]).unwrap();assert_eq!(shown(),Value::Null);
+}

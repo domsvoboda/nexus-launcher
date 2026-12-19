@@ -4599,12 +4599,18 @@ impl Controller {
         })
     }
 
-    pub fn component_update_phase(&self, plan_id: &str) -> Option<String> {
+    fn running_component_update(&self, plan_id: &str) -> Option<&Json> {
         let status = self.snapshot.child("componentUpdates")?;
         if status.flag("running") != Some(true) {return None;}
-        let section=if status.child("plan").and_then(|p|p.text("id"))==Some(plan_id) {status} else {
-            status.child("backend").filter(|b|b.child("plan").and_then(|p|p.text("id"))==Some(plan_id))?
-        };
+        if status.child("plan").and_then(|p|p.text("id"))==Some(plan_id) {Some(status)} else {
+            status.child("backend").filter(|b|b.child("plan").and_then(|p|p.text("id"))==Some(plan_id))
+        }
+    }
+    pub fn component_update_progress(&self, plan_id: &str) -> Option<i64> {
+        self.running_component_update(plan_id)?.int("progress")
+    }
+    pub fn component_update_phase(&self, plan_id: &str) -> Option<String> {
+        let section=self.running_component_update(plan_id)?;
         let phase: String = section.text("phase")?.chars().filter(|ch| !ch.is_control()).take(112).collect();
         (!phase.is_empty()).then_some(phase)
     }

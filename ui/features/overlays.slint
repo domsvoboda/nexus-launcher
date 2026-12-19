@@ -7,7 +7,7 @@ import { CheckField } from "../primitives.slint";
 
 import { ScrollView, TextEdit } from "std-widgets.slint";
 import { Tokens, Motion } from "../tokens.slint";
-import { PrimaryButton, SecondaryButton, Ring, Kind, Focus, Spinner, SelectControl, Entrance } from "../primitives.slint";
+import { PrimaryButton, SecondaryButton, Ring, Kind, Focus, Spinner, ProgressBar, SelectControl, Entrance } from "../primitives.slint";
 import { MenuItem, MenuEntry } from "../models.slint";
 
 // `game-context-menu` / manage menu: 215px, 5px padding, item hover #464b52.
@@ -74,6 +74,9 @@ export component DialogShell inherits Entrance {
     in property <string> danger-label;
     in property <string> delete-hint;
     in property <string> progress-note;
+    in property <bool> progress-visible: false;
+    // Percent done, or negative while it is unknown.
+    in property <int> progress: -1;
     in property <string> delete-check-label;
     in property <bool> delete-checked;
     callback delete-toggled(bool);
@@ -194,6 +197,14 @@ export component DialogShell inherits Entrance {
                 label: root.delete-check-label; checked: root.delete-checked; enabled: !root.busy;
                 description: root.delete-hint;
                 focus-id: 8825; toggled(value) => { root.delete-toggled(value); }
+            }
+            if root.progress-visible: Rectangle {
+                height: 16px;
+                ProgressBar {
+                    x: 0px; y: 5px; width: parent.width - (root.progress < 0 ? 0px : 44px);
+                    value: root.progress; indeterminate: root.progress < 0;
+                }
+                if root.progress >= 0: Text { x: parent.width - 40px; width: 40px; height: parent.height; text: root.progress + "%"; color: Tokens.text; font-size: 12px; horizontal-alignment: right; vertical-alignment: center; }
             }
             if root.progress-note != "": Text { text: root.progress-note; color: Tokens.text; font-size: 12px; wrap: word-wrap; }
             HorizontalLayout {

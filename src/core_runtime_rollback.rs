@@ -99,6 +99,6 @@ impl Service {
             let mut state=Publication::default();let result=apply(&profile,&id,&stamp,&work,&mut state);
             json!({"family":id,"success":result.is_ok(),"committed":state.committed,"buildId":state.build,"durability":state.durability,"error":result.err().map(|e|e.to_string())})
         })?;
-        self.job=Some(Job{request:request.into(),family,cancel,phase,worker:Some(worker)});Ok(())
+        self.job=Some(Job{request:request.into(),family,cancel,phase,transfer:Default::default(),worker:Some(worker)});Ok(())
     }
 }

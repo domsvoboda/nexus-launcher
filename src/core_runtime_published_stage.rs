@@ -194,7 +194,7 @@ impl PreparedRelease {
 pub(super) fn install(profile:&Path,approval:&ApprovedRelease,work:&Work,state:&mut Publication)->io::Result<()> {
     let prepared=prepare_with(profile,approval,work,
         |url,max|core_components::fetch(url,max,&work.cancel),
-        |url|Ok(core_components::asset_response(url,true,&work.cancel)?.into_body().into_reader()))?;
+        |url|core_components::archive(url,&work.cancel))?;
     prepared.publish_update(profile,work,state)?;
     work.phase("Runtime installed");
     Ok(())

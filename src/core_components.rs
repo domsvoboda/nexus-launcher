@@ -12,7 +12,7 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         Arc,
     },
     thread::JoinHandle,
@@ -80,6 +80,56 @@ pub(crate) fn asset_response(url:&str,archive:bool,cancel:&AtomicBool)->io::Resu
         return Ok(response);
     }
     Err(invalid("Too many runtime release redirects"))
+}
+
+/// Percentage of the archive a component install is downloading, or nothing
+/// between downloads.
+#[derive(Clone)]
+pub(crate) struct Transfer(Arc<AtomicU8>);
+const NO_TRANSFER:u8=u8::MAX;
+impl Default for Transfer {fn default()->Self {Self(Arc::new(AtomicU8::new(NO_TRANSFER)))}}
+thread_local! {static TRANSFER:std::cell::RefCell<Option<Transfer>> = const {std::cell::RefCell::new(None)};}
+impl Transfer {
+    /// Every archive `work` opens on this thread reports here.
+    pub(crate) fn track<T>(&self,work:impl FnOnce()->T)->T {
+        let outer=TRANSFER.replace(Some(self.clone()));
+        let result=work();
+        TRANSFER.set(outer);
+        result
+    }
+    pub(crate) fn project(&self,view:&mut Value) {
+        let percent=self.0.load(Ordering::Relaxed);
+        if percent!=NO_TRANSFER {view["progress"]=percent.into();}
+    }
+}
+struct Metered<R> {inner:R,done:u64,total:u64,transfer:Transfer}
+impl<R> Metered<R> {
+    fn new(inner:R,total:Option<u64>)->Self {
+        let transfer=TRANSFER.with_borrow(Clone::clone).unwrap_or_default();
+        let metered=Self{inner,done:0,total:total.unwrap_or(0),transfer};
+        metered.report();
+        metered
+    }
+    fn report(&self) {
+        let percent=if self.done<self.total {(self.done*100/self.total) as u8} else {NO_TRANSFER};
+        self.transfer.0.store(percent,Ordering::Relaxed);
+    }
+}
+impl<R:Read> Read for Metered<R> {
+    fn read(&mut self,buffer:&mut [u8])->io::Result<usize> {
+        let size=self.inner.read(buffer)?;
+        self.done+=size as u64;
+        self.report();
+        Ok(size)
+    }
+}
+impl<R> Drop for Metered<R> {
+    fn drop(&mut self) {self.transfer.0.store(NO_TRANSFER,Ordering::Relaxed);}
+}
+pub(crate) fn archive(url:&str,cancel:&AtomicBool)->io::Result<impl Read> {
+    let body=asset_response(url,true,cancel)?.into_body();
+    let total=body.content_length();
+    Ok(Metered::new(body.into_reader(),total))
 }
 
 pub(crate) fn fetch(url:&str,max:u64,cancel:&AtomicBool)->io::Result<Vec<u8>> {

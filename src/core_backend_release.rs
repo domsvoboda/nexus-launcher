@@ -280,7 +280,7 @@ pub(crate) fn download_install(target:&InstallTarget,stage:&std::fs::File,cancel
         .filter(|r|r.token==target.token && r.launcher_compatible && r.manifest.version==target.version
             && r.manifest.sdk_base_version.as_deref()==Some(target.sdk.as_str()) && r.manifest.account_status.as_deref()==Some("read-only-stdio-v1"))
         .ok_or_else(||crate::core_components::stale("The reviewed backend changed. Check again."))?;
-    let archive=crate::core_components::asset_response(&r.archive.url,true,cancel)?.into_body().into_reader();
+    let archive=crate::core_components::archive(&r.archive.url,cancel)?;
     payload::verify_into(&r.package,&r.manifest,&r.archive,archive,cancel,Some(stage))?;
     Ok(super::core_managed_backend::Receipt::new(&target.token,&target.version,&target.sdk,
         r.manifest.minimum_launcher.as_deref().ok_or_else(||invalid("Missing backend minimum launcher version"))?,r.manifest.files.digests()))
@@ -323,9 +323,7 @@ fn verify_with<R: io::Read>(
 pub(crate) fn verify_download(review: &str, cancel: &AtomicBool) -> io::Result<Value> {
     let read = |url: &str, max| crate::core_components::fetch(url, max, cancel);
     verify_with(env!("CARGO_PKG_VERSION"), review, cancel, read, |url| {
-        Ok(crate::core_components::asset_response(url, true, cancel)?
-            .into_body()
-            .into_reader())
+        crate::core_components::archive(url, cancel)
     })
 }
 

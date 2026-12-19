@@ -725,6 +725,7 @@ struct Job {
     family: String,
     cancel: Arc<AtomicBool>,
     phase: Arc<Mutex<String>>,
+    transfer: crate::core_components::Transfer,
     worker: Option<JoinHandle<Value>>,
 }
 impl Drop for Job {
@@ -760,7 +761,9 @@ impl Service {
     pub fn view(&self) -> Value {
         match &self.job {
             Some(j) => {
-                json!({"running":true,"requestId":j.request,"family":j.family,"phase":j.phase.lock().map(|p|p.clone()).unwrap_or_default(),"stopping":j.cancel.load(Ordering::Acquire)})
+                let mut view=json!({"running":true,"requestId":j.request,"family":j.family,"phase":j.phase.lock().map(|p|p.clone()).unwrap_or_default(),"stopping":j.cancel.load(Ordering::Acquire)});
+                j.transfer.project(&mut view);
+                view
             }
             None => json!({"running":false}),
         }
@@ -828,6 +831,7 @@ impl Service {
             family: id,
             cancel,
             phase,
+            transfer: Default::default(),
             worker: Some(worker),
         });
         Ok(())
@@ -837,12 +841,13 @@ impl Service {
         let profile=profile.to_owned();let id=approval.family().to_owned();let family=id.clone();
         let cancel=Arc::new(AtomicBool::new(false));let phase=Arc::new(Mutex::new("Preparing published runtime".into()));
         let work=Work{cancel:cancel.clone(),phase:phase.clone(),deadline:Instant::now()+Duration::from_secs(1800)};
+        let transfer=crate::core_components::Transfer::default();let meter=transfer.clone();
         let worker=std::thread::Builder::new().name("nexus-runtime-install".into()).spawn(move||{
             let mut state=Publication::default();
-            let result=published::install(&profile,&approval,&work,&mut state);
+            let result=meter.track(||published::install(&profile,&approval,&work,&mut state));
             json!({"family":family,"success":result.is_ok(),"committed":state.committed,"buildId":state.build,"durability":state.durability,"oldRuntimeCleanup":state.old_runtime_cleanup,"error":result.err().map(|e|e.to_string())})
         })?;
-        self.job=Some(Job{request:request.into(),family:id,cancel,phase,worker:Some(worker)});
+        self.job=Some(Job{request:request.into(),family:id,cancel,phase,transfer,worker:Some(worker)});
         Ok(())
     }
     pub fn poll(&mut self) -> Option<(String, Value)> {

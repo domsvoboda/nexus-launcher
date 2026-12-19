@@ -18,6 +18,7 @@ struct Job {
     request:String,
     cancel:Arc<AtomicBool>,
     phase:Arc<Mutex<String>>,
+    transfer:Transfer,
     worker:Option<JoinHandle<Vec<Row>>>,
 }
 impl Drop for Job {
@@ -51,6 +52,7 @@ impl State {
         if let Some((id,rows))=&self.result {status["result"]=Self::result_view(id,rows);}
         if let Some(job)=&self.job {
             if let Ok(phase)=job.phase.lock() {status["phase"]=json!(*phase);}
+            job.transfer.project(status);
         }
     }
     pub(super) fn start(&mut self,profile:&Path,request:&str,plan:&Value,args:&[Value],retry:bool)->io::Result<()> {
@@ -115,10 +117,11 @@ impl State {
         let targets=self.targets.clone();let retry_item=item.cloned();
         let cancel=Arc::new(AtomicBool::new(false));let signal=cancel.clone();
         let phase=Arc::new(Mutex::new("Preparing component updates".into()));let progress=phase.clone();
+        let transfer=Transfer::default();let meter=transfer.clone();
         let worker=std::thread::Builder::new().name("nexus-components-apply".into()).spawn(move||{
-            run(items,targets,previous,retry_item.as_deref(),&signal,&progress,install,backend,backend_install,launcher,launcher_install)
+            meter.track(||run(items,targets,previous,retry_item.as_deref(),&signal,&progress,install,backend,backend_install,launcher,launcher_install))
         })?;
-        self.consumed=true;self.plan_id=id.clone();self.job=Some(Job{request:request.into(),cancel,phase,worker:Some(worker)});
+        self.consumed=true;self.plan_id=id.clone();self.job=Some(Job{request:request.into(),cancel,phase,transfer,worker:Some(worker)});
         Ok(())
     }
     pub(super) fn poll(&mut self)->Option<(String,io::Result<Value>)> {

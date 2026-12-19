@@ -210,9 +210,7 @@ pub(crate) fn stage(
     })?
     .filter(|r| r == target && r.compatible)
     .ok_or_else(|| crate::core_components::stale("The reviewed launcher changed. Check again."))?;
-    let mut data = crate::core_components::asset_response(&exact.url, true, cancel)?
-        .into_body()
-        .into_reader();
+    let mut data = crate::core_components::archive(&exact.url, cancel)?;
     let location = launcher_location()?;
     stage_with(&location, profile, &exact, &mut data, cancel)
 }

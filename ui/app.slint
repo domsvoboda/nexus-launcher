@@ -812,6 +812,8 @@ export component App inherits Window {
     in property <bool> dialog-confirm-danger: false;
     in property <string> dialog-delete-hint;
     in property <string> dialog-progress-note;
+    in property <bool> dialog-progress-visible;
+    in property <int> dialog-progress: -1;
     in property <string> dialog-delete-check-label;
     in property <bool> dialog-delete-checked;
     in property <bool> dialog-confirm-enabled: true;
@@ -2119,6 +2121,7 @@ export component App inherits Window {
                  delete-hint: root.dialog-delete-hint;
                  progress-note: root.dialog-progress-note;
                  delete-toggled(value) => { root.intent("dialog-delete-check", "", value ? "true" : "false"); }
+                 progress-visible: root.dialog-progress-visible; progress: root.dialog-progress;
                 cancel-id:8800;
                 confirm-id:8830;
                 danger-id:8840;

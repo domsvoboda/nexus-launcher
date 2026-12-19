@@ -2069,10 +2069,17 @@ fn native_updates_run_once_per_start_and_show_ready_plan_without_modal() {
     c.intent(&ui,&wire,"fixture",ready,"dialog-confirm","","");
     let request:Value=serde_json::from_slice(&frames.try_recv().unwrap()[4..]).unwrap();
     assert_eq!(request["method"],"component-updates-apply");assert_eq!(request["args"],json!(["review-one-backend"]));
+    // The running dialog shows how far the download is, then that it still works.
+    assert_eq!((ui.get_dialog_progress_visible(),ui.get_dialog_progress()),(true,-1));
+    snap["componentUpdates"]["running"]=true.into();snap["componentUpdates"]["backend"]["progress"]=42.into();c.apply_snapshot(&ui,&snap);
+    assert_eq!((ui.get_dialog_progress_visible(),ui.get_dialog_progress()),(true,42));
+    snap["componentUpdates"]["backend"].as_object_mut().unwrap().remove("progress");c.apply_snapshot(&ui,&snap);
+    assert_eq!((ui.get_dialog_progress_visible(),ui.get_dialog_progress()),(true,-1));
+    snap["componentUpdates"]["running"]=false.into();
     let report=json!({"planId":"review-one-backend","items":[{"id":"backend","outcome":"failed-before-commit","committed":false,"retryable":true}]});
     snap["componentUpdates"]["backend"]["result"]=report.clone();c.apply_snapshot(&ui,&snap);
     let id=request["id"].as_str().unwrap();wire.complete_request(id);c.response(&ui,&wire,id,true,&report,None);
-    assert_eq!(ui.get_dialog_confirm(),"Retry component");
+    assert_eq!(ui.get_dialog_confirm(),"Retry component");assert!(!ui.get_dialog_progress_visible());
     c.intent(&ui,&wire,"fixture",ready,"dialog-confirm","","");
     let request:Value=serde_json::from_slice(&frames.try_recv().unwrap()[4..]).unwrap();
     assert_eq!(request["method"],"component-updates-retry");assert_eq!(request["args"],json!(["review-one-backend","backend"]));
