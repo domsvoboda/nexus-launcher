@@ -105,6 +105,11 @@ impl ChromiumPipe {
         // Vivaldi's extension-based UI can stall CDP attachment on first start.
         // Use the same installed browser binary in its standard Chromium UI.
         if browser.disables_vivaldi_ui() {command.arg("--disable-vivaldi");}
+        // The vendor's Linux free-tier switch omits the first-run purchase
+        // dialog in this disposable profile. No real Brave profile is loaded.
+        if browser.uses_brave_origin_free_start() {
+            command.arg("--skip-origin-startup-dialog");
+        }
         command.env_clear().env("PATH", "/usr/bin:/bin").env("HOME", scratch)
             .env("TMPDIR", scratch)
             .env("XDG_CONFIG_HOME", scratch.join("config")).env("XDG_CACHE_HOME", scratch.join("cache"))
@@ -262,6 +267,26 @@ mod tests {
             .unwrap_err().kind(), io::ErrorKind::TimedOut);
         b.write_all(b"3}\0").unwrap();
         assert_eq!(receive(&mut reader, &mut partial, Instant::now() + Duration::from_secs(1)).unwrap()["id"], 3);
+    }
+
+    #[test]
+    #[ignore = "requires official Brave Origin binary and a desktop session; blank page only"]
+    fn actual_brave_origin_private_pipe_and_clean_close() {
+        let browser = crate::core_login_browser::test_native_brave_origin();
+        assert!(browser.uses_brave_origin_free_start());
+        assert!(crate::core_login_browser::picker_options().iter().any(|(_, id)| id == "native:brave-origin:0"));
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").unwrap();
+        let scratch = crate::core_login::scratch_for_browser(Path::new(&runtime), &browser).unwrap();
+        let desktop: Vec<_> = ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]
+            .into_iter().filter_map(|key| std::env::var(key).ok().map(|value| (key, value))).collect();
+        let refs: Vec<_> = desktop.iter().map(|(key, value)| (*key, value.as_str())).collect();
+        let mut pipe = BrowserPipe::spawn_selected(scratch.path(), &refs, &browser).unwrap();
+        let targets = pipe.startup_call("Target.getTargets", json!({})).unwrap();
+        let pages: Vec<_> = targets["targetInfos"].as_array().unwrap().iter()
+            .filter(|target| target["type"] == "page").collect();
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0]["url"], "about:blank");
+        pipe.close().unwrap();
     }
 
     #[test]

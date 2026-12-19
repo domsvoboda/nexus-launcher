@@ -18,6 +18,9 @@ impl Launch {
  pub(crate) fn disables_vivaldi_ui(&self)->bool {
   matches!(self,Self::Native{id,..} if *id=="vivaldi")||matches!(self,Self::Snap(app) if app.package=="vivaldi")
  }
+ pub(crate) fn uses_brave_origin_free_start(&self)->bool {
+  matches!(self, Self::Native{id,..} if matches!(*id,"brave-origin"|"brave-origin-beta"|"brave-origin-nightly"))
+ }
 }
 fn native_key(key:&str)->Option<(&'static Browser,Option<usize>)> {
  if let Some(tail)=key.strip_prefix("native:") {
@@ -60,6 +63,11 @@ const BROWSERS:&[Browser]=&[
  Browser{id:"chromium",label:"Chromium",paths:&["/usr/bin/chromium","/usr/bin/chromium-browser"],supported:true},
  Browser{id:"chrome",label:"Google Chrome",paths:&["/usr/bin/google-chrome-stable","/usr/bin/google-chrome"],supported:true},
  Browser{id:"brave",label:"Brave",paths:&["/usr/bin/brave-browser","/usr/bin/brave"],supported:true},
+ // The official packages share the `brave-origin` alternatives link. Use
+ // each package's own executable to keep the selection and process exact.
+ Browser{id:"brave-origin",label:"Brave Origin",paths:&["/opt/brave.com/brave-origin/brave"],supported:true},
+ Browser{id:"brave-origin-beta",label:"Brave Origin Beta",paths:&["/opt/brave.com/brave-origin-beta/brave"],supported:true},
+ Browser{id:"brave-origin-nightly",label:"Brave Origin Nightly",paths:&["/opt/brave.com/brave-origin-nightly/brave"],supported:true},
  Browser{id:"edge",label:"Microsoft Edge",paths:&["/usr/bin/microsoft-edge-stable","/usr/bin/microsoft-edge"],supported:true},
  Browser{id:"vivaldi",label:"Vivaldi",paths:&["/usr/bin/vivaldi-stable","/usr/bin/vivaldi"],supported:true},
  Browser{id:"opera",label:"Opera",paths:&["/usr/bin/opera","/usr/lib/opera/opera"],supported:true},
@@ -138,6 +146,8 @@ pub(crate) fn test_snap(key:&str)->Launch {Launch::Snap(SNAPS.iter().find(|a|a.k
 #[cfg(test)]
 pub(crate) fn test_native_firefox()->Launch {resolve_key("firefox").expect("requires a supported native Firefox installation, not a Snap wrapper")}
 #[cfg(test)]
+pub(crate) fn test_native_brave_origin()->Launch {resolve_key("brave-origin").expect("requires official native Brave Origin")}
+#[cfg(test)]
 pub(crate) fn test_browser()->Option<Launch> {BROWSERS.iter().filter(|b|b.supported).find_map(|b|executable(b).map(|path|Launch::Native{path,id:b.id}))}
 pub(crate) fn resolve(profile:&Path)->io::Result<Launch> {
  let id=choice(profile).ok_or_else(||invalid("Choose an installed sign-in browser"))?;
@@ -189,6 +199,18 @@ mod tests {
   let (browser,index)=native_key("native:chrome:1").unwrap();assert_eq!(index,Some(1));
   if candidate(browser.paths[1]).is_none()&&executable(browser).is_some(){assert!(resolve_key("native:chrome:1").is_err());}
   for (i,raw) in browser.paths.iter().enumerate(){if let Some(path)=candidate(raw){assert_eq!(resolve_key(&format!("native:chrome:{i}")).unwrap(),Launch::Native{path,id:"chrome"});}}
+ }
+ #[test]
+ fn brave_origin_channels_have_separate_package_identities() {
+  for id in ["brave-origin","brave-origin-beta","brave-origin-nightly"] {
+   let key=format!("native:{id}:0");
+   let (browser,index)=native_key(&key).unwrap();
+   assert_eq!(index,Some(0));
+   assert_eq!(browser.paths,&[format!("/opt/brave.com/{id}/brave").as_str()]);
+   assert!(!known_key(&format!("native:{id}:1")));
+   let installed=candidate(browser.paths[0]);
+   assert_eq!(resolve_key(&key).ok(),installed.map(|path|Launch::Native{path,id}));
+  }
  }
  #[test]
  fn selection_is_explicit_fixed_and_never_uses_the_bundle_or_a_foreign_command() {
