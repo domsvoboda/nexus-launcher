@@ -356,16 +356,17 @@ fn layout(dir: &File, owner: u32, physical: &[String]) -> io::Result<()> {
                     .as_bytes()
                     .get(2)
                     .is_some_and(|c| matches!(c, b'/' | b'\\')));
-        // A leading parent-relative build path is declaration-only, just like
-        // an absolute build path. Never use either as an on-disk coordinate.
+        // A parent-relative build path (including a bare "..") is declaration-only,
+        // just like an absolute build path. Never use either as an on-disk coordinate.
         let mut suffix = source;
         while let Some(rest) = suffix.strip_prefix("../").or_else(|| suffix.strip_prefix("..\\")) {
             suffix = rest;
         }
-        let parent_relative = suffix != source;
-        if parent_relative && (suffix.starts_with(['/', '\\']) || parts(suffix, false)?.is_empty()) {
+        let prefixed_parent = suffix != source;
+        if prefixed_parent && (suffix.starts_with(['/', '\\']) || parts(suffix, false)?.is_empty()) {
             return Err(invalid("Unsupported content source path"));
         }
+        let parent_relative = source == ".." || prefixed_parent;
         let destination = node.attribute("DestinationPath");
         if (host || parent_relative) && destination.is_none_or(str::is_empty) {
             return Err(invalid("Build source requires an explicit destination"));
@@ -669,6 +670,42 @@ mod tests {
         fs::write(root.join("layout_00000042-1111-2222-3333-444444444444.xml"), xml)?;
         let dir = crate::core::directory(root)?;
         layout(&dir, dir.metadata()?.uid(), &["MicrosoftGame.config".into()])
+    }
+
+    #[test]
+    fn parent_build_source_requires_payload_at_the_package_destination() {
+        // Reduced layout from the Classic Obi-Wan DLC in #722.
+        let stage = tempfile::tempdir().unwrap();
+        let root = stage.path().join("DLC");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("MicrosoftGame.config"), []).unwrap();
+        let payload = "CP_1STPARTYPURCHASE.DAT";
+        let deployed = root.join(payload);
+        fs::write(&deployed, b"deployed payload").unwrap();
+        let xml = r#"<Package>
+          <Chunk Id="Registration">
+            <FileGroup SourcePath="." DestinationPath="\" Include="MicrosoftGame.config"/>
+          </Chunk>
+          <Chunk Id="1000">
+            <FileGroup SourcePath=".." DestinationPath="\" Include="CP_1STPARTYPURCHASE.DAT"/>
+          </Chunk>
+        </Package>"#;
+        check_dlc(&root, xml).unwrap();
+
+        for bad_group in [
+            r#"SourcePath="..""#,
+            r#"SourcePath=".." DestinationPath="""#,
+            r#"SourcePath=".." DestinationPath="..""#,
+            r#"SourcePath="Safe\.." DestinationPath="\""#,
+        ] {
+            let bad_xml = xml.replace(r#"SourcePath=".." DestinationPath="\""#, bad_group);
+            assert!(check_dlc(&root, &bad_xml).is_err(), "{bad_group}");
+        }
+
+        fs::rename(&deployed, stage.path().join(payload)).unwrap();
+        assert!(check_dlc(&root, xml).is_err());
+        std::os::unix::fs::symlink(Path::new("..").join(payload), &deployed).unwrap();
+        assert!(check_dlc(&root, xml).is_err());
     }
 
     #[test]
