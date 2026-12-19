@@ -8,7 +8,7 @@ import { KeyboardTextInput } from "../primitives.slint";
 import { Tokens, Motion } from "../tokens.slint";
 
 import { DesktopSelect, PrimaryButton, SecondaryButton, CatalogAction, Ring, Kind, Focus, Spinner, SelectControl, CheckField, Entrance } from "../primitives.slint";
-import { GameArt, Pill, Tag } from "../components.slint";
+import { ReturnPoint, GameArt, Pill, Tag } from "../components.slint";
 import { GameCard, LibraryRow } from "../models.slint";
 
 // Installed game card (`library-card` in `.catalog-card`): square cover,
@@ -448,6 +448,10 @@ export component LibraryPage inherits Entrance {
         height: parent.height;
         interactive: false;
         content-height: content-stack.height + 40px;
+        init => { self.viewport-y = ReturnPoint.offset("library"); }
+        changed viewport-y => { ReturnPoint.leave("library", self.viewport-y); }
+        // The page may have become shorter meanwhile.
+        changed content-height => { self.viewport-y = max(self.viewport-y, min(0px, self.height - self.content-height)); }
         // Dispatch only on a timer turn, never from a layout/change callback.
         Timer { interval:150ms; running:root.visible && root.has-more && !root.busy && !root.searching && root.error == "" && scroll.content-height + scroll.viewport-y <= scroll.height + 300px; triggered => {root.load-more-clicked();} }
         // Grouped grid geometry is fixed per viewport. Only notify the host

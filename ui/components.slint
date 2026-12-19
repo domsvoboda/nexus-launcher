@@ -7,6 +7,13 @@ import { Tokens, Motion } from "tokens.slint";
 export global CardZoom {
     in-out property <bool> armed: false;
     in-out property <int> sequence: 0;
+    // The open page came from a card it can shrink back into. `hero-*` is where
+    // that page's banner is now.
+    in-out property <bool> returnable: false;
+    in-out property <length> hero-x;
+    in-out property <length> hero-y;
+    in-out property <length> hero-width;
+    in-out property <length> hero-height;
     out property <image> art;
     out property <length> x;
     out property <length> y;
@@ -14,12 +21,45 @@ export global CardZoom {
     out property <length> height;
     public function launch(art: image, loaded: bool, x: length, y: length, width: length, height: length) {
         self.armed = loaded;
+        self.returnable = loaded;
         if loaded {
             self.art = art;
             self.x = x; self.y = y; self.width = width; self.height = height;
             self.sequence += 1;
         }
     }
+}
+
+// Where a page was scrolled when a details page covered it. The page is built
+// anew on the way back and must land where its card was.
+export global ReturnPoint {
+    in-out property <string> page;
+    in-out property <length> y;
+    in-out property <int> shelf;
+    in-out property <length> shelf-x;
+    public function leave(page: string, y: length) { self.page = page; self.y = y; }
+    public pure function offset(page: string) -> length { return self.page == page ? self.y : 0px; }
+    public function forget() { self.page = ""; self.shelf = 0; }
+}
+
+// The way back: the banner shrinks into the card it came from, over the page
+// that is fading in. Holds no Rings and takes no input.
+export component CardReturn inherits Rectangle {
+    // 1 on the banner, 0 on the card.
+    in property <float> left;
+    in property <image> hero;
+    in property <bool> hero-loaded;
+    x: CardZoom.x - root.parent-x + (CardZoom.hero-x - CardZoom.x) * root.left;
+    y: CardZoom.y - root.parent-y + (CardZoom.hero-y - CardZoom.y) * root.left;
+    width: CardZoom.width + (CardZoom.hero-width - CardZoom.width) * root.left;
+    height: CardZoom.height + (CardZoom.hero-height - CardZoom.height) * root.left;
+    in property <length> parent-x;
+    in property <length> parent-y;
+    clip: true;
+    // The real card takes over in the last steps.
+    opacity: clamp(root.left * 12, 0, 1);
+    Image { width: parent.width; height: parent.height; source: CardZoom.art; image-fit: cover; opacity: root.hero-loaded ? clamp((1 - root.left) * 4, 0, 1) : 1; }
+    if root.hero-loaded: Image { width: parent.width; height: parent.height; source: root.hero; image-fit: cover; opacity: clamp(root.left * 2 - 0.6, 0, 1); }
 }
 
 // Cover/hero art with the source object-fit rules and a real placeholder icon

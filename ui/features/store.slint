@@ -5,7 +5,7 @@ import { PadScrollHook, PadScrollLayer, CoverCascade } from "../primitives.slint
 
 import { Tokens, Motion } from "../tokens.slint";
 import { PrimaryButton, SecondaryButton, CatalogAction, Ring, Kind, Focus, Spinner, Entrance } from "../primitives.slint";
-import { GameArt } from "../components.slint";
+import { ReturnPoint, GameArt } from "../components.slint";
 import { CatalogCard, CatalogRow } from "../models.slint";
 
 // `StoreProductCard`: poster, PC/?/Unsupported badge, title, publisher, price
@@ -158,6 +158,10 @@ export component StorePage inherits Entrance {
         height: parent.height;
         interactive: false;
         content-height: content-stack.height + 40px;
+        init => { self.viewport-y = ReturnPoint.offset("store"); }
+        changed viewport-y => { ReturnPoint.leave("store", self.viewport-y); }
+        // The page may have become shorter meanwhile.
+        changed content-height => { self.viewport-y = max(self.viewport-y, min(0px, self.height - self.content-height)); }
         // Dispatch only on a timer turn, never from a layout/change callback.
         Timer { interval:150ms; running:root.visible && root.has-more && !root.page-loading && !root.stalled && root.error == "" && !root.featured-loading && !root.searching && scroll.content-height + scroll.viewport-y <= scroll.height + 300px; triggered => {root.load-more-clicked();} }
         content-stack := Rectangle {

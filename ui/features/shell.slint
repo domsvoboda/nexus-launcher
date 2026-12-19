@@ -7,7 +7,7 @@ import { KeyboardTextInput } from "../primitives.slint";
 import { ScrollView } from "std-widgets.slint";
 import { Tokens, Motion } from "../tokens.slint";
 import { PrimaryButton, SecondaryButton, IconButton, Ring, Kind, Focus, Spinner, StatusDot, ProgressBar, Entrance } from "../primitives.slint";
-import { GameArt, AccountAvatar, Gamerpic, Pill } from "../components.slint";
+import { GameArt, CardZoom, AccountAvatar, Gamerpic, Pill } from "../components.slint";
 import { NavRow, RecentRow, Notice, QueuePreviewRow, SocialTab } from "../models.slint";
 
 // ---------------------------------------------------------------- sidebar
@@ -575,7 +575,7 @@ export component GlobalSearch inherits Rectangle {
                     Text { text: result.detail; color: Tokens.muted; font-size: 10px; overflow: elide; }
                 }
                 Ring {id:result.focus-id;radius:4px;enabled:root.open;}
-                result-area := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => {Focus.request(result.focus-id,Kind.Card);cover.launch();root.picked(result.id);} }
+                result-area := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => {Focus.request(result.focus-id,Kind.Card);cover.launch();CardZoom.returnable=false;root.picked(result.id);} }
             }
         }
         search-all := Rectangle {

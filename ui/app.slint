@@ -28,7 +28,7 @@ import { SocialPerson, SocialConversation, SocialMessage, RuntimeInviteRow, Runt
 import { MenuItem as MenuItemRow, MenuEntry, CatalogCard } from "models.slint";
 import { NavRow, RecentRow, Notice, GameCard } from "models.slint";
 
-import { CardZoom } from "components.slint";
+import { CardZoom, CardReturn, ReturnPoint } from "components.slint";
 export { Tokens, Motion, CardZoom }
 export { Focus, LaunchToolFields, ControllerModeFieldData }
 export { NotesView, NotesRow, NotesFilter, NotesBlock } from "features/release-notes.slint";
@@ -886,12 +886,17 @@ export component App inherits Window {
     in property <bool> bp-sidebar: false;
     in property <bool> bp-page: false;
 
-    changed width => { root.window-resized(root.width, root.height); }
-    changed height => { root.window-resized(root.width, root.height); }
+    changed width => { CardZoom.returnable = false; root.window-resized(root.width, root.height); }
+    changed height => { CardZoom.returnable = false; root.window-resized(root.width, root.height); }
 
     // One root FocusScope ancestors all interactive content so Escape and other
     // keys bubble up from any focused control, and forward-focus returns here.
     // A card that did not lead to a details page must not animate the next one.
+    // Runs from 1 to 0 when a details page closes. It only leads somewhere while
+    // the page its card is on is still the current one.
+    private property <float> detail-shown: root.detail-open ? 1 : 0;
+    animate detail-shown { duration: Motion.zoom; easing: cubic-bezier(0.3, 0, 0.1, 1); }
+    changed page => { ReturnPoint.forget(); CardZoom.returnable = false; }
     Timer { interval: 100ms; running: CardZoom.armed && !root.detail-open; triggered => { CardZoom.armed = false; } }
     shell := Rectangle {
         width: parent.width;
@@ -1574,6 +1579,12 @@ export component App inherits Window {
                      diagnostic-game-clicked => { root.intent("settings-diagnostic-game", "", ""); }
                       diagnostic-game-selected(index, value) => { root.intent("settings-diagnostic-select", "\{index}", value); }
                       guide-side-selected(value) => { root.intent("native-guide-side-select", "", value); }
+                }
+
+                if root.detail-shown > 0 && !root.detail-open && CardZoom.returnable: CardReturn {
+                    left: root.detail-shown;
+                    hero: root.detail-hero; hero-loaded: root.detail-hero-loaded;
+                    parent-x: page-area.absolute-position.x; parent-y: page-area.absolute-position.y;
                 }
             }
 

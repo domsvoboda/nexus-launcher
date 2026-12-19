@@ -5548,10 +5548,25 @@ fn store_card_artwork_grows_into_the_details_hero() {
         ui.set_detail_hero(solid(0,200,0));ui.set_detail_hero_loaded(true);
         assert_eq!(art(&settle()),0,"the real hero replaces it");
         assert!(!ui.global::<CardZoom>().get_armed());
+        // Going back runs it in reverse: the banner shrinks into the card.
+        let banner=|pixels:&[Rgb8Pixel]|pixels.iter().enumerate().filter(|(_,p)|p.g>60&&p.r<p.g/3&&p.b<p.g/3).map(|(i,_)|i%W).collect::<std::collections::BTreeSet<_>>().len();
+        let full=banner(&settle());assert!(full>900,"{full}");
+        ui.set_detail_open(false);
+        let first=banner(&frame(0));let second=banner(&frame(60));
+        if reduced {assert_eq!((first,second),(0,0),"cuts back to the page");}
+        else {
+            assert!(first>=full-8,"starts as the banner: {full} {first}");
+            assert!(second>0&&second<first,"shrinks: {first} {second}");
+        }
+        let shrinking=(0..4).map(|_|art(&frame(70))).collect::<Vec<_>>();
+        assert!(reduced||shrinking.windows(2).all(|w|w[0]>=w[1]),"{shrinking:?}");
+        let back=settle();assert_eq!((banner(&back),art(&back)),(0,card),"lands on the card");
     }
     // Opening a page without a card afterwards must not reuse the artwork.
     ui.set_detail_hero_loaded(false);ui.set_detail_open(false);settle();
     ui.set_detail_open(true);assert_eq!(art(&frame(0)),0);assert_eq!(art(&settle()),0);
+    ui.set_detail_hero_loaded(true);settle();ui.set_detail_open(false);
+    assert_eq!(frame(0).iter().filter(|p|p.g>60&&p.r<p.g/3&&p.b<p.g/3).count(),0,"nothing to shrink into");
 }
 
 #[test]
@@ -5712,6 +5727,34 @@ fn low_power_mode_switch_is_saved_and_stops_every_transition() {
         // The desktop's own preference still applies without low-power mode.
         motion.set_reduced(true);assert!(motion.get_still());motion.set_reduced(false);
     }
+}
+
+#[test]
+fn closing_details_returns_to_the_scrolled_place_until_the_page_changes() {
+    use crate::generated::{CatalogCard,CatalogRow,PadScroll,PadScrollLayer};
+    use slint::{ModelRc,VecModel};
+    let window=MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock=Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform{window:window.clone(),clock:clock.clone()})).unwrap();
+    let ui=crate::generated::App::new().unwrap();
+    ui.set_booting(false);window.set_size(PhysicalSize::new(1280,800));ui.show().unwrap();
+    let tops=Rc::new(RefCell::new(std::collections::HashMap::new()));let seen=tops.clone();
+    ui.global::<crate::generated::Focus>().on_publish(move|_,id,_,_,y,_,_,_|{seen.borrow_mut().insert(id,y);});
+    let rows=|count:i32|ModelRc::new(VecModel::from((0..count).map(|i|CatalogRow{index:i,cards:ModelRc::new(VecModel::from(vec![CatalogCard{focus_id:3300+i,..Default::default()}]))}).collect::<Vec<_>>()));
+    ui.set_store_columns(4);ui.set_store_featured_loading(false);ui.set_store_rows(rows(8));ui.set_page("store".into());
+    let settle=||{let mut pixels=vec![Rgb8Pixel::default();1280*800];for _ in 0..8{clock.set(clock.get()+Duration::from_millis(100));slint::platform::update_timers_and_animations();window.request_redraw();window.draw_if_needed(|r|{r.render(&mut pixels,1280);});}};
+    let top=||{settle();tops.borrow()[&3300]};
+    let start=top();
+    let scroll=ui.global::<PadScroll>();scroll.set_layer(PadScrollLayer::Page);scroll.set_distance(500.);scroll.set_sequence(scroll.get_sequence()+1);
+    assert_eq!(top(),start-500.);
+    ui.set_detail_open(true);settle();tops.borrow_mut().clear();ui.set_detail_open(false);
+    assert_eq!(top(),start-500.,"back where the card was");
+    ui.set_detail_open(true);settle();ui.set_store_rows(rows(1));ui.set_detail_open(false);
+    assert!(top()>start-500.,"a page that became shorter is not left scrolled past its end");
+    ui.set_store_rows(rows(8));
+    scroll.set_sequence(scroll.get_sequence()+1);settle();
+    ui.set_page("settings".into());settle();tops.borrow_mut().clear();ui.set_page("store".into());
+    assert_eq!(top(),start,"a page opened anew starts at its top");
 }
 
 /// Frame pacing of the real transitions in a real fullscreen window. Run with

@@ -2,7 +2,7 @@ import { PadScrollHook, PadScrollLayer } from "../primitives.slint";
 // Home uses horizontal shelves, not a width-dependent grid of cropped heroes.
 import { Tokens, Motion } from "../tokens.slint";
 import { PrimaryButton, SecondaryButton, Ring, Kind, Focus, Spinner, Entrance } from "../primitives.slint";
-import { GameArt, CardZoom } from "../components.slint";
+import { ReturnPoint, GameArt, CardZoom } from "../components.slint";
 import { GameCard } from "../models.slint";
 
 component ShelfCard inherits Rectangle {
@@ -75,6 +75,7 @@ component Shelf inherits Rectangle {
         viewport-width: max(self.width, root.extent);
         viewport-height: self.height;
         interactive: true;
+        init => { if ReturnPoint.shelf == root.arrow-id { self.viewport-x = ReturnPoint.shelf-x; } }
         animate viewport-x { duration: Focus.pad ? 0ms : Motion.enter; easing: ease-out; }
         for card[i] in root.cards: ShelfCard {
             x: i * root.stride; y: 0px; width: root.card-width;
@@ -88,7 +89,7 @@ component Shelf inherits Rectangle {
                 parent.reveal-pending = false;
                 if (parent.selected-by-pad) { root.reveal-card(i); }
             } }
-            clicked => { root.picked(card.key); }
+            clicked => { ReturnPoint.shelf = root.arrow-id; ReturnPoint.shelf-x = view.viewport-x; root.picked(card.key); }
             hover(value) => { root.hot = value ? i : -1; }
         }
     }
@@ -212,6 +213,9 @@ export component HomePage inherits Entrance {
         PadScrollHook { layer: PadScrollLayer.page; advance(delta) => { pad-page-view.viewport-y = max(min(0px, pad-page-view.height - pad-page-view.viewport-height), min(0px, pad-page-view.viewport-y - delta)); } }
         width: parent.width; height: parent.height;
         viewport-width: self.width; viewport-height: content.preferred-height + 120px;
+        init => { self.viewport-y = ReturnPoint.offset("home"); }
+        changed viewport-y => { ReturnPoint.leave("home", self.viewport-y); }
+        changed viewport-height => { self.viewport-y = max(self.viewport-y, min(0px, self.height - self.viewport-height)); }
         interactive: true;
         content := VerticalLayout {
             x: root.narrow ? 56px : 60px; y: 88px;

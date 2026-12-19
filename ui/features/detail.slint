@@ -259,7 +259,25 @@ export component GameDetailPage inherits Rectangle {
     private property <bool> zooming: CardZoom.armed;
     private property <int> zoom-seen: -1;
     private property <bool> landed: !root.zooming || clock.remaining < 0.05;
-    init => { root.zoom-seen = CardZoom.sequence; }
+    init => {
+        root.zoom-seen = CardZoom.sequence;
+        if !CardZoom.armed { CardZoom.returnable = false; }
+    }
+    // Armed a turn late, like Ring: the layout is not solved during creation.
+    private property <bool> hero-tracked: false;
+    Timer { interval: 1ms; running: !root.hero-tracked; triggered => { root.hero-tracked = true; root.track-hero(); } }
+    private property <length> hero-now-y: root.hero-tracked ? hero-panel.absolute-position.y : 0px;
+    private property <length> hero-now-width: root.hero-tracked ? hero-panel.width : 0px;
+    private property <length> hero-now-height: root.hero-tracked ? hero-panel.height : 0px;
+    changed hero-now-y => { root.track-hero(); }
+    changed hero-now-width => { root.track-hero(); }
+    changed hero-now-height => { root.track-hero(); }
+    function track-hero() {
+        CardZoom.hero-x = hero-panel.absolute-position.x;
+        CardZoom.hero-y = hero-panel.absolute-position.y;
+        CardZoom.hero-width = hero-panel.width;
+        CardZoom.hero-height = hero-panel.height;
+    }
     clock := Entrance {
         width: 0px; height: 0px;
         view: root.view-key + "/" + CardZoom.sequence;
@@ -289,7 +307,7 @@ export component GameDetailPage inherits Rectangle {
     }
     changed view-key => {
         // Another page opened without a card: its art must not be the last one's.
-        if CardZoom.sequence == root.zoom-seen { CardZoom.armed = false; }
+        if CardZoom.sequence == root.zoom-seen { CardZoom.armed = false; CardZoom.returnable = false; }
         root.zoom-seen = CardZoom.sequence;
         page-scroll.content-y = 0px; root.launch-log-expanded = false;
     }
