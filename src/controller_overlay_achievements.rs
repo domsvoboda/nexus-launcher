@@ -42,13 +42,13 @@ struct Session {
     game: String,
     player: String,
     login: Option<String>,
-    title: String,
 }
 
 #[derive(Clone, Debug)]
 struct Request {
     id: String,
     session: Session,
+    locale: String,
     started: Instant,
 }
 
@@ -225,27 +225,21 @@ fn session(controller: &Controller, online: bool) -> Option<Session> {
     }
     let scope = Scope::current(&controller.snapshot)?;
     let player = scope.player.clone().or_else(|| scope.login.clone())?;
-    let title = controller
-        .snapshot
-        .items("games")
-        .iter()
-        .find(|game| game.text("id") == Some(scope.game.as_str()))
-        .and_then(|game| game.text("title"))
-        .and_then(|title| {
-            let title = super::preview(title, MAX_TITLE);
-            (!title.is_empty()).then_some(title)
-        })
-        .unwrap_or_else(|| controller.lang.t("native.this_game_2194cda7ac"));
     Some(Session {
         operation: scope.operation,
         game: scope.game,
         player,
         login: scope.login,
-        title,
     })
 }
 
 impl Controller {
+    pub(in crate::controller) fn invalidate_achievement_notice_language(&mut self) {
+        // Keep the silent baseline and deduplication for the same running game.
+        self.achievement_notices.request = None;
+        self.achievement_notices.next = None;
+    }
+
     /// Reset the baseline and any outstanding read whenever the owned session,
     /// the signed-in Xbox account, connectivity, the notice capability or the
     /// display capability changes, or the game stops. A reply that arrives in
@@ -325,6 +319,7 @@ impl Controller {
                 self.achievement_notices.request = Some(Request {
                     id,
                     session: current,
+                    locale: Self::xbox_achievement_locale(&self.snapshot),
                     started: now,
                 });
             }
@@ -353,6 +348,10 @@ impl Controller {
             || request.started.elapsed() > REQUEST_TTL
         {
             self.achievement_notices.clear();
+            return;
+        }
+        if request.locale != Self::xbox_achievement_locale(&self.snapshot) {
+            self.invalidate_achievement_notice_language();
             return;
         }
         let Some(rows) = ok.then(|| unlocks(&result, &request.session.operation)).flatten() else {
@@ -418,7 +417,12 @@ impl Controller {
             unlock.name
         };
         let body = if unlock.description.is_empty() {
-            session.title.clone()
+            self.snapshot.items("games").iter()
+                .find(|game| game.text("id") == Some(session.game.as_str()))
+                .and_then(|game| game.text("title"))
+                .map(|title| super::preview(title, MAX_TITLE))
+                .filter(|title| !title.is_empty())
+                .unwrap_or_else(|| self.lang.t("native.this_game_2194cda7ac"))
         } else {
             unlock.description
         };
@@ -546,7 +550,7 @@ mod tests {
     }
 
     #[test]
-    fn achievement_wire_keeps_baseline_silent_then_admits_once_and_rejects_stale_reply() {
+    fn achievement_wire_preserves_baseline_across_language_switch_and_rejects_stale_replies() {
         use std::rc::Rc;
         use slint::platform::software_renderer::{MinimalSoftwareWindow,RepaintBufferType};
         struct TestPlatform(Rc<MinimalSoftwareWindow>);
@@ -559,7 +563,8 @@ mod tests {
         let mut c=Controller::new(crate::i18n::Lang::new("en"));
         c.guide_display.status=crate::native_overlay::DisplayCapability::Ready;
         c.implemented=vec!["game-achievements".into()];
-        let mut snapshot=json!({"gameOperation":{"kind":"launch","status":"running","id":"op-first","gameId":"fixture","offline":false,
+        let mut snapshot=json!({"settings":{"interfaceLanguage":"en","firstRunCompleted":true},
+            "gameOperation":{"kind":"launch","status":"running","id":"op-first","gameId":"fixture","offline":false,
             "achievementNotices":true,"guideProcess":{"leader":"2","startTicks":"2"}},
             "auth":{"stored":true,"username":"fixture-store","player":"fixture-player"},"connectivity":{"state":"online"}});
         c.snapshot=Json::from_value(&snapshot);
@@ -597,13 +602,30 @@ mod tests {
         let third=poll(&mut c);
         c.response(&ui,&wire,&third,true,&items,None);
         assert_eq!(c.game_notices.queued.len(),1,"repeated read cannot queue another card");
+
+        let old_locale = poll(&mut c);
+        snapshot["settings"]["interfaceLanguage"] = "pl-PL".into();
+        c.apply_snapshot(&ui, &snapshot);
+        let mut translated = unlocked("second-unlock", date + TimeDelta::seconds(2));
+        translated["name"] = "Polskie osiągnięcie".into();
+        c.response(&ui, &wire, &old_locale, true,
+            &payload(json!([old, fresh, unlocked("wrong-language", date + TimeDelta::seconds(2))])), None);
+        assert_eq!(c.achievement_notices.fence, Some(date));
+        assert!(c.achievement_notices.known.contains("new"));
+        assert!(!c.achievement_notices.known.contains("wrong-language"));
+        assert_eq!(c.game_notices.queued.len(), 1);
+        let polish = poll(&mut c);
+        c.response(&ui, &wire, &polish, true, &payload(json!([old, fresh, translated])), None);
+        assert_eq!(c.game_notices.queued.len(), 2);
+        assert_eq!(c.game_notices.queued[1].1.title, "Polskie osiągnięcie");
+
         let stale=poll(&mut c);
         snapshot["connectivity"]["state"]="offline".into();
         c.snapshot=Json::from_value(&snapshot);
         c.check_game_notice_scope();
         c.response(&ui,&wire,&stale,true,&payload(json!([unlocked("not-current",Utc::now())])),None);
         assert!(c.achievement_notices.session.is_none());
-        assert_eq!(c.game_notices.queued.len(),1,"an old reply cannot admit a new card after disconnect");
+        assert_eq!(c.game_notices.queued.len(),2,"an old reply cannot admit a new card after disconnect");
     }
 
     #[test]

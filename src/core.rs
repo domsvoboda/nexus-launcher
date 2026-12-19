@@ -397,7 +397,12 @@ type RpcError = (&'static str, &'static str, bool);
 struct AchievementRead {
     operation:String,
     game:String,
+    locale:String,
     cancel:std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+fn xbox_achievement_locale(data:&Value)->String {
+    let language=crate::i18n::resolve_core(data["settings"]["interfaceLanguage"].as_str());
+    crate::core_xbox::achievement_locale(Some(&language))
 }
 impl AchievementRead {
     fn cancel(&self){self.cancel.store(true,std::sync::atomic::Ordering::Release);}
@@ -1125,6 +1130,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
         for index in (0..catalog_jobs.len()).rev(){
             if let Some(scope)=&catalog_jobs[index].4 {
                 if !online || shutdown_after_install.is_some() || closing_after_launch.is_some()
+                    || scope.locale != xbox_achievement_locale(&data)
                     || !play.as_mut().is_some_and(|session|session.achievement_title(&scope.operation,&scope.game,&data["auth"]).is_some()){
                     scope.cancel();
                 }
@@ -2180,6 +2186,8 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
             continue;
         }
         if let Some(operation)=method.filter(|m|crate::core_xbox::METHODS.contains(m)){
+            let locale = xbox_achievement_locale(&data);
+
             let Some(args)=args.filter(|a|main_request&&a.len()==2)else{
                 send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":false,"error":{"code":"BAD_ARGUMENTS","message":"Invalid Xbox detail request.","retryable":false}}))?;continue;
             };
@@ -2196,10 +2204,10 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     let owner=crate::core_xbox::account(auth).ok_or_else(||invalid("The Xbox player account changed"))?;
                     let store=auth["username"].as_str().ok_or_else(||invalid("The Store account changed"))?.to_owned();
                     let profile=profile.to_owned();let account=owner.clone();
-                    let scope=AchievementRead{operation:operation.into(),game:game.into(),cancel:Default::default()};
+                    let scope=AchievementRead{operation:operation.into(),game:game.into(),locale:locale.clone(),cancel:Default::default()};
                     let cancel=scope.cancel.clone();
                     let worker=std::thread::Builder::new().name("nexus-active-achievements".into())
-                        .spawn(move||crate::core_xbox::active_achievements(&profile,&account,&store,title,&cancel))?;
+                        .spawn(move||crate::core_xbox::active_achievements(&profile,&account,&store,title,&locale,&cancel))?;
                     achievement_on_exit.0=std::sync::Arc::downgrade(&scope.cancel);
                     catalog_jobs.push((id.to_owned(),String::new(),Some(owner),worker,Some(scope)));
                     Ok(())
@@ -2217,7 +2225,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":true,"result":{"status":"unsupported"}}))?;continue;
             };
             let captured=market.clone();let account=owner.clone();let operation=operation.to_owned();let args=args.clone();let games=data["games"].clone();let profile=profile.to_owned();
-            catalog_jobs.push((id.to_owned(),market,Some(owner),std::thread::spawn(move||crate::core_xbox::request(&profile,&account,&operation,&args,&captured,&games)),None));continue;
+            catalog_jobs.push((id.to_owned(),market,Some(owner),std::thread::spawn(move||crate::core_xbox::request(&profile,&account,&operation,&args,&captured,&games,&locale)),None));continue;
         }
         if let Some(operation)=method.filter(|m|crate::core_catalog::METHODS.contains(m)){
             let Some(args)=args.filter(|a|main_request&&a.len()<=2)else{

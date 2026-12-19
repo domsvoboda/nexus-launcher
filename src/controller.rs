@@ -751,6 +751,7 @@ struct AchievementsKey {
     owner: String,
     market: String,
     title: String,
+    locale: String,
 }
 
 impl DetailState {
@@ -2526,7 +2527,7 @@ impl Controller {
             self.detail.achievements_loading = false;
             let stored_key = self.detail.achievements_key.take();
             let current_key = self.detail_achievements_key(&self.snapshot);
-            // The bound account or title changed while the request was in
+            // The bound account, title or locale changed while the request was in
             // flight: neither the live value nor a cache record may cross that
             // boundary.
             let current = stored_key.as_ref().is_none_or(|key| current_key.as_ref() == Some(key));
@@ -2549,7 +2550,11 @@ impl Controller {
             } else if ok {
                 // A signed-out or unsupported reply is authoritative, not stale.
                 self.detail.achievements_open = false;
-                if let Some(key) = cache_key { self.forget_achievements(key); }
+                if let Some(key) = cache_key.filter(|key| {
+                    result["locale"].as_str().is_none_or(|locale| locale == key.locale)
+                }) {
+                    self.forget_achievements(key);
+                }
                 self.detail.achievements = Some(Json::from_value(result));
             } else {
                 let retryable = Self::achievements_retryable(error);
@@ -3023,6 +3028,7 @@ impl Controller {
                     let previous_scale = SettingsVm::from_json(&self.snapshot).interface_scale;
                     let mut clone = self.snapshot.clone();
                     clone.set("settings", Some(Json::from_value(settings)));
+                    self.invalidate_achievement_language(&clone);
                     self.snapshot = clone;
                     if label == "save-parallel" {
                         self.settings.parallel_downloads = SettingsVm::from_json(&self.snapshot).parallel_downloads.to_string();
@@ -3247,16 +3253,11 @@ impl Controller {
             self.detail.activity_request = None;
             self.detail.activity_key = None;
             self.detail.activity_loading = false;
-            self.detail.achievements = None;
-            self.detail.achievements_request = None;
-            self.detail.achievements_loading = false;
-            self.detail.achievements_key = None;
-            self.detail.achievements_retry_at = None;
-            self.detail.achievements_retry_count = 0;
-            self.detail.achievements_open = false;
-            self.detail.achievements_revealed.clear();
-            self.detail.xbox_reload = self.detail.xbox_auto_read;
         }
+        if self.detail.open && (xbox_scope_changed || detail_target_changed) {
+            self.invalidate_detail_achievements();
+        }
+        self.invalidate_achievement_language(&next);
         if self.content.open && (Self::detail_xbox_scope(&self.snapshot) != Self::detail_xbox_scope(&next)
             || !Self::same_content_target(&self.snapshot,&next,&self.content.game_id)) {
             self.content = ContentState::default();
@@ -3428,7 +3429,9 @@ impl Controller {
         self.refresh_home_art(ui, wire);
         self.refresh_detail_runtime(ui, wire);
         if std::mem::take(&mut self.detail.xbox_reload) && !AuthVm::from_json(&self.snapshot).running {
-            self.detail_load_activity(ui, wire, false);
+            if self.detail.activity.is_none() {
+                self.detail_load_activity(ui, wire, false);
+            }
             self.detail_load_achievements(ui, wire, false);
             self.paint(ui);
         }
@@ -5534,7 +5537,35 @@ impl Controller {
             }
             _ => return None,
         };
-        Some(AchievementsKey { owner, market, title })
+        let locale = Self::xbox_achievement_locale(snapshot);
+        Some(AchievementsKey { owner, market, title, locale })
+    }
+
+    fn xbox_achievement_locale(snapshot: &Json) -> String {
+        let preference = snapshot.child("settings").and_then(|settings| settings.text("interfaceLanguage"));
+        crate::core_xbox::achievement_locale(Some(&crate::i18n::resolve_local(preference)))
+    }
+
+    fn invalidate_achievement_language(&mut self, next: &Json) {
+        if Self::xbox_achievement_locale(&self.snapshot) != Self::xbox_achievement_locale(next) {
+            self.invalidate_achievement_notice_language();
+            if self.detail.open {
+                self.invalidate_detail_achievements();
+                self.snapshot_pending = true;
+            }
+        }
+    }
+
+    fn invalidate_detail_achievements(&mut self) {
+        self.detail.achievements = None;
+        self.detail.achievements_request = None;
+        self.detail.achievements_loading = false;
+        self.detail.achievements_key = None;
+        self.detail.achievements_retry_at = None;
+        self.detail.achievements_retry_count = 0;
+        self.detail.achievements_open = false;
+        self.detail.achievements_revealed.clear();
+        self.detail.xbox_reload = self.detail.xbox_auto_read;
     }
 
     fn detail_activity_key(&self,snapshot:&Json)->Option<ActivityKey> {

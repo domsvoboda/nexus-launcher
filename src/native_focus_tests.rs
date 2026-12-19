@@ -3480,7 +3480,7 @@ fn detail_achievement_cache_reopens_across_routes_and_clears_on_account_change()
     let (_temp, profile) = crate::surface_cache::test_profile();
     ctrl.set_notification_store(&profile);
     ctrl.implemented.push("game-achievements".into());
-    let mut snapshot = json!({"settings":{"firstRunCompleted":true,"market":"CZ"},
+    let mut snapshot = json!({"settings":{"firstRunCompleted":true,"market":"CZ","interfaceLanguage":"en"},
         "auth":{"stored":true,"username":"store-a","player":"player-a"},
         "games":[{"id":"installed-game","storeId":"AAA000000001","title":"Local fixture","installState":"ready"}]});
     ctrl.apply_snapshot(&ui, &snapshot);
@@ -3491,7 +3491,7 @@ fn detail_achievement_cache_reopens_across_routes_and_clears_on_account_change()
         assert!(wire.complete_request(id));
         ctrl.response(&ui, &wire, id, true, result, None);
     };
-    let available = json!({"status":"available","partial":false,"items":[
+    let available = json!({"status":"available","locale":"en-US","partial":false,"items":[
         {"id":"a","name":"Fixture award","state":"unlocked","gamerscore":5}]
     });
     ctrl.open_game_detail(&ui, &wire, "installed-game");
@@ -3517,6 +3517,88 @@ fn detail_achievement_cache_reopens_across_routes_and_clears_on_account_change()
     ctrl.open_detail_for_check(&ui, &wire, "AAA000000001");
     assert_eq!(next()["args"], json!([{"productId":"AAA000000001"}, false]));
     assert_eq!(ui.get_detail_achievements().row_count(), 0);
+}
+
+#[test]
+fn achievement_language_switch_rejects_stale_replies_and_keeps_each_disk_cache_clean() {
+    use serde_json::{json, Value};
+    use slint::Model;
+
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(ScenePlatform {
+        window, clock: Rc::new(Cell::new(Duration::ZERO)),
+    })).unwrap();
+    let ui = crate::generated::App::new().unwrap();
+    let mut ctrl = Controller::new(crate::i18n::Lang::new("en"));
+    let (_temp, profile) = crate::surface_cache::test_profile();
+    ctrl.set_notification_store(&profile);
+    ctrl.implemented.extend(["game-achievements".into(), "update-settings".into()]);
+    let mut snapshot = json!({
+        "settings":{"firstRunCompleted":true,"market":"CZ","interfaceLanguage":"en"},
+        "auth":{"stored":true,"username":"store-a","player":"player-a"},
+    });
+    ctrl.apply_snapshot(&ui, &snapshot);
+    let (wire, frames) = crate::wire::Wire::capturing_for_tests();
+    let next = |revalidate| {
+        let frame: Value = serde_json::from_slice(&frames.try_recv().unwrap()[4..]).unwrap();
+        assert_eq!(frame["method"], "game-achievements");
+        assert_eq!(frame["args"], json!([{"productId":"AAA000000001"}, revalidate]));
+        frame["id"].as_str().unwrap().to_owned()
+    };
+    let reply = |ctrl: &mut Controller, id: &str, result: &Value| {
+        assert!(wire.complete_request(id));
+        ctrl.response(&ui, &wire, id, true, result, None);
+    };
+    let list = |locale, name| json!({"status":"available","locale":locale,"partial":false,"items":[
+        {"id":"a","name":name,"state":"unlocked","gamerscore":5}
+    ]});
+    let displayed = || ui.get_detail_achievements().row_data(0).map(|row| row.name.to_string());
+    ctrl.open_detail_for_check(&ui, &wire, "AAA000000001");
+    reply(&mut ctrl, &next(false), &list("en-US", "English title"));
+    assert_eq!(displayed().as_deref(), Some("English title"));
+    ctrl.navigate(&ui, "library");
+    ctrl.open_detail_for_check(&ui, &wire, "AAA000000001");
+    let stale = next(true);
+
+    snapshot["settings"]["interfaceLanguage"] = "pl-PL".into();
+    let save = ctrl.send(&ui, &wire, "update-settings",
+        vec![json!({"interfaceLanguage":"pl-PL"})], "save-interface").unwrap();
+    let frame: Value = serde_json::from_slice(&frames.try_recv().unwrap()[4..]).unwrap();
+    assert_eq!(frame["id"], save);
+    reply(&mut ctrl, &save, &snapshot["settings"]);
+    assert_eq!(displayed(), None);
+    reply(&mut ctrl, &stale, &list("en-US", "Stale title"));
+    assert_eq!(displayed(), None);
+
+    ctrl.apply_snapshot(&ui, &snapshot);
+    ctrl.settle(&ui, &wire);
+    reply(&mut ctrl, &next(false), &list("en-US", "Legacy title"));
+    assert_eq!(displayed().as_deref(), Some("Legacy title"));
+    ctrl.navigate(&ui, "home");
+    ctrl.open_detail_for_check(&ui, &wire, "AAA000000001");
+    let polish = next(false);
+    assert_eq!(displayed(), None);
+    reply(&mut ctrl, &polish, &list("pl-PL", "Polski tytuł"));
+    assert_eq!(displayed().as_deref(), Some("Polski tytuł"));
+
+    snapshot["settings"]["interfaceLanguage"] = "en".into();
+    ctrl.apply_snapshot(&ui, &snapshot);
+    assert_eq!(displayed(), None);
+    ctrl.settle(&ui, &wire);
+    let english = next(true);
+    assert_eq!(displayed().as_deref(), Some("English title"));
+    reply(&mut ctrl, &english, &list("en-US", "Updated English title"));
+
+    snapshot["settings"]["interfaceLanguage"] = "pl-PL".into();
+    ctrl.apply_snapshot(&ui, &snapshot);
+    ctrl.settle(&ui, &wire);
+    let polish = next(true);
+    assert_eq!(displayed().as_deref(), Some("Polski tytuł"));
+    reply(&mut ctrl, &polish, &list("en-US", "Legacy again"));
+    ctrl.navigate(&ui, "library");
+    ctrl.open_detail_for_check(&ui, &wire, "AAA000000001");
+    let _ = next(true);
+    assert_eq!(displayed().as_deref(), Some("Polski tytuł"));
 }
 
 #[test]
