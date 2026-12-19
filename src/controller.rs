@@ -3456,13 +3456,15 @@ impl Controller {
         self.social_open = false;
         self.expanded_profile = false;
         self.notifications_open = false;
-        if self.page != page {
+        let changing_page = self.page != page;
+        // A game detail can cover the current page without changing its key.
+        if changing_page || self.detail.open {
             self.detail.close();
             self.manage_menu_open = false;
             self.gallery = None;
-            if page == "settings" && matches!(self.saved_players_read, SavedPlayersRead::Checked(None)) {
-                self.saved_players_read = SavedPlayersRead::Idle;
-            }
+        }
+        if changing_page && page == "settings" && matches!(self.saved_players_read, SavedPlayersRead::Checked(None)) {
+            self.saved_players_read = SavedPlayersRead::Idle;
         }
         self.recent_collection_open=false;
         self.page = page.to_string();

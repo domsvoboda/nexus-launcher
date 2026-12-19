@@ -12,6 +12,90 @@ impl Platform for ScenePlatform{
 }
 
 #[test]
+fn sidebar_tabs_return_from_most_recent_game_detail() {
+    use serde_json::json;
+    use slint::platform::{PointerEventButton, WindowEvent};
+
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform { window: window.clone(), clock: clock.clone() })).unwrap();
+    let ui = crate::generated::App::new().unwrap();
+    window.set_size(PhysicalSize::new(1280, 800));
+    ui.show().unwrap();
+    let ctrl = Rc::new(RefCell::new(Controller::new(crate::i18n::Lang::new("en"))));
+    let (wire, _) = crate::wire::Wire::capturing_for_tests();
+    let c = ctrl.clone();
+    let weak = ui.as_weak();
+    ui.on_intent(move |action, target, value| {
+        if let Some(ui) = weak.upgrade() {
+            c.borrow_mut().intent(&ui, &wire, "inert", &crate::domain::connection::Connection::Ready, &action, &target, &value);
+        }
+    });
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let out = reports.clone();
+    ui.global::<crate::generated::Focus>().on_publish(move |generation, id, layer, x, y, width, height, enabled| {
+        out.borrow_mut().push(FocusRectDto { generation, id, layer, x, y, width, height, enabled });
+    });
+    let pixels = RefCell::new(vec![Rgb8Pixel::default(); 1280 * 800]);
+    let frame = || {
+        for _ in 0..4 {
+            clock.set(clock.get() + Duration::from_millis(20));
+            slint::platform::update_timers_and_animations();
+            window.draw_if_needed(|r| { r.render(&mut pixels.borrow_mut(), 1280); });
+        }
+        let mut c = ctrl.borrow_mut();
+        for rect in reports.borrow_mut().drain(..) { c.publish_geometry(rect); }
+        c.flush_geometry();
+    };
+    let tab_accent = |rect: crate::input::Rect| {
+        let y = ((rect.top + rect.bottom) / 2.) as usize;
+        let x = rect.left as usize + 1;
+        let pixels = pixels.borrow();
+        (pixels[y * 1280 + x], pixels[y * 1280 + x - 5])
+    };
+    let click_at = |x, y| {
+        let position = slint::LogicalPosition::new(x, y);
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+        ui.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+        ui.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+    };
+    let click_tab = |id| {
+        let rect = ctrl.borrow().registry.rect(id).unwrap_or_else(|| panic!("Sidebar tab {id} is not visible"));
+        click_at((rect.left + rect.right) / 2., (rect.top + rect.bottom) / 2.);
+        rect
+    };
+    ctrl.borrow_mut().apply_snapshot(&ui, &json!({"settings":{"firstRunCompleted":true},
+        "games":[{"id":"fixture-game","title":"Installed fixture","path":"/unexecuted/fixture","installState":"ready"}]}));
+    frame();
+
+    let mut stuck = Vec::new();
+    for (page, id) in [("settings", 1104), ("library", 1102), ("downloads", 1003), ("store", 1103), ("home", 1101)] {
+        let tab = click_tab(id);
+        frame();
+        assert_eq!(ui.get_page(), page);
+        assert!(!ui.get_detail_open(), "Switching pages must still close detail");
+        let (active, sidebar) = tab_accent(tab);
+        assert_ne!(active, sidebar, "The visible {page} tab must be highlighted");
+        // The first Most Recent row at this size is mouse-clickable even
+        // when it is omitted from the gamepad focus registry.
+        click_at(100., 320.);
+        frame();
+        assert_eq!(ui.get_page(), page, "Detail must retain its parent page");
+        assert!(ui.get_detail_open(), "Most Recent must open detail on {page}");
+        assert_eq!(ctrl.borrow().detail.id, "fixture-game");
+        let (covered, sidebar) = tab_accent(tab);
+        assert_eq!(covered, sidebar, "{page} must not look active while detail covers it");
+        click_tab(id);
+        frame();
+        assert_eq!(ui.get_page(), page);
+        if ui.get_detail_open() { stuck.push(page); }
+        let (restored, _) = tab_accent(tab);
+        assert_eq!(restored, active, "{page} must regain its highlight on return");
+    }
+    assert!(stuck.is_empty(), "Clicking the parent tab left game details open on {stuck:?}");
+}
+
+#[test]
 fn global_search_enter_shows_store_results_from_game_detail() {
     use serde_json::json;
     use slint::platform::{Key, WindowEvent};

@@ -14,17 +14,18 @@ import { NavRow, RecentRow, Notice, QueuePreviewRow, SocialTab } from "../models
 
 export component NavItem inherits Rectangle {
     in property <NavRow> nav-row;
+    in property <bool> active: nav-row.active;
     in property <bool> compact: false;
     in property <image> icon;
     callback activated;
     height: compact ? 56px : 51px;
     horizontal-stretch: 1.0;
     border-radius: 7px;
-    background: area.has-hover ? Tokens.nav-hover : (nav-row.active ? Tokens.nav-active : transparent);
+    background: area.has-hover ? Tokens.nav-hover : (root.active ? Tokens.nav-active : transparent);
 
 
     Rectangle {
-        visible: nav-row.active && !compact;
+        visible: root.active && !compact;
         x: 0px;
         y: (parent.height - 25px) / 2;
         width: 3px;
@@ -84,6 +85,7 @@ component QueueMeter inherits Rectangle {
 
 export component Sidebar inherits Rectangle {
     in property <[NavRow]> nav;
+    in property <bool> show-active-page: true;
     in property <[image]> nav-icons;
     in property <[NavRow]> bottom-nav;
     in property <[image]> bottom-icons;
@@ -104,6 +106,7 @@ export component Sidebar inherits Rectangle {
     in property <QueuePreviewRow> queue-head;
     in property <bool> queue-busy;
     in property <bool> queue-active;
+    private property <bool> queue-selected: root.show-active-page && root.queue-active;
     callback queue-hover(bool);
     changed queue-hovered => { root.queue-hover(root.queue-hovered); }
     private property <bool> queue-hovered: queue-area.has-hover;
@@ -195,6 +198,7 @@ export component Sidebar inherits Rectangle {
             spacing: compact ? 2px : 2px;
             for item[i] in root.nav : NavItem {
                 nav-row: item;
+                active: root.show-active-page && item.active;
                 compact: root.compact;
                 icon: root.nav-icons[i];
                 activated => { root.nav-activated(item.key); }
@@ -253,6 +257,7 @@ export component Sidebar inherits Rectangle {
             spacing: 4px;
             for item[i] in root.bottom-nav : NavItem {
                 nav-row: item;
+                active: root.show-active-page && item.active;
                 compact: root.compact;
                 icon: root.bottom-icons[i];
                 activated => { root.nav-activated(item.key); }
@@ -264,9 +269,9 @@ export component Sidebar inherits Rectangle {
             width: parent.width;
             height: root.queue-busy ? 62px : 50px;
             border-radius: 4px;
-            background: (queue-area.has-hover || root.queue-active) ? (root.queue-active ? #303d30 : #30343a) : transparent;
+            background: root.queue-selected ? #303d30 : (queue-area.has-hover ? #30343a : transparent);
             Rectangle {
-                visible: root.queue-active && !root.compact;
+                visible: root.queue-selected && !root.compact;
                 x: 0px;
                 y: (parent.height - 25px) / 2;
                 width: 3px;
