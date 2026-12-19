@@ -1671,7 +1671,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
         let check_control = !update_preview.busy() && game_updates.as_ref().is_some_and(crate::core_game_updates::Check::concurrent)
             && args.is_some_and(|args| crate::core_game_updates::concurrent_control(method.unwrap_or(""),args,
                 |id| install.as_ref().is_some_and(|worker| worker.owns(id))));
-        if !independent_ui && !check_control && crate::core_game_updates::blocks_request(game_updates.is_some(),update_preview.busy(),method.unwrap_or("")){
+        if !independent_ui && !check_control && crate::core_game_updates::blocks_request(game_updates.as_ref(),update_preview.busy(),method.unwrap_or("")){
             send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":false,"error":{"code":"UPDATE_CHECK_BUSY","message":"Finish or stop the current update check before changing its captured inputs.","retryable":true}}))?;continue;
         }
         if matches!(method,Some("check-game-updates"|"stop-game-update-check")){

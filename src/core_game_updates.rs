@@ -477,8 +477,12 @@ pub(crate) fn eligible(game: &Value) -> bool {
             .and_then(version)
             .is_some()
 }
-pub(crate) fn blocks_request(comparison: bool, preview: bool, method: &str) -> bool {
-    (preview || (comparison && method != "launch-game"))
+pub(crate) fn blocks_request(comparison: Option<&Check>, preview: bool, method: &str) -> bool {
+    // Startup comparisons use the installed path and package metadata, not
+    // the per-game preferences written by update-game.
+    (preview || comparison.is_some_and(|check| {
+        method != "launch-game" && !(check.background && method == "update-game")
+    }))
         && crate::core_vc_runtime::blocks_mutation(method)
 }
 
@@ -662,12 +666,17 @@ mod tests {
             concurrent: None,
         };
         let mut data = json!({"gameUpdates":{"a":{"checking":true}}});
-        assert!(!blocks_request(true, false, "launch-game"));
-        assert!(blocks_request(true, false, "update-game"));
+        assert!(!blocks_request(Some(&check), false, "launch-game"));
+        assert!(!blocks_request(Some(&check), false, "update-game"));
+        assert!(blocks_request(Some(&check), false, "remove-game"));
         assert!(
-            blocks_request(true, true, "launch-game"),
+            blocks_request(Some(&check), true, "launch-game"),
             "explicit update preparation still protects its target"
         );
+        assert!(blocks_request(Some(&check), true, "update-game"));
+        check.background = false;
+        assert!(blocks_request(Some(&check), false, "update-game"));
+        check.background = true;
         let pending = check.preempt(&mut data);
         drop(check);
         assert!(data["gameUpdates"].get("a").is_none());
