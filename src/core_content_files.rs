@@ -537,7 +537,13 @@ fn verify_inner(
         || content.publisher != base.publisher
         || content.dependency.as_deref() != Some(&base.name)
         || !content.allowed.iter().any(|p| p == base_id)
-        || family.is_some_and(|family| !family.starts_with(&format!("{}_", content.name)))
+        // The Store catalog and the package manifest can spell the same name
+        // with different ASCII casing. Still require the whole name before '_'.
+        || family.is_some_and(|family| {
+            family
+                .split_once('_')
+                .is_none_or(|(name, _)| !name.eq_ignore_ascii_case(&content.name))
+        })
     {
         return Err(invalid(
             "Downloaded content does not belong to this base game",
@@ -579,7 +585,7 @@ fn publish_root_configuration(addon: &File, write: impl FnOnce(&mut File) -> io:
 /// Private incoming stages may have only the layout-declared SRC metadata.
 /// Completed legacy/native discovery retains its existing root requirement.
 pub(crate) fn verify_staged(base:&File,addon:&File,owner:u32,base_id:&str,addon_id:&str,family:&str)->io::Result<Value>{verify_inner(base,addon,owner,base_id,addon_id,Some(family),true)}
-/// Native receipts retain their exact package-family admission.
+/// Native receipts retain package-family admission.
 pub(crate) fn verify(
     base: &File,
     addon: &File,
@@ -670,6 +676,41 @@ mod tests {
         fs::write(root.join("layout_00000042-1111-2222-3333-444444444444.xml"), xml)?;
         let dir = crate::core::directory(root)?;
         layout(&dir, dir.metadata()?.uid(), &["MicrosoftGame.config".into()])
+    }
+
+    #[test]
+    fn catalog_family_package_name_ignores_ascii_case_only() {
+        const BASE: &str = "BTC0L0BW6LWC";
+        const ADDON: &str = "9MV44LWL6P4Q";
+        let stage = tempfile::tempdir().unwrap();
+        let base = stage.path().join("base");
+        let addon = stage.path().join("addon");
+        fs::create_dir(&base).unwrap();
+        fs::create_dir(&addon).unwrap();
+        fs::write(base.join("MicrosoftGame.config"), format!(r#"<Game><Identity Name="Fixture.Base" Publisher="CN=Fixture" Version="1.0.0.0"/><StoreId>{BASE}</StoreId></Game>"#)).unwrap();
+        let config = format!(r#"<Game><Identity Name="Fixture.Robocop" Publisher="CN=Fixture" Version="1.0.0.0"/><StoreId>{ADDON}</StoreId><AllowedProducts><AllowedProduct>{BASE}</AllowedProduct></AllowedProducts><DesktopRegistration><MainPackageDependency Name="Fixture.Base"/></DesktopRegistration></Game>"#);
+        fs::write(addon.join("MicrosoftGame.config"), &config).unwrap();
+        let appx = r#"<Package><Identity Name="Fixture.Robocop" Publisher="CN=Fixture" Version="1.0.0.0"/><Dependencies><MainPackageDependency Name="Fixture.Base"/></Dependencies></Package>"#;
+        fs::write(addon.join("appxmanifest.xml"), appx).unwrap();
+        check_dlc(&addon, r#"<Package><FileGroup SourcePath="." DestinationPath="\" Include="MicrosoftGame.config"/></Package>"#).unwrap();
+        let base = crate::core::directory(&base).unwrap();
+        let dir = crate::core::directory(&addon).unwrap();
+        let owner = dir.metadata().unwrap().uid();
+
+        for verify in [verify_staged, verify] {
+            for family in ["Fixture.Robocop_pub", "Fixture.RoboCop_pub"] {
+                assert_eq!(verify(&base, &dir, owner, BASE, ADDON, family).unwrap()["name"], "Fixture.Robocop");
+            }
+            for family in ["Fixture.RoboCopExtra_pub", "Fixture.RoboCop", "Fixture.Spawn_pub"] {
+                assert!(verify(&base, &dir, owner, BASE, ADDON, family).is_err(), "{family}");
+            }
+        }
+
+        fs::write(addon.join("MicrosoftGame.config"), config.replace("Fixture.Base", "Fixture.Other")).unwrap();
+        assert!(verify_staged(&base, &dir, owner, BASE, ADDON, "Fixture.RoboCop_pub").is_err());
+        fs::write(addon.join("MicrosoftGame.config"), config).unwrap();
+        fs::write(addon.join("appxmanifest.xml"), appx.replace("CN=Fixture", "CN=Other")).unwrap();
+        assert!(verify_staged(&base, &dir, owner, BASE, ADDON, "Fixture.RoboCop_pub").is_err());
     }
 
     #[test]
