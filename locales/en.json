@@ -30,6 +30,7 @@
   "runtime.families_installed": "{{name}} installed and verified. Other runtime families, game choices, prefixes and local saves were not changed.",
   "runtime.families_help": "Install and update each runtime family independently. Each game chooses its runtime in game settings.",
   "runtime.family_standard_default": "Standard (default)",
+  "runtime.family_cachyos_default": "CachyOS (default)",
   "runtime.families_version": "Installed: {{version}}",
   "runtime.families_available": "Available: {{version}}",
   "runtime.families_requires": "Requires backend {{backend}} and launcher {{launcher}} or newer.",

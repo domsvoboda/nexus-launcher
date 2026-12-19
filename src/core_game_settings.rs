@@ -132,7 +132,16 @@ pub(crate) fn record_played(dir: &std::fs::File, id: &str) -> io::Result<String>
     crate::core_import::save(dir, &state)?;
     Ok(timestamp)
 }
+/// Carries the launcher-wide choice to where a game's runtime is selected.
+pub(crate) fn project_default_runtime(game: &mut Value, settings: &Value) {
+    if let Some(game) = game.as_object_mut() {
+        game.remove(crate::core_settings::DEFAULT_RUNTIME);
+        let family = crate::core_settings::default_runtime(settings);
+        if family != "nexus" { game.insert(crate::core_settings::DEFAULT_RUNTIME.into(), family.into()); }
+    }
+}
 pub(crate) fn project(game: &mut Value, state: &Value) {
+    project_default_runtime(game, &state["settings"]);
     let Some(id) = game["id"].as_str().map(str::to_owned) else {
         return;
     };

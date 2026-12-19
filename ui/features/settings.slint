@@ -178,6 +178,7 @@ export component SettingsPage inherits Entrance {
     callback runtime-check-clicked(string);
     callback runtime-install-clicked(string);
     in property <[RuntimeFamilyRow]> runtime-families;
+    callback runtime-default-clicked(string);
     in property <[LibraryLocationRow]> library-locations;
     in property <bool> libraries-visible;
     in property <string> libraries-title;
@@ -826,8 +827,9 @@ export component SettingsPage inherits Entrance {
                         family-copy := VerticalLayout {
                             x: 56px; y: 18px; width: max(100px,parent.width - family-actions.width - 76px); height: self.preferred-height; spacing: 6px;
                             Rectangle { height: 24px;
-                                family-title := Text { x:0px; width: max(40px,parent.width - family-status.width - 10px); height: 24px; text: family.title; color: Tokens.text; font-size: 16px; font-weight: 650; overflow: elide; vertical-alignment: center; }
+                                family-title := Text { x:0px; width: max(40px,parent.width - family-status.width - (family.is-default ? default-label.width + 6px : 0px) - 10px); height: 24px; text: family.title; color: Tokens.text; font-size: 16px; font-weight: 650; overflow: elide; vertical-alignment: center; }
                                 family-status := StatusLabel { x: min(family-title.preferred-width,family-title.width) + 8px; y: 3px; label: family.status; tone: family.tone; compact: true; }
+                                default-label := StatusLabel { visible: family.is-default; x: family-status.x + family-status.width + 6px; y: 3px; label: root.library-default-badge; tone: "unknown"; compact: true; }
                             }
                             Text { text: family.detail; color: Tokens.muted; font-size: 12px; wrap: word-wrap; }
                         }
@@ -837,6 +839,10 @@ export component SettingsPage inherits Entrance {
                                 label: family.install-label; enabled: family.install-enabled;
                                 focus-id: family.id == "nexus" ? 6194 : 6195;
                                 clicked => { root.runtime-install-clicked(family.id); }
+                            }
+                            if family.can-be-default: SecondaryButton {
+                                label: root.library-default; focus-id: family.id == "nexus" ? 6152 : 6153;
+                                clicked => { root.runtime-default-clicked(family.id); }
                             }
                         }
                     }

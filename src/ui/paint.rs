@@ -2016,7 +2016,8 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
             t.t("native.update_c1c1009d3f")
         } else {t.t("ui.install_569ca49")});
         crate::generated::RuntimeFamilyRow {id:id.into(),title:title.into(),detail:lines.join("\n").into(),status:status.into(),tone:tone.into(),
-            install_label:install_label.unwrap_or_default().into(),install_enabled:ctrl.can_install_runtime_release(id) }
+            install_label:install_label.unwrap_or_default().into(),install_enabled:ctrl.can_install_runtime_release(id),
+            is_default:installed.is_some()&&ctrl.default_runtime()==id, can_be_default:ctrl.can_make_default_runtime(id) }
     }).collect();
     ui.set_settings_runtime_families(sync_control_rows(ui.get_settings_runtime_families(),families,|a,b|
         a.id == b.id && a.install_label == b.install_label));
@@ -2393,7 +2394,7 @@ fn paint_overlays(ctrl: &mut Controller, ui: &App) {
             launch_options: tools.launch_options.clone().into(),
         });
         let name = match draft.runtime.as_str() {
-            "default" => t.t("runtime.family_standard_default"),
+            "default" => ctrl.default_runtime_label(),
             "nexus" => "Standard".into(),
             "nexus-cachyos" => "CachyOS".into(),
             other => other.to_owned(),
@@ -2469,7 +2470,6 @@ fn paint_overlays(ctrl: &mut Controller, ui: &App) {
                 else if ctrl.cancel_download_deleting {t.t("native.stopping_the_download_before_deleting_its_1c266b13ca").into()}
                 else {t.t("native.cancelling_the_download_42eb523eea").into()}
             }else{Default::default()});
-            ui.set_dialog_delete_hint(if delete_hint {t.t("native.tick_the_box_to_confirm_permanent_deletion_776cfc10ec").into()}else{Default::default()});
             // A running install without a known percentage still shows it is working.
             let installing=match dialog.kind.as_str() {
                 "component-update-running"=>Some(ctrl.component_update_progress(&dialog.target)),
@@ -2478,6 +2478,7 @@ fn paint_overlays(ctrl: &mut Controller, ui: &App) {
             };
             ui.set_dialog_progress_visible(installing.is_some());
             ui.set_dialog_progress(installing.flatten().map_or(-1,|percent|percent.clamp(0,100) as i32));
+            ui.set_dialog_delete_hint(if delete_hint {t.t("native.tick_the_box_to_confirm_permanent_deletion_776cfc10ec").into()}else{Default::default()});
             ui.set_dialog_show_danger(dialog.danger.is_some());
             let manual_import = dialog.kind == "import-path";
             ui.set_dialog_import_path(manual_import);

@@ -1598,6 +1598,11 @@ impl Controller {
     pub fn supports_setting(&self,key:&str)->bool{
         self.has_snapshot&&self.companion_note.is_empty()&&self.implemented("update-settings")&&self.snapshot.child("editableSettings").is_none_or(|keys|keys.items("").iter().any(|value|value.as_str()==Some(key)))
     }
+    pub(crate) fn can_make_default_runtime(&self,family:&str)->bool {
+        self.supports_setting(crate::core_settings::DEFAULT_RUNTIME) && self.default_runtime()!=family
+            && snapshot::runtime_family_installed(&self.snapshot,family)
+            && !self.pending_labels.values().any(|label|label=="save-default-runtime")
+    }
     pub(crate) fn interface_saving(&self) -> bool {
         self.pending_labels.values().any(|label| label == "save-interface")
     }
@@ -3826,6 +3831,12 @@ impl Controller {
             // Overlay layers.
             "dialog-cancel" if self.dialog.as_ref().is_some_and(|d|matches!(d.kind.as_str(),"steam-preparing"|"steam-running"))=>self.cancel_steam(ui,wire),
             "runtime-check-release" if ready=>self.check_runtime_release(ui,wire,target),
+            "runtime-make-default" if ready&&self.can_make_default_runtime(target)=>{
+                if let Err(reason)=self.send(ui,wire,"update-settings",vec![json!({(crate::core_settings::DEFAULT_RUNTIME):target})],"save-default-runtime") {
+                    self.toast(ui,"error",&self.lang.text(&reason));
+                }
+                self.paint(ui);
+            }
             "runtime-install-release" if ready=>self.install_runtime_release(ui,wire,target),
             "runtime-rollback" if ready&&self.dialog.is_none()&&self.picker.is_none()=>{
                 if !self.can_rollback_runtime()||!matches!(target,"nexus"|"nexus-cachyos"){return;}
@@ -5580,8 +5591,15 @@ impl Controller {
         self.paint(ui);
     }
 
+    pub(crate) fn default_runtime(&self)->&'static str {
+        match self.snapshot.child("settings").and_then(|v|v.text(crate::core_settings::DEFAULT_RUNTIME)) {Some("nexus-cachyos")=>"nexus-cachyos",_=>"nexus"}
+    }
+    pub(crate) fn default_runtime_label(&self)->String {
+        self.lang.t(if self.default_runtime()=="nexus" {"runtime.family_standard_default"} else {"runtime.family_cachyos_default"})
+    }
+
     pub(crate) fn game_cloud_disable_supported(&self, selection:&str)->bool {
-        let family=match selection {"default"|"nexus"=>"nexus","nexus-cachyos"=>"nexus-cachyos",_=>return false};
+        let family=match selection {"default"=>self.default_runtime(),"nexus"=>"nexus","nexus-cachyos"=>"nexus-cachyos",_=>return false};
         self.snapshot.child("runtime").is_some_and(|runtime|runtime.items("variants").iter().any(|r|
             r.text("id")==Some(family) && r.flag("cloudSaveDisableSupported")==Some(true)))
     }
@@ -5594,7 +5612,7 @@ impl Controller {
         let auth = self.snapshot.child("auth");
         ["id", "path", "storeId", "installState", "importIdentity", "installedVersion", "packageName", "executable", "runtime", "runtimePrefixes", "runtimePrefixIdentity", "runtimeBuild", "runtimeSeparatePrefix", "importedRuntimeContext", "launchTools", "locale", "licenseAccount", "cloudSavesDisabled"]
             .into_iter().map(|key| game.and_then(|v| v.child(key)).cloned())
-            .chain(["runtimeRoot", "winePath", "market"].into_iter().map(|key| settings.and_then(|v| v.child(key)).cloned()))
+            .chain(["runtimeRoot", crate::core_settings::DEFAULT_RUNTIME, "winePath", "market"].into_iter().map(|key| settings.and_then(|v| v.child(key)).cloned()))
             .chain(["stored", "username"].into_iter().map(|key| auth.and_then(|v| v.child(key)).cloned()))
             .chain(["variants", "winePath"].into_iter().map(|key| runtime.and_then(|v| v.child(key)).cloned()))
             .chain(["binaryPath", "commit", "available"].into_iter().map(|key| backend.and_then(|v| v.child(key)).cloned()))
@@ -7572,9 +7590,14 @@ impl Controller {
     pub(crate) fn game_runtime_options(&self)->Vec<(String,String,bool)>{
         let Some(draft)=self.game_settings.as_ref()else{return Vec::new()};
         if self.game_runtime_uses_import_origin() { return Vec::new(); }
-        let mut options=vec![("default".into(),self.lang.t("runtime.family_standard_default"),draft.runtime=="default")];
-        if snapshot::runtime_family_installed(&self.snapshot,"nexus-cachyos"){options.push(("nexus-cachyos".into(),"CachyOS".into(),draft.runtime=="nexus-cachyos"));}
-        if draft.runtime=="nexus"&&snapshot::runtime_family_installed(&self.snapshot,"nexus"){options.push(("nexus".into(),"Standard".into(),true));}options
+        let mut options=vec![("default".into(),self.default_runtime_label(),draft.runtime=="default")];
+        // The default family is listed by name only for a game pinned to it.
+        for (family,label) in [("nexus-cachyos","CachyOS"),("nexus","Standard")] {
+            if snapshot::runtime_family_installed(&self.snapshot,family) && (draft.runtime==family || self.default_runtime()!=family) {
+                options.push((family.into(),label.into(),draft.runtime==family));
+            }
+        }
+        options
     }
     fn game_setting_key_for_label(&self,kind:&str,label:&str)->Option<String>{
         if self.game_settings.as_ref().is_none_or(|draft|draft.save_request.is_some()||kind=="game-locale"&&draft.locale_loading())||kind=="game-runtime"&&self.runtime_choices_loading(){return None;}

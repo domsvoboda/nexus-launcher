@@ -199,8 +199,8 @@ pub(crate) fn shared_readiness(profile: &Path, game: &Value, settings: &Value) -
     let root = crate::core_runtime::root_for_game(&snapshot,game).map_err(|_| "Choose the runtime folder in Settings.")?;
     let data = crate::core_game_settings::prefix_root(game, &root).map_err(|_| "The game’s saved Proton prefix folder could not be verified.")?;
     let context = crate::core_runtime::capture(&root, Some(&data), game).map_err(|e| {
-        if e.to_string()=="Install Standard in Settings. CachyOS is not the default runtime." {
-            "Install Standard in Settings. CachyOS is not the default runtime."
+        if e.to_string()=="Install Standard in Settings, or make CachyOS the default runtime." {
+            "Install Standard in Settings, or make CachyOS the default runtime."
         } else {
             "The selected runtime or its Proton prefix could not be verified. Check Game runtimes and the game’s runtime selection."
         }

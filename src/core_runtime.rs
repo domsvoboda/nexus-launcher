@@ -680,7 +680,7 @@ pub(crate) fn select(root: &Path, selection: &str) -> io::Result<Resolved> {
                 || legacy(root, "nexus-cachyos", None).is_ok()
             {
                 return Err(invalid(
-                    "Install Standard in Settings. CachyOS is not the default runtime.",
+                    "Install Standard in Settings, or make CachyOS the default runtime.",
                 ));
             }
             legacy(root, "nexus", None)
@@ -750,6 +750,30 @@ mod discovery_tests{
         assert_eq!(root_for_game(&state,&imported).unwrap(),Path::new("/new/nexus/runtimes"));
     }
     #[test]
+    fn games_without_a_runtime_of_their_own_follow_the_chosen_default(){
+        use std::os::unix::fs::PermissionsExt;
+        let temp=tempfile::tempdir().unwrap();let root=temp.path().canonicalize().unwrap();
+        let hint="a".repeat(40);let name=format!("nexus-runtime-cachyos-11.0-g{hint}");let release=root.join("releases").join(&name);
+        fs::create_dir_all(release.join("files/bin")).unwrap();
+        for file in ["proton","files/bin/wine","files/bin/wineserver"] {
+            fs::write(release.join(file),"#!/bin/sh\n").unwrap();
+            fs::set_permissions(release.join(file),fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::write(release.join("XODUS_NEXUS_PATCH.json"),json!({"schema":1,"sourceLockSha256":"b".repeat(64),"sourceGraph":{"proton":hint},"variant":{"family":"nexus-cachyos"}}).to_string()).unwrap();
+        fs::write(root.join("current.json"),json!({"name":name,"commit":format!("runtime-cachyos-11.0-g{hint}"),"winePath":release.join("files/bin/wine")}).to_string()).unwrap();
+        let mut game=json!({"id":"one"});let settings=json!({"defaultRuntime":"nexus-cachyos"});
+        assert!(select_for_game(&root,"default",&game).err().unwrap().to_string().contains("make CachyOS the default"));
+        crate::core_game_settings::project_default_runtime(&mut game,&settings);
+        assert_eq!(select_for_game(&root,"default",&game).unwrap().family,"nexus-cachyos");
+        assert!(select_for_game(&root,"nexus",&game).is_err(),"a game pinned to Standard stays on it");
+        assert_eq!(crate::core_prefix::capture(&root,"one",&game).unwrap(),crate::core_prefix::Identity::Game,"saves stay where they were");
+        // A previous launcher's own folder without a managed CachyOS is left alone.
+        let mut imported=game.clone();imported["importedRuntimeContext"]=json!({"runtimeRoot":root});
+        assert!(select_for_game(&root,"default",&imported).is_err());
+        crate::core_game_settings::project_default_runtime(&mut game,&json!({"defaultRuntime":"nexus"}));
+        assert_eq!(game,json!({"id":"one"}));
+    }
+    #[test]
     fn imported_origins_are_discovered_without_guessing_or_mutating_choices(){
         let mut state=json!({"settings":{},"games":[{"runtime":"nexus-cachyos","importedRuntimeContext":{"runtimeRoot":"/owned/runtimes"}}]});
         let before=state.clone();assert_eq!(configured_root(&state).unwrap(),Path::new("/owned/runtimes"));assert_eq!(state,before);
@@ -775,6 +799,15 @@ pub(crate) fn requires_managed_import(game: &Value) -> bool {
     game["importedRuntimeContext"]["runtimePolicy"] == "managed"
 }
 pub(crate) fn select_for_game(root: &Path, selection: &str, game: &Value) -> io::Result<Resolved> {
+    // Changing the default changes the build, never the game's prefix. A game
+    // still running from its previous launcher's folder follows it only if
+    // that folder has the chosen family.
+    let selection = match game[crate::core_settings::DEFAULT_RUNTIME].as_str() {
+        Some(family) if selection == "default"
+            && (game["importedRuntimeContext"]["runtimeRoot"].as_str().map(Path::new) != Some(root)
+                || receipt_present(root, family)?) => family,
+        _ => selection,
+    };
     if requires_managed_import(game) {
         select_managed(root, selection).map_err(|error| if error.kind() == io::ErrorKind::NotFound {
             invalid("Install the required Nexus runtime in Settings before playing this imported game")

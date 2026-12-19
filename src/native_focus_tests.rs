@@ -3069,6 +3069,40 @@ fn compiled_runtime_release_checks_both_families_before_first_install() {
 }
 
 #[test]
+fn an_installed_runtime_can_be_made_the_default() {
+    use serde_json::{json,Value};
+    use slint::{LogicalPosition,Model,platform::{PointerEventButton::Left,WindowEvent}};
+    let window=MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock=Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform{window:window.clone(),clock:clock.clone()})).unwrap();
+    let ui=crate::generated::App::new().unwrap();window.set_size(PhysicalSize::new(1440,4000));ui.show().unwrap();
+    let mut c=Controller::new(crate::i18n::Lang::new("en"));c.page="settings".into();c.implemented.push("update-settings".into());
+    let hits=Rc::new(RefCell::new(std::collections::HashMap::new()));let seen=hits.clone();
+    ui.global::<crate::generated::Focus>().on_publish(move|_,id,_,x,y,w,h,_|{seen.borrow_mut().insert(id,(x+w/2.,y+h/2.));});
+    let emitted=Rc::new(RefCell::new(Vec::new()));let intents=emitted.clone();
+    ui.on_intent(move|action,key,value|intents.borrow_mut().push((action,key,value)));
+    let mut state=json!({"settings":{"firstRunCompleted":true,"interfaceLanguage":"en","defaultRuntime":"nexus"},"editableSettings":["defaultRuntime"],"games":[],"runtime":{"variants":[{"id":"nexus"}]}});
+    c.apply_snapshot(&ui,&state);
+    let rows=|ui:&crate::generated::App|ui.get_settings_runtime_families().iter().map(|r|(r.is_default,r.can_be_default)).collect::<Vec<_>>();
+    assert_eq!(rows(&ui),[(true,false),(false,false)],"a family that is not installed cannot be chosen");
+    state["runtime"]["variants"]=json!([{"id":"nexus"},{"id":"nexus-cachyos"}]);c.apply_snapshot(&ui,&state);
+    assert_eq!(rows(&ui),[(true,false),(false,true)]);
+    let mut pixels=vec![Rgb8Pixel::default();1440*4000];
+    for _ in 0..8{clock.set(clock.get()+Duration::from_millis(40));slint::platform::update_timers_and_animations();window.draw_if_needed(|r|{r.render(&mut pixels,1440);});}
+    let (x,y)=hits.borrow()[&6153];let position=LogicalPosition::new(x,y);
+    for event in [WindowEvent::PointerMoved{position},WindowEvent::PointerPressed{position,button:Left},WindowEvent::PointerReleased{position,button:Left}]{ui.window().dispatch_event(event);}
+    let (action,key,value)=emitted.borrow_mut().pop().unwrap();
+    let (wire,frames)=crate::wire::Wire::capturing_for_tests();
+    c.intent(&ui,&wire,"fixture",&crate::domain::connection::Connection::Ready,&action,&key,&value);
+    let request:Value=serde_json::from_slice(&frames.try_recv().unwrap()[4..]).unwrap();
+    assert_eq!((&request["method"],&request["args"]),(&json!("update-settings"),&json!([{"defaultRuntime":"nexus-cachyos"}])));
+    state["settings"]["defaultRuntime"]="nexus-cachyos".into();let id=request["id"].as_str().unwrap();wire.complete_request(id);
+    c.response(&ui,&wire,id,true,&state["settings"],None);c.apply_snapshot(&ui,&state);
+    assert_eq!(rows(&ui),[(false,true),(true,false)]);
+    assert_eq!(c.default_runtime_label(),"CachyOS (default)");
+}
+
+#[test]
 fn compiled_dialog_footer_aligns_only_visible_actions_and_keeps_cancel_clickable() {
     use slint::{LogicalPosition, platform::{PointerEventButton, WindowEvent}};
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);

@@ -367,6 +367,7 @@ fn snapshot_view(profile: &Path, include_hidden: bool) -> io::Result<Value> {
              (crate::core_settings::ui::SCALE):ui_preferences.get(crate::core_settings::ui::SCALE).and_then(Value::as_i64).and_then(crate::core_settings::ui::scale).unwrap_or_default(),
             (crate::core_settings::AUTO_STEAM):settings[crate::core_settings::AUTO_STEAM].as_bool().unwrap_or(false),
             "parallelDownloads":crate::core_settings::parallel_downloads(settings),
+            (crate::core_settings::DEFAULT_RUNTIME):crate::core_settings::default_runtime(settings),
             (crate::core_settings::AUTO_GAME_UPDATES):crate::core_settings::auto_game_updates(settings),
              (crate::game_tools::DUAL_SENSE):settings[crate::game_tools::DUAL_SENSE].as_bool().unwrap_or(false),
              (crate::game_tools::DUAL_SHOCK_4):settings[crate::game_tools::DUAL_SHOCK_4].as_bool().unwrap_or(false),
@@ -2126,7 +2127,9 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 Ok(snapshot(profile)?["settings"].clone())
             })();
             match outcome{
-                Ok(settings)=>{data["settings"]=settings.clone();send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":true,"result":settings}))?;seq+=1;send(json!({"v":wire::VERSION,"kind":"event","seq":seq,"target":"main","name":"snapshot","data":data}))?;}
+                Ok(settings)=>{
+                    for game in data["games"].as_array_mut().into_iter().flatten() {crate::core_game_settings::project_default_runtime(game,&settings);}
+                    data["settings"]=settings.clone();send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":true,"result":settings}))?;seq+=1;send(json!({"v":wire::VERSION,"kind":"event","seq":seq,"target":"main","name":"snapshot","data":data}))?;}
                 Err(error)=>send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":false,"error":{"code":"SETTINGS_UNAVAILABLE","message":error.to_string(),"retryable":false}}))?,
             }
             continue;

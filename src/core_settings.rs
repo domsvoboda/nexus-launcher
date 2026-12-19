@@ -15,7 +15,12 @@ pub(crate) const AUTO_STEAM: &str = "autoAddGamesToSteam";
 /// Opt-in automatic installed-game updates. Default false: without an explicit
 /// opt-in nothing is queued and automatic checks stay read-only.
 pub(crate) const AUTO_GAME_UPDATES: &str = "autoUpdateGames";
-pub(crate) const KEYS: &[&str] = &["interfaceLanguage", ui::SCALE, ui::LOW_POWER, "closeToTray", "runtimeRoot", "parallelDownloads", "verboseLogs", AUTO_STEAM, AUTO_GAME_UPDATES, DUAL_SENSE, DUAL_SHOCK_4, crate::shader_cache::KEY, crate::core_download_limit::KEY];
+/// The installed family that games without a runtime of their own use.
+pub(crate) const DEFAULT_RUNTIME: &str = "defaultRuntime";
+pub(crate) fn default_runtime(settings: &Value) -> &'static str {
+    if settings[DEFAULT_RUNTIME] == "nexus-cachyos" { "nexus-cachyos" } else { "nexus" }
+}
+pub(crate) const KEYS: &[&str] = &["interfaceLanguage", ui::SCALE, ui::LOW_POWER, "closeToTray", "runtimeRoot", DEFAULT_RUNTIME, "parallelDownloads", "verboseLogs", AUTO_STEAM, AUTO_GAME_UPDATES, DUAL_SENSE, DUAL_SHOCK_4, crate::shader_cache::KEY, crate::core_download_limit::KEY];
 
 /// Only an explicit stored `true` opts in. A missing, null or malformed value
 /// means false, so an unreadable preference can never start a download.
@@ -49,6 +54,11 @@ pub(crate) fn update(profile: &Path, patch: &Value) -> io::Result<()> {
             "parallelDownloads" => {
                 if !value.as_i64().is_some_and(valid_parallel_downloads) {
                     return Err(invalid("Choose a whole number from 1 to 16 for parallel streams"));
+                }
+            }
+            DEFAULT_RUNTIME => {
+                if !matches!(value.as_str(), Some("nexus" | "nexus-cachyos")) {
+                    return Err(invalid("Choose Standard or CachyOS as the default runtime"));
                 }
             }
             "runtimeRoot" => {
@@ -137,6 +147,21 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::os::unix::fs::DirBuilderExt;
+
+    #[test]
+    fn default_runtime_persists_and_refuses_anything_but_a_known_family() {
+        let fixture = tempfile::Builder::new().prefix("default-runtime-")
+            .tempdir_in(crate::core::profiles_root()).unwrap();
+        let profile = fixture.path().join("service");
+        fs::DirBuilder::new().mode(0o700).create(&profile).unwrap();
+        let saved = || crate::core::snapshot(&profile).unwrap()["settings"][DEFAULT_RUNTIME].clone();
+        assert_eq!(saved(), "nexus");
+        update(&profile, &json!({(DEFAULT_RUNTIME):"nexus-cachyos"})).unwrap();
+        for bad in [json!("/usr/bin/wine"), json!(true), Value::Null] {
+            assert!(update(&profile, &json!({(DEFAULT_RUNTIME):bad})).is_err());
+        }
+        assert_eq!(saved(), "nexus-cachyos");
+    }
 
     #[test]
     fn controller_defaults_persist_as_independent_booleans() {

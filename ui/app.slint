@@ -1567,6 +1567,7 @@ export component App inherits Window {
                     runtime-root-clicked => { root.intent("runtime-root-pick", "", ""); }
                     runtime-check-clicked(family) => { root.intent("runtime-check-release", family, ""); }
                     runtime-install-clicked(family) => { root.intent("runtime-install-release", family, ""); }
+                    runtime-default-clicked(family) => { root.intent("runtime-make-default", family, ""); }
                     runtime-open-clicked => { root.intent("runtime-folder-open", "", ""); }
                     field-edited(key, value) => { root.intent("settings-field", key, value); }
                     browse-field(key) => { root.intent("settings-browse", key, ""); }
@@ -2120,8 +2121,8 @@ export component App inherits Window {
                  delete-checked: root.dialog-delete-checked;
                  delete-hint: root.dialog-delete-hint;
                  progress-note: root.dialog-progress-note;
-                 delete-toggled(value) => { root.intent("dialog-delete-check", "", value ? "true" : "false"); }
                  progress-visible: root.dialog-progress-visible; progress: root.dialog-progress;
+                 delete-toggled(value) => { root.intent("dialog-delete-check", "", value ? "true" : "false"); }
                 cancel-id:8800;
                 confirm-id:8830;
                 danger-id:8840;
