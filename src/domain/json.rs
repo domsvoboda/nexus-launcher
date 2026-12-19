@@ -184,19 +184,34 @@ pub fn format_detail_datetime(value: &str, language: &str) -> Option<String> {
         chrono::NaiveDate::from_ymd_opt(tm.tm_year + 1900, (tm.tm_mon + 1) as u32, tm.tm_mday as u32)?
             .and_hms_opt(tm.tm_hour as u32, tm.tm_min as u32, tm.tm_sec.min(59) as u32)?
     };
+    Some(format_local_detail_datetime(date, language))
+}
+
+fn format_local_detail_datetime(date: chrono::NaiveDateTime, language: &str) -> String {
     let pattern = match language {
         "en-GB" => "%-d %b %Y, %H:%M",
         lang if lang.starts_with("en") => "%b %-d, %Y, %-I:%M %p",
         lang if lang.starts_with("cs") => "%-d. %-m. %Y %H:%M",
-        lang if lang.starts_with("de") => "%d.%m.%Y, %H:%M",
+        lang if lang.starts_with("de") || lang.starts_with("pl") => "%d.%m.%Y, %H:%M",
         _ => "%-d %b %Y, %H:%M",
     };
-    Some(date.format(pattern).to_string())
+    date.format(pattern).to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn polish_detail_date_uses_numeric_date_and_24_hour_clock() {
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 5, 2).unwrap()
+            .and_hms_opt(17, 4, 0).unwrap();
+        for language in ["pl", "pl-PL"] {
+            assert_eq!(format_local_detail_datetime(date, language), "02.05.2026, 17:04");
+        }
+        assert_eq!(format_local_detail_datetime(date, "en"), "May 2, 2026, 5:04 PM");
+        assert_eq!(format_detail_datetime("invalid", "pl-PL"), None);
+    }
 
     #[test]
     fn reads_optional_fields_without_defaulting_absence() {
