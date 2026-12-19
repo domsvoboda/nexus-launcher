@@ -1,6 +1,9 @@
 //! Select or provision the verified BattlEye component for one launch.
 //! Never modify game files or Wine prefixes here.
-use crate::core::{beneath, descend, descend_game_data, directory, invalid, private_game_data};
+use crate::core::{
+    beneath, descend, descend_game_data, directory, invalid, private_game_data,
+    windows_package_entry,
+};
 use crate::game_tools::Captured;
 use nix::fcntl::OFlag;
 use sha2::{Digest, Sha256};
@@ -111,8 +114,13 @@ fn detected(game: &Path, executable: &str, owner: u32) -> bool {
     let Some(parent) = relative.parent() else {
         return false;
     };
-    let marker =
-        directory(game).and_then(|root| descend_game_data(root, &parent.join("BattlEye"), owner));
+    let marker = directory(game)
+        .and_then(|root| descend_game_data(root, parent, owner))
+        .and_then(|parent| {
+            let name = windows_package_entry(&parent, "BattlEye")?
+                .ok_or_else(|| invalid("BattlEye marker directory is absent"))?;
+            descend_game_data(parent, Path::new(&name), owner)
+        });
     marker.is_ok_and(|dir| {
         ["BELauncher.ini", "BEClient_x64.dll"].iter().all(|name| {
             regular(&beneath(&dir).join(name))
@@ -553,6 +561,34 @@ mod tests {
             tools.environment[ENV],
             dir.join("managed runtime").to_str().unwrap()
         );
+    }
+
+    #[test]
+    fn recognizes_dayz_layout_without_accepting_unsafe_or_ambiguous_markers() {
+        let dir = private_temp();
+        let game = dir.path();
+        let owner = fs::metadata(game).unwrap().uid();
+        let marker = game.join("Battleye");
+        fs::create_dir(&marker).unwrap();
+        for file in ["BELauncher.ini", "BEClient_x64.dll"] {
+            fs::write(marker.join(file), b"fixture").unwrap();
+        }
+        let detected = || detected(game, "DayZ_BE.exe", owner);
+        assert!(detected());
+
+        let conflicting = game.join("BattlEye");
+        fs::create_dir(&conflicting).unwrap();
+        assert!(!detected());
+        fs::remove_dir(&conflicting).unwrap();
+
+        fs::set_permissions(&marker, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(!detected());
+        let outside = private_temp();
+        let target = outside.path().join("Battleye");
+        fs::rename(&marker, &target).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+        symlink(&target, &marker).unwrap();
+        assert!(!detected());
     }
 
     #[test]
