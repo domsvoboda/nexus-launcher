@@ -231,6 +231,16 @@ export component Entrance inherits Rectangle {
     opacity: 1 - self.remaining;
 }
 
+// Hands a page its covers one at a time. Sending them all to the GPU in the
+// frame that opens the page would hold that frame, and its transition, up.
+export component CoverCascade inherits Rectangle {
+    in property <int> count;
+    out property <int> shown: Motion.still ? root.count : root.sent;
+    private property <int> sent: 0;
+    width: 0px; height: 0px;
+    Timer { interval: 6ms; running: root.sent < root.count; triggered => { root.sent += 1; } }
+}
+
 // ------------------------------------------------------------------- button
 
 export component PrimaryButton inherits Rectangle {

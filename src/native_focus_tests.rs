@@ -5607,6 +5607,39 @@ fn opening_a_game_zooms_its_card_for_the_pointer_and_the_gamepad() {
 }
 
 #[test]
+fn a_page_sends_its_covers_over_several_frames() {
+    use crate::generated::{CatalogCard,CatalogRow,Motion};
+    use slint::{ModelRc,VecModel};
+    let window=MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock=Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform{window:window.clone(),clock:clock.clone()})).unwrap();
+    let ui=crate::generated::App::new().unwrap();
+    ui.set_booting(false);window.set_size(PhysicalSize::new(1280,800));ui.show().unwrap();
+    let mut art=slint::SharedPixelBuffer::<Rgb8Pixel>::new(8,8);art.make_mut_slice().fill(Rgb8Pixel{r:250,g:0,b:250});
+    let cards=(0..5).map(|i|CatalogCard{product_id:format!("{i}").into(),art:slint::Image::from_rgb8(art.clone()),loaded:true,focus_id:3300+i,..Default::default()}).collect::<Vec<_>>();
+    ui.set_store_featured_loading(false);ui.set_store_rows(ModelRc::new(VecModel::from(vec![CatalogRow{cards:ModelRc::new(VecModel::from(cards)),..Default::default()}])));
+    // Columns of the screen that show a cover, however faint.
+    let covered=|ms:u64|{
+        clock.set(clock.get()+Duration::from_millis(ms));slint::platform::update_timers_and_animations();
+        let mut pixels=vec![Rgb8Pixel::default();1280*800];
+        window.request_redraw();window.draw_if_needed(|r|{r.render(&mut pixels,1280);});
+        pixels.iter().enumerate().filter(|(_,p)|p.r>p.g+5).map(|(i,_)|i%1280).collect::<std::collections::BTreeSet<_>>().len()
+    };
+    for reduced in [false,true] {
+        ui.global::<Motion>().set_reduced(reduced);ui.set_page("downloads".into());covered(500);
+        ui.set_page("store".into());covered(0);
+        let mut seen=(0..20).map(|_|covered(10)).collect::<Vec<_>>();
+        for _ in 0..4 {seen.push(covered(200));}
+        let all=*seen.last().unwrap();assert!(all>700,"every cover arrives: {seen:?}");
+        if reduced {assert_eq!(seen[0],all,"no cascade without animations");}
+        else {
+            let mut steps=seen.clone();steps.dedup();
+            assert!(steps.len()>=5&&steps.windows(2).all(|w|w[0]<w[1]),"one cover after another: {seen:?}");
+        }
+    }
+}
+
+#[test]
 fn low_power_mode_switch_is_saved_and_stops_every_transition() {
     use serde_json::{json,Value};
     use slint::{LogicalPosition,platform::{PointerEventButton::Left,WindowEvent}};
@@ -5667,7 +5700,7 @@ fn animation_frame_pacing() {
     };
     let mut id=3300;
     let rows=(0..8).map(|index|CatalogRow{index,cards:ModelRc::new(VecModel::from((0..6).map(|_|{id+=1;
-        CatalogCard{product_id:format!("{id}").into(),title:"A game title".into(),art:art(id as usize,600,900),loaded:true,focus_id:id,..Default::default()}}).collect::<Vec<_>>()))}).collect::<Vec<_>>();
+        CatalogCard{product_id:format!("{id}").into(),title:"A game title".into(),art:art(id as usize,683,1024),loaded:true,focus_id:id,..Default::default()}}).collect::<Vec<_>>()))}).collect::<Vec<_>>();
     ui.set_store_featured_loading(false);ui.set_store_rows(ModelRc::new(VecModel::from(rows)));
     ui.set_detail_title("A game title".into());ui.set_detail_hero(art(7,1920,1080));ui.set_detail_hero_loaded(true);
     ui.set_page("store".into());

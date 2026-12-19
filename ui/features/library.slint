@@ -1,4 +1,4 @@
-import { PadScrollHook, PadScrollLayer } from "../primitives.slint";
+import { PadScrollHook, PadScrollLayer, CoverCascade } from "../primitives.slint";
 import { KeyboardTextInput } from "../primitives.slint";
 // Library (ui-inventory S-03): page header with update-check/import actions,
 // filter bar (access, play state, Game Pass order, search, refresh), the merged
@@ -283,6 +283,7 @@ export component LibraryFilters inherits Rectangle {
 // One typed card for both rows: installed games render the status footer and
 // the "..." menu, account products render the access badge and install action.
 export component LibraryCard inherits Rectangle {
+    in property <bool> revealed: true;
     in property <GameCard> card;
     in property <bool> selected: false;
     in property <bool> hovered: hit.has-hover;
@@ -296,11 +297,10 @@ export component LibraryCard inherits Rectangle {
     border-color: root.selected ? Tokens.focus-ring : (hovered || (card.focus-id > 0 && Focus.focused == card.focus-id) ? #5a5f66 : Tokens.card-border); animate border-color { duration: Motion.quick; easing: ease-out; }
     border-radius: Tokens.card-radius;
     height: root.width - 2px + 117px;
-    clip: true;
     horizontal-stretch: 1.0;
     vertical-stretch: 0.0;
 
-    cover := GameArt { x: 1px; y: 1px; width: parent.width - 2px; height: parent.width - 2px; source: card.art; loaded: card.loaded; fit: card.fit; }
+    cover := GameArt { x: 1px; y: 1px; width: parent.width - 2px; height: parent.width - 2px; source: card.art; loaded: card.loaded && root.revealed; fit: card.fit; }
     Rectangle {
         visible: card.product && card.badge != "";
         x: 9px; y: 9px; width: card.badge == "PC" ? 26px : 80px; height: 18px;
@@ -573,10 +573,12 @@ export component LibraryPage inherits Entrance {
             // cache when a loaded row changes its number of columns on resize.
             game-grid := Rectangle {
                 height: root.rows.length * (root.card-width + 128px); background: transparent;
+                cascade := CoverCascade { count: root.rows.length * root.columns; }
                 for grid-row[i] in root.rows: Rectangle {
                     x:0px; y:i * (root.card-width + 128px); width:parent.width; height:root.card-width + 115px;
                     for card[j] in grid-row.cards: LibraryCard {
                         x:j * (root.card-width + 13px); y:0px; width:root.card-width;
+                        revealed: i * root.columns + j < cascade.shown;
                         card:card; selected:!card.product && card.key == root.selected-game;
                         opened => {if card.product {root.open-product(card.key);}else{root.open-game(card.key);}}
                         menu-opened => {root.card-menu(card.key);} menu-at(x,y) => {root.card-menu-at(card.key,x,y);}

@@ -1,4 +1,4 @@
-import { PadScrollHook, PadScrollLayer } from "../primitives.slint";
+import { PadScrollHook, PadScrollLayer, CoverCascade } from "../primitives.slint";
 // Store (ui-inventory S-04): page header with the Microsoft Store source dot,
 // three artwork-only featured tiles, the paged product grid with support badge,
 // price line and install/Store-page action, and the search results feed.
@@ -11,6 +11,7 @@ import { CatalogCard, CatalogRow } from "../models.slint";
 // `StoreProductCard`: poster, PC/?/Unsupported badge, title, publisher, price
 // line and the action button (Store page, or licensed Install).
 export component StoreCard inherits Rectangle {
+    in property <bool> revealed: true;
     in property <CatalogCard> card;
     in property <bool> hovered: hit.has-hover;
     callback opened;
@@ -21,11 +22,10 @@ export component StoreCard inherits Rectangle {
     border-color: hovered || (card.focus-id > 0 && Focus.focused == card.focus-id) ? #50555b : Tokens.card-border; animate border-color { duration: Motion.quick; easing: ease-out; }
     border-radius: Tokens.card-radius;
     height: root.width - 2px + 120px;
-    clip: true;
     horizontal-stretch: 1.0;
     vertical-stretch: 0.0;
 
-    cover := GameArt { x: 1px; y: 1px; width: parent.width - 2px; height: parent.width - 2px; source: card.art; loaded: card.loaded; }
+    cover := GameArt { x: 1px; y: 1px; width: parent.width - 2px; height: parent.width - 2px; source: card.art; loaded: card.loaded && root.revealed; }
     Rectangle {
         visible: card.support != "";
         x: 9px; y: 9px; width: card.support == "PC" ? 26px : 80px; height: 18px;
@@ -247,10 +247,12 @@ export component StorePage inherits Entrance {
             // page Flickable, so all cards stay reachable by scrolling.
             product-grid := Rectangle {
                 height:root.rows.length * (root.card-width + 131px); background:transparent;
+                cascade := CoverCascade { count: root.rows.length * root.columns; }
                 for grid-row[i] in root.rows: Rectangle {
                     x:0px; y:i * (root.card-width + 131px); width:parent.width; height:root.card-width + 118px;
                     for card[j] in grid-row.cards: StoreCard {
                         x:j * (root.card-width + 13px); y:0px; width:root.card-width; card:card;
+                        revealed: i * root.columns + j < cascade.shown;
                         opened => {root.open-product(card.product-id);} action => {root.action-product(card.product-id);}
                     }
                 }
