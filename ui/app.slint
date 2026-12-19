@@ -72,6 +72,10 @@ export component App inherits Window {
     in property <bool> compact-height: false;
     in property <bool> pad: false;
     in property <bool> social-open: false;
+    // Runs both ways, so the drawer stays up while it slides out and turns
+    // around in place when it is reopened halfway.
+    private property <float> social-shown: root.social-open ? 1 : 0;
+    animate social-shown { duration: Motion.enter; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
     in property <bool> notifications-open: false;
     in property <bool> first-run: false;
 
@@ -1607,16 +1611,18 @@ export component App inherits Window {
             }
 
             // Single source shelf layer: above page/topbar subtree, below floating toggle.
-            if root.social-open: drawer-host := Entrance {
+            // The pad needs settled geometry, so there it neither slides nor lingers.
+            if root.social-open || (!root.pad && root.social-shown > 0): drawer-host := Rectangle {
+                opacity: root.social-shown;
                 x: 0px;
                 y: Tokens.topbar-height;
                 width: parent.width;
                 height: parent.height - Tokens.topbar-height;
                 background: #00000033;
                 clip: true;
-                scrim := TouchArea { clicked => { root.intent("social-close", "", ""); } }
+                scrim := TouchArea { enabled: root.social-open; clicked => { root.intent("social-close", "", ""); } }
                 panel := Rectangle {
-                    x: root.expanded-profile ? 0px : parent.width - 440px * (1 - drawer-host.travel);
+                    x: root.expanded-profile ? 0px : parent.width - 440px * (root.pad ? 1 : root.social-shown);
                     y: 0px;
                     width: root.expanded-profile ? parent.width : 440px;
                     height: max(0px, parent.height - (root.pad ? root.pad-bottom-inset * 1px : root.expanded-profile ? 0px : 60px));
@@ -1782,9 +1788,11 @@ export component App inherits Window {
                         conversation-opened(id) => { root.intent("social-open-chat", id, ""); }
                         chat-refresh => { root.intent("social-chat-refresh", "", ""); }
                         chat-compose(value) => { root.intent("social-compose", "", value); }
-                        chat-send => { root.intent("social-send", "", ""); }
+                        chat-send => { if (root.social-open) { root.intent("social-send", "", ""); } }
                         new-chat => { root.intent("social-new-chat", "", ""); }
                     }
+                    // Nothing on a closing drawer can be clicked.
+                    if !root.social-open: TouchArea { }
                 }
             }
 

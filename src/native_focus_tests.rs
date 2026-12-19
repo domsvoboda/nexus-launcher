@@ -5640,6 +5640,44 @@ fn a_page_sends_its_covers_over_several_frames() {
 }
 
 #[test]
+fn social_slides_out_when_it_closes_and_takes_no_clicks_meanwhile() {
+    use slint::{LogicalPosition,platform::{PointerEventButton::Left,WindowEvent}};
+    let window=MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock=Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform{window:window.clone(),clock:clock.clone()})).unwrap();
+    let ui=crate::generated::App::new().unwrap();
+    ui.set_booting(false);ui.set_page("downloads".into());window.set_size(PhysicalSize::new(1280,800));ui.show().unwrap();
+    let emitted=Rc::new(RefCell::new(Vec::new()));let intents=emitted.clone();
+    ui.on_intent(move|action,_,_|intents.borrow_mut().push(action.to_string()));
+    let frame=|ms:u64|{
+        clock.set(clock.get()+Duration::from_millis(ms));slint::platform::update_timers_and_animations();
+        let mut pixels=vec![Rgb8Pixel::default();1280*800];
+        window.request_redraw();window.draw_if_needed(|r|{r.render(&mut pixels,1280);});pixels
+    };
+    let settle=||{for _ in 0..5{frame(200);}frame(200)};
+    let click=|x:f32,y:f32|{let position=LogicalPosition::new(x,y);
+        for event in [WindowEvent::PointerMoved{position},WindowEvent::PointerPressed{position,button:Left},WindowEvent::PointerReleased{position,button:Left}]{ui.window().dispatch_event(event);}};
+    // How many pixels differ, which falls as the drawer leaves.
+    let apart=|a:&[Rgb8Pixel],b:&[Rgb8Pixel]|a.iter().zip(b).map(|(a,b)|a.r.abs_diff(b.r) as u64).sum::<u64>();
+    for (pad,reduced) in [(false,false),(true,false),(false,true)] {
+        let case=format!("pad={pad} reduced={reduced}");
+        ui.set_pad(pad);ui.global::<crate::generated::Focus>().set_pad(pad);ui.global::<crate::generated::Motion>().set_reduced(reduced);
+        let closed=settle();ui.set_social_open(true);let open=settle();assert!(apart(&open,&closed)>0,"{case}");
+        ui.set_social_open(false);let first=frame(0);
+        if pad||reduced {assert_eq!(apart(&first,&closed),0,"{case}: closes at once");continue;}
+        let second=frame(40);
+        assert!(apart(&second,&closed)>0&&apart(&second,&closed)<apart(&first,&closed),"{case}: on its way out");
+        emitted.borrow_mut().clear();
+        for y in (60..800).step_by(20) {for x in (1000..1270).step_by(30) {click(x as f32,y as f32);}}
+        let seen=emitted.borrow().clone();assert!(seen.iter().all(|a|!a.starts_with("social-")||a=="social-toggle"),"{seen:?}");
+        ui.window().dispatch_event(WindowEvent::PointerMoved{position:LogicalPosition::new(600.,2.)});
+        // Reopening halfway brings it back.
+        ui.set_social_open(true);assert!(apart(&settle(),&open)==0,"{case}: reopened");
+        ui.set_social_open(false);assert_eq!(apart(&settle(),&closed),0,"{case}: gone");
+    }
+}
+
+#[test]
 fn low_power_mode_switch_is_saved_and_stops_every_transition() {
     use serde_json::{json,Value};
     use slint::{LogicalPosition,platform::{PointerEventButton::Left,WindowEvent}};

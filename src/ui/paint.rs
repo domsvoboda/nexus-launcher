@@ -143,7 +143,8 @@ pub fn paint(ctrl: &mut Controller, ui: &App) {
     ui.set_page(ctrl.page.clone().into());
     if ctrl.page == "release-notes" { super::release_notes::paint(ctrl, ui); }
     ui.set_social_open(ctrl.social_open);
-    ui.set_expanded_profile(ctrl.social_open && ctrl.expanded_profile && ctrl.social.tab == "profile");
+    // A closing drawer keeps the layout it had.
+    if ctrl.social_open { ui.set_expanded_profile(ctrl.expanded_profile && ctrl.social.tab == "profile"); }
     ui.set_notifications_open(ctrl.notifications_open);
     if let Some((kind, message)) = &ctrl.toast {
         ui.set_toast_kind(kind.clone().into());
