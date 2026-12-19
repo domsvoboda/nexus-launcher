@@ -80,13 +80,17 @@ impl Controller {
     pub(super) fn restore_achievements(&self,key:&AchievementsKey)->Option<Json> {
         let profile=self.local_ui_profile.as_deref()?;
         let bytes=crate::surface_cache::read(profile,"achievements",&key.disk_key(),ACHIEVEMENTS_SLOTS,ACHIEVEMENTS_CAP,TTL)?;
-        let mut cached=achievements(&serde_json::from_slice(&bytes).ok()?)?;
+        let value: Value = serde_json::from_slice(&bytes).ok()?;
+        if value["locale"] != key.locale { return None; }
+        let mut cached=achievements(&value)?;
         cached["cached"]=true.into();
         Some(Json::from_value(&cached))
     }
     pub(super) fn remember_achievements(&self,key:&AchievementsKey,result:&Value) {
         let Some(profile)=self.local_ui_profile.as_deref() else{return;};
-        let Some(payload)=achievements(result) else{return;};
+        if result["locale"] != key.locale { return; }
+        let Some(mut payload)=achievements(result) else{return;};
+        payload["locale"] = key.locale.clone().into();
         if let Ok(bytes)=serde_json::to_vec(&payload) {
             if bytes.len()<=ACHIEVEMENTS_CAP {
                 let _=crate::surface_cache::write(profile,"achievements",&key.disk_key(),ACHIEVEMENTS_SLOTS,&bytes);
@@ -138,7 +142,7 @@ impl AchievementsKey {
     fn disk_key(&self)->String {
         // Account-bound presentation scope. surface_cache hashes the record
         // name, so neither the player identity nor local paths are stored.
-        format!("{:?}",(&self.owner,&self.market,&self.title))
+        format!("{:?}",(&self.owner,&self.market,&self.title,&self.locale))
     }
 }
 
@@ -169,15 +173,31 @@ mod tests {
     }
 
     #[test]
-    fn achievement_cache_key_separates_accounts_markets_and_targets() {
-        let key=||AchievementsKey{owner:"player".into(),market:"CZ".into(),title:"product".into()};
+    fn achievement_cache_key_separates_accounts_markets_targets_and_locales() {
+        let key=||AchievementsKey{owner:"player".into(),market:"CZ".into(),title:"product".into(),locale:"cs-CZ".into()};
         let mut other=key();other.owner="other".into();
         assert_ne!(key().disk_key(),other.disk_key());
         let mut other=key();other.market="US".into();
         assert_ne!(key().disk_key(),other.disk_key());
         let mut other=key();other.title="product2".into();
         assert_ne!(key().disk_key(),other.disk_key());
+        let mut other=key();other.locale="pl-PL".into();
+        assert_ne!(key().disk_key(),other.disk_key());
         assert_eq!(key().disk_key(),key().disk_key());
+    }
+
+    #[test]
+    fn achievement_disk_cache_rejects_existing_records_without_locale() {
+        let (_temp, profile) = crate::surface_cache::test_profile();
+        let mut controller = Controller::new(crate::i18n::Lang::new("pl-PL"));
+        controller.set_notification_store(&profile);
+        let key = AchievementsKey {
+            owner: "player".into(), market: "PL".into(), title: "product".into(), locale: "pl-PL".into(),
+        };
+        let unmarked = json!({"status":"available","partial":false,"items":[item("a","unlocked")]});
+        crate::surface_cache::write(&profile, "achievements", &key.disk_key(),
+            ACHIEVEMENTS_SLOTS, &serde_json::to_vec(&unmarked).unwrap()).unwrap();
+        assert!(controller.restore_achievements(&key).is_none());
     }
 
     #[test]

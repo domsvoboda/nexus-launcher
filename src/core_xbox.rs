@@ -10,6 +10,22 @@ use std::{
     sync::{atomic::{AtomicBool, Ordering}, Mutex, OnceLock},
     time::{Duration, Instant},
 };
+pub(crate) fn achievement_locale(language: Option<&str>) -> String {
+    language
+        .and_then(|value| crate::game_locale::windows(value).ok())
+        .unwrap_or_else(|| "en-US".to_owned())
+}
+
+fn supports_achievement_locale(help: &[u8]) -> bool {
+    std::str::from_utf8(help).is_ok_and(|text| {
+        let marker = text.lines().any(|line|
+            line == "Nexus capabilities: achievements-locale-v1");
+        let flag = text.lines().any(|line|
+            line.split_whitespace().next() == Some("--locale"));
+        marker && flag
+    })
+}
+
 pub(crate) const METHODS: &[&str] = &["game-activity", "game-achievements"];
 pub(crate) fn account(auth: &Value) -> Option<String> {
     if auth["running"] == true {
@@ -155,6 +171,8 @@ fn achievements(value: &Value) -> io::Result<Value> {
         json!({"status":if items.is_empty()&&!partial{"unavailable"}else{"available"},"items":items,"partial":partial}),
     )
 }
+type Cache = HashMap<(String, String, String, String), (Instant, Value)>;
+
 pub(crate) fn request(
     profile: &Path,
     expected: &str,
@@ -162,6 +180,7 @@ pub(crate) fn request(
     args: &[Value],
     market: &str,
     games: &Value,
+    locale: &str,
 ) -> io::Result<Value> {
     let [target, refresh] = args else {
         return Err(invalid("Invalid Xbox detail request"));
@@ -175,10 +194,24 @@ pub(crate) fn request(
     let Some(title) = title(target, games, market)? else {
         return Ok(json!({"status":"unsupported"}));
     };
-    type Cache = HashMap<(String, String, String), (Instant, Value)>;
     static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = (expected.to_owned(), method.to_owned(), title.clone());
+    cached_title(cache, expected, method, &title, locale, refresh, || {
+        read_title(profile, expected, None, method, &title, locale, Duration::from_secs(36), || false)
+    })
+}
+
+fn cached_title(
+    cache: &Mutex<Cache>,
+    expected: &str,
+    method: &str,
+    title: &str,
+    locale: &str,
+    refresh: bool,
+    read: impl FnOnce() -> io::Result<Value>,
+) -> io::Result<Value> {
+    let cache_locale = if method == "game-achievements" { locale } else { "" };
+    let key = (expected.to_owned(), method.to_owned(), title.to_owned(), cache_locale.to_owned());
     let ttl = Duration::from_secs(if method == "game-activity" { 300 } else { 120 });
     if !refresh {
         if let Some((_, value)) = cache
@@ -190,7 +223,11 @@ pub(crate) fn request(
             return Ok(value.clone());
         }
     }
-    let result=read_title(profile,expected,None,method,&title,Duration::from_secs(36),||false)?;
+    let result = read()?;
+    // Retry negotiation on the next read when a different locale was requested.
+    if method == "game-achievements" && result["locale"] != locale {
+        return Ok(result);
+    }
     let mut locked = cache.lock().map_err(|_| invalid("Xbox cache unavailable"))?;
     if locked.len() >= 32 {
         if let Some(old) = locked.iter().min_by_key(|(_, v)| v.0).map(|(key, _)| key.clone()) {
@@ -215,15 +252,15 @@ fn matches_account(auth:&Value,player:&str,store:Option<&str>)->bool {
     account(auth).as_deref()==Some(player) && store.is_none_or(|store|auth["stored"]==true&&auth["username"]==store)
 }
 
-pub(crate) fn active_achievements(profile:&Path,expected:&str,store:&str,title:u32,cancel:&AtomicBool)->io::Result<Value> {
+pub(crate) fn active_achievements(profile:&Path,expected:&str,store:&str,title:u32,locale:&str,cancel:&AtomicBool)->io::Result<Value> {
     let cancelled=||cancel.load(Ordering::Acquire);
     if title==0 || !matches_account(&core_account::status_until_cancelled(profile,cancelled)?,expected,Some(store)) {
         return Err(invalid("The active Xbox game session changed"));
     }
-    read_title(profile,expected,Some(store),"game-achievements",&title.to_string(),Duration::from_secs(15),cancelled)
+    read_title(profile,expected,Some(store),"game-achievements",&title.to_string(),locale,Duration::from_secs(15),cancelled)
 }
 
-fn read_title(profile:&Path,expected:&str,store:Option<&str>,method:&str,title:&str,timeout:Duration,cancelled:impl Fn()->bool)->io::Result<Value> {
+fn read_title(profile:&Path,expected:&str,store:Option<&str>,method:&str,title:&str,locale:&str,timeout:Duration,cancelled:impl Fn()->bool)->io::Result<Value> {
     let owner = fs::metadata("/proc/self")?.uid();
     let cli = core_account::cli(owner)?;
     let command = if method == "game-activity" {
@@ -233,9 +270,8 @@ fn read_title(profile:&Path,expected:&str,store:Option<&str>,method:&str,title:&
     } else {
         return Err(invalid("Invalid Xbox read"));
     };
-    let raw = core_account::read_bounded_until_cancelled(
-        core_account::portable_command(profile, &cli).args([command, title, "--json"]),
-        4_000_000, timeout, &cancelled,
+    let (raw, request_locale) = read_title_output(
+        || core_account::portable_command(profile, &cli), command, title, locale, timeout, &cancelled,
     )?;
     let raw: Value = serde_json::from_slice(&raw).map_err(|_| invalid("Invalid Xbox response"))?;
     if raw["schema"] != 1
@@ -247,12 +283,124 @@ fn read_title(profile:&Path,expected:&str,store:Option<&str>,method:&str,title:&
     {
         return Err(invalid("Xbox detail identity changed"));
     }
-    if method=="game-activity" {activity(&raw)} else {achievements(&raw)}
+    if let Some(locale) = request_locale {
+        let mut result = achievements(&raw)?;
+        // This records the chosen request locale. Xbox may lack individual translations.
+        result["locale"] = locale.into();
+        Ok(result)
+    } else {
+        activity(&raw)
+    }
+}
+
+fn read_title_output<'a>(
+    command_for_backend: impl Fn() -> std::process::Command,
+    command: &str,
+    title: &str,
+    locale: &'a str,
+    timeout: Duration,
+    cancelled: impl Fn() -> bool,
+) -> io::Result<(Vec<u8>, Option<&'a str>)> {
+    let started = Instant::now();
+    let mut request = command_for_backend();
+    request.args([command, title, "--json"]);
+
+    let request_locale = if command == "achievements" {
+        let localized = locale != "en-US" && core_account::read_bounded_until_cancelled(
+            command_for_backend().args(["achievements", "--help"]),
+            16 * 1024, Duration::from_secs(3).min(timeout), &cancelled,
+        ).is_ok_and(|help| supports_achievement_locale(&help));
+
+        if localized {
+            request.args(["--locale", locale]);
+        }
+        Some(if localized { locale } else { "en-US" })
+    } else {
+        None
+    };
+
+    let remaining = timeout.checked_sub(started.elapsed())
+        .filter(|value| !value.is_zero())
+        .ok_or_else(|| invalid("Xbox read timed out"))?;
+
+    let raw = core_account::read_bounded_until_cancelled(&mut request, 4_000_000, remaining, cancelled)?;
+    Ok((raw, request_locale))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn achievement_locale_uses_existing_normalization() {
+        assert_eq!(achievement_locale(Some("pl-PL")), "pl-PL");
+        assert_eq!(achievement_locale(Some("pl")), "pl-PL");
+        assert_eq!(achievement_locale(None), "en-US");
+        assert_eq!(achievement_locale(Some("pl_PL")), "en-US");
+        let system = crate::i18n::resolve(Some("system"), &["pl-PL".to_owned()]);
+        assert_eq!(achievement_locale(Some(&system)), "pl-PL");
+    }
+
+    #[test]
+    fn achievement_locale_requires_explicit_capability() {
+        assert!(supports_achievement_locale(
+            b"  --locale <LOCALE>\nNexus capabilities: achievements-locale-v1\n"
+        ));
+        assert!(!supports_achievement_locale(b"  --json\n"));
+        assert!(!supports_achievement_locale(b"  --locale <LOCALE>\n"));
+        assert!(!supports_achievement_locale(
+            b"Nexus capabilities: achievements-locale-v1\n"
+        ));
+        assert!(!supports_achievement_locale(
+            b"  --locale <LOCALE>\nNexus capabilities: achievements-locale-v10\n"
+        ));
+        assert!(!supports_achievement_locale(&[255]));
+    }
+
+    #[test]
+    fn achievement_cli_passes_locale_only_to_a_capable_backend() {
+        // The script models only local help and argument handling. Production
+        // always opens the pinned backend before building either command.
+        let command = |help: &'static str| {
+            let mut command = std::process::Command::new("/bin/sh");
+            command.args(["-c", r#"
+                if [ "$2" = "--help" ]; then
+                    printf '%s\n' "$0"
+                else
+                    printf '%s\n' "$@"
+                fi
+            "#, help]).stdout(std::process::Stdio::piped());
+            command
+        };
+        let modern = "  --locale <LOCALE>\nNexus capabilities: achievements-locale-v1";
+        let run = |help, method, locale| read_title_output(
+            || command(help), method, "42", locale, Duration::from_secs(2), || false,
+        ).unwrap();
+        assert_eq!(run(modern, "achievements", "pl-PL"),
+            (b"achievements\n42\n--json\n--locale\npl-PL\n".to_vec(), Some("pl-PL")));
+        assert_eq!(run("  --json", "achievements", "pl-PL"),
+            (b"achievements\n42\n--json\n".to_vec(), Some("en-US")));
+        assert_eq!(run(modern, "achievements", "en-US"),
+            (b"achievements\n42\n--json\n".to_vec(), Some("en-US")));
+        assert_eq!(run(modern, "game-activity", "pl-PL"),
+            (b"game-activity\n42\n--json\n".to_vec(), None));
+    }
+
+    #[test]
+    fn achievement_memory_cache_isolates_locales_and_retries_legacy_fallback() {
+        let cache = Mutex::new(Cache::new());
+        let get = |locale, result: Option<Value>| cached_title(
+            &cache, "player", "game-achievements", "42", locale, false,
+            || Ok(result.expect("expected a memory cache hit")),
+        ).unwrap();
+        let english = json!({"locale":"en-US","items":["First"]});
+        let polish = json!({"locale":"pl-PL","items":["Pierwsze"]});
+        assert_eq!(get("en-US", Some(english.clone())), english);
+        assert_eq!(get("pl-PL", Some(english.clone())), english);
+        assert_eq!(get("pl-PL", Some(polish.clone())), polish);
+        assert_eq!(get("pl-PL", None), polish);
+        assert_eq!(get("en-US", None), english);
+    }
 
     #[test]
     fn achievement_active_args_require_an_owned_operation_shape() {
@@ -272,7 +420,7 @@ mod tests {
         assert!(!matches_account(&auth,"player",Some("other")));
         assert!(matches_account(&auth,"player",None),"ordinary detail still does not require a separate Store identity");
         let cancel=AtomicBool::new(true);
-        let err=active_achievements(Path::new("/inert/not-a-profile"),"player","store",42,&cancel).unwrap_err();
+        let err=active_achievements(Path::new("/inert/not-a-profile"),"player","store",42,"pl-PL",&cancel).unwrap_err();
         assert_eq!(err.kind(),io::ErrorKind::Interrupted);
     }
 
