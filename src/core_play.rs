@@ -337,6 +337,7 @@ impl Session {
             None,
             false,
             &Default::default(),
+            Default::default(),
         )
     }
     pub(crate) fn prepare(
@@ -351,6 +352,7 @@ impl Session {
         download:Option<crate::core_install::DownloadPlay>,
         confirm_battleye_install: bool,
         prerequisite_progress:&crate::core_vc_runtime::Progress,
+        recent_invites: crate::core_game_invite::RecentAccepts,
     ) -> io::Result<Self> {
         let check = || {
             if cancel.load(std::sync::atomic::Ordering::Acquire) {
@@ -765,7 +767,7 @@ impl Session {
                 return None;
             };
             invite_unavailable = "bridge-unavailable";
-            let bridge = InviteBridge::start(title, log.try_clone().ok()).ok()?;
+            let bridge = InviteBridge::start_with_recent(title, log.try_clone().ok(), recent_invites).ok()?;
             bridge.environment(&mut command);
             Some((owner, bridge))
         });

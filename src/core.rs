@@ -571,6 +571,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let mut seq = 0u64;
     let runtime = crate::core_play::Runtime::configured();
     let mut play: Option<crate::core_play::Session> = None;
+    let recent_game_invites = crate::core_game_invite::RecentAccepts::default();
     let mut pending_game_invite: Option<(String, String)> = None;
     let mut launching:Option<(String,String,crate::core_launch::Preparing)>=None;
     let mut closing_after_launch:Option<String>=None;
@@ -2623,7 +2624,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                          preempted=Some(check.request.clone());
                          drain
                      });
-                      let job=crate::core_launch::Preparing::start(profile,game,data["settings"].clone(),runtime.clone(),steam,connectivity.clone(),download,cancelled_check,confirm_battleye_install);
+                       let job=crate::core_launch::Preparing::start(profile,game,data["settings"].clone(),runtime.clone(),steam,connectivity.clone(),download,cancelled_check,confirm_battleye_install,recent_game_invites.clone());
                     launching=Some((id.to_owned(),game_id.to_owned(),job));data["cloudSaveWarningAcknowledged"]=false.into();data["gameOperation"]=json!({"requestId":id,"gameId":game_id,"kind":"launch","status":"preparing"});Ok(None)
                 }else{
                     if values.len()>1||values.first().is_some_and(|token|!token.is_string()||token!=&data["gameOperation"]["requestId"]){return Err(invalid("The captured game operation changed. This Stop was not applied."));}

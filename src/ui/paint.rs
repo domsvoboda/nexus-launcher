@@ -228,7 +228,7 @@ pub fn paint(ctrl: &mut Controller, ui: &App) {
     // overwrite a pending shutdown reason.
     ui.set_quit_label(t.t("ui.loading_nexus_2e92cfd").into());
     ui.set_search_placeholder(t.t("ui.search_games_add_ons_and_your_library_55858e9").into());
-    ui.set_search_label(t.text(if ctrl.global_suggestions_loading(){"Searching..."}else{"Search all games"}).into());
+    ui.set_search_label(t.t(if ctrl.global_suggestions_loading(){"native.searching_78c9d9f6ac"}else{"native.search_all_games_7d7f39460b"}).into());
     ui.set_search_loading(ctrl.global_suggestions_loading());
     ui.set_notices_title(t.t("notifications.title").into());
     ui.set_notices_empty(t.t("notifications.empty").into());
@@ -2043,7 +2043,7 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     ui.set_settings_bandwidth_detail(t.t("ui.limit_the_combined_game_download_speed_across_al_baea745").into());
     ui.set_settings_bandwidth_label(t.t("ui.download_speed_limit_mib_s_1b1cf51").into());
     ui.set_settings_save_bandwidth(t.t("ui.save_download_limit_8abf702").into());
-    ui.set_settings_guide_title("Nexus Overlay".into());
+    ui.set_settings_guide_title(t.t("settings.guide_title").into());
     ui.set_settings_guide_enabled(ctrl.guide_enabled());
     ui.set_settings_guide_state(t.text(if ctrl.guide_open(){"Close overlay"}else{"Open overlay"}).into());
     {
