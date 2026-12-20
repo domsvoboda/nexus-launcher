@@ -73,6 +73,8 @@ For eligible titles, **Settings → Offline permissions** shows whether offline 
 
 An available download is not proof that a game will run. See the [game compatibility reports](https://github.com/domsvoboda/nexus-launcher/wiki/Compatibility) for individual titles and tested setups. Reports are not blanket compatibility guarantees for this release.
 
+DayZ (Microsoft Store 1.30.89.0) ran online with BattlEye for a few minutes on a local Standard candidate only. The published runtime and clean shutdown remain unverified.
+
 If Nexus reports a Microsoft Store device limit, review devices for the same account on [Microsoft’s device management page](https://account.microsoft.com/devices/content). Unlink only a device you no longer use. For other problems, use the [documentation](https://github.com/domsvoboda/nexus-launcher/wiki) or [report an issue](https://github.com/domsvoboda/nexus-launcher/issues). Review any diagnostic information before sharing it.
 
 ## Known issues
