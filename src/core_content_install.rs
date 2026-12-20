@@ -379,9 +379,9 @@ impl Prepared {
         c.env("PATH", "/dev/null")
             .current_dir(&path)
             .args(["streaming", &self.addon.product])
-            .arg(target)
-            .arg("--parallel").arg(self.parallel.to_string())
-            .args([
+            .arg(target);
+        crate::core_settings::apply_parallel(&mut c, self.parallel);
+        c.args([
                 "--market",
                 &self.market,
                 "--selected-content-id",

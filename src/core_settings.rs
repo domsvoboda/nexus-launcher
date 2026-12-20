@@ -23,10 +23,26 @@ pub(crate) fn auto_game_updates(settings: &Value) -> bool {
     settings[AUTO_GAME_UPDATES].as_bool() == Some(true)
 }
 
-pub(crate) fn valid_parallel_downloads(value: i64) -> bool { (1..=16).contains(&value) }
+pub(crate) fn valid_parallel_downloads(value: i64) -> bool { (0..=16).contains(&value) }
 
 pub(crate) fn parallel_downloads(settings: &Value) -> u8 {
-    settings["parallelDownloads"].as_i64().filter(|value|valid_parallel_downloads(*value)).unwrap_or(4) as u8
+    settings["parallelDownloads"].as_i64().filter(|value|valid_parallel_downloads(*value)).unwrap_or(0) as u8
+}
+
+// Omission delegates scheduling to the backend, including older backends
+// whose default is four. Never send zero as a worker count.
+pub(crate) fn apply_parallel(command: &mut std::process::Command, count: u8) {
+    if count > 0 { command.arg("--parallel").arg(count.to_string()); }
+}
+
+#[test]
+fn automatic_parallelism_omits_override_and_preserves_manual_limits() {
+    for (settings, expected) in [(serde_json::json!({}), None), (serde_json::json!({"parallelDownloads":0}), None),
+        (serde_json::json!({"parallelDownloads":4}), Some("4")), (serde_json::json!({"parallelDownloads":16}), Some("16"))] {
+        let mut cmd = std::process::Command::new("fixture");
+        apply_parallel(&mut cmd, parallel_downloads(&settings));
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), expected.map(|n| vec!["--parallel", n]).unwrap_or_default());
+    }
 }
 
 /// Capture this preference from the same protected profile as the transfer.
@@ -48,7 +64,7 @@ pub(crate) fn update(profile: &Path, patch: &Value) -> io::Result<()> {
             }
             "parallelDownloads" => {
                 if !value.as_i64().is_some_and(valid_parallel_downloads) {
-                    return Err(invalid("Choose a whole number from 1 to 16 for parallel streams"));
+                    return Err(invalid("Choose 0 for automatic scheduling or 1 to 16 parallel streams"));
                 }
             }
             "runtimeRoot" => {

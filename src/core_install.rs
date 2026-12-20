@@ -526,9 +526,9 @@ impl Prepared {
     fn streaming_into(&self,destination:&Path,argument:&Path)->Command{
         let mut command = portable_command(&self.profile, &self.binary);
         // No optional pkexec path; install requires already-verified device/account access.
-        command.env("PATH", "/dev/null").current_dir(&destination).args(["streaming", &self.offer]).arg(argument)
-            .arg("--parallel").arg(self.parallel.to_string())
-            .args(["--market", &self.market, "--selected-content-id", &self.content, "--progress-json"]);
+        command.env("PATH", "/dev/null").current_dir(&destination).args(["streaming", &self.offer]).arg(argument);
+        crate::core_settings::apply_parallel(&mut command, self.parallel);
+        command.args(["--market", &self.market, "--selected-content-id", &self.content, "--progress-json"]);
         command
     }
 

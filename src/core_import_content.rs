@@ -584,8 +584,9 @@ impl Stage<'_> {
                 "streaming",
                 &self.prepared.binding.product,
                 p,
-                "--parallel",
-                &self.prepared.binding.parallel.to_string(),
+            ]);
+        crate::core_settings::apply_parallel(&mut command, self.prepared.binding.parallel);
+        command.args([
                 "--market",
                 &self.prepared.binding.market,
                 "--selected-content-id",

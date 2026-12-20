@@ -1468,7 +1468,7 @@
   "native.not_now_a0e63d7c71": "Nie teraz",
   "native.not_required_5fe2851c6d": "Niewymagane",
   "native.nothing_played_yet_a8f0facbac": "Nie uruchomiono jeszcze żadnej gry.",
-  "native.number_of_connections_used_to_download_one_5141f8fea8": "Liczba połączeń używanych do pobierania jednej gry. Domyślnie: 4. Zmień tę wartość tylko wtedy, gdy pobieranie jest wolne lub niestabilne.",
+  "native.number_of_connections_used_to_download_one_5141f8fea8": "Wpisz 0, aby automatycznie dostosować liczbę połączeń (domyślnie), lub ustaw stałą liczbę od 1 do 16.",
   "native.offline_permissions_742214735e": "Uprawnienia offline",
   "native.offline_play_is_off_for_this_device_its_ca_c193f4bc06": "Gra offline jest wyłączona na tym urządzeniu. Cofnięto zapisany na nim dostęp offline.",
   "native.only_nexus_backend_will_be_updated_restart_1df42efdb0": "Zaktualizowany zostanie tylko backend Nexus. Uruchom Nexus ponownie, aby używać nowej wersji.",

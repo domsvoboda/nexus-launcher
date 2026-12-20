@@ -212,7 +212,7 @@
   "native.not_assigned_13075c2336": "Nenastavená",
   "native.not_muted_locally_8bf30c6c23": "U tebe neztlumený",
   "native.not_now_a0e63d7c71": "Teď ne",
-  "native.number_of_connections_used_to_download_one_5141f8fea8": "Počet spojení pro stahování jedné hry. Výchozí hodnota je 4; měň ji jen při pomalém nebo nestabilním stahování.",
+  "native.number_of_connections_used_to_download_one_5141f8fea8": "Hodnota 0 zapne automatické přizpůsobení (výchozí). Pro pevný počet přenosů zadej 1 až 16.",
   "native.offline_permissions_742214735e": "Oprávnění pro hraní offline",
   "native.only_nexus_backend_will_be_updated_restart_1df42efdb0": "Aktualizuje se jen Nexus Backend. Nová verze se použije po restartu Nexusu.",
   "native.only_the_library_entry_will_be_removed_gam_cd41a1e6b7": "Odebere se jen záznam z knihovny. Soubory hry a uložené pozice zůstanou. Hru můžeš přidat zpět importem stejné složky.",

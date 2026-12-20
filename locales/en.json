@@ -1423,7 +1423,7 @@
   "native.not_now_a0e63d7c71": "Not now",
   "native.not_required_5fe2851c6d": "Not required",
   "native.nothing_played_yet_a8f0facbac": "Nothing played yet",
-  "native.number_of_connections_used_to_download_one_5141f8fea8": "Number of connections used to download one game. The default is 4; change it only if downloads are slow or unstable.",
+  "native.number_of_connections_used_to_download_one_5141f8fea8": "Use 0 for automatic adjustment (default), or set a fixed number of streams from 1 to 16.",
   "native.offline_permissions_742214735e": "Offline permissions",
   "native.offline_play_is_off_for_this_device_its_ca_c193f4bc06": "Offline play is off for this device. Its cached offline access was revoked.",
   "native.only_nexus_backend_will_be_updated_restart_1df42efdb0": "Only Nexus Backend will be updated. Restart Nexus to use the new version.",
