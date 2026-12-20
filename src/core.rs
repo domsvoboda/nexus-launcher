@@ -1680,7 +1680,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 if method==Some("stop-game-update-check"){if !args.is_empty(){return Err(invalid("Stop update check takes no arguments"));}if let Some(job)=game_updates.as_ref(){job.cancel();}return Ok(Some(json!({"stopping":game_updates.is_some()})));}
                 let background=crate::core_game_updates::background_arg(args);
                  if !background&&(args.len()>1||args.first().is_some_and(|v|!v.is_string())){return Err(invalid("Choose zero or one saved game id"));}
-                 if background&&(!online||data["settings"]["firstRunCompleted"]!=true
+                 if background&&(!online||waiting.has_ready_work()||observed_preview.is_some()||data["settings"]["firstRunCompleted"]!=true
                      ||offline_check.as_ref().is_some_and(|job| job.changing())||offline_accounts.pending()) {
                      return Err(invalid("Background game update checks require an idle, online launcher."));
                  }
@@ -2499,8 +2499,10 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                         .map_err(|error|match error.kind(){
                             io::ErrorKind::AlreadyExists=>("INSTALL_ALREADY_QUEUED","This game is already in the install queue.",false),
                             io::ErrorKind::WouldBlock=>("INSTALL_QUEUE_FULL","The install queue is full. Cancel an installation before adding another.",false),
-                            _=>("INSTALL_FAILED","Could not add the game to the install queue.",true),
+                             _=>("INSTALL_FAILED","Could not add the game to the install queue.",true),
                         })?;
+                    // Only a successfully persisted request can preempt discovery.
+                    if let Some(check)=game_updates.as_ref().filter(|check|check.background) { check.cancel(); }
                     Ok(json!({"id":row["id"],"status":"queued"}))
                 } else {
                     let [task] = args.as_slice() else { return Err(bad) };

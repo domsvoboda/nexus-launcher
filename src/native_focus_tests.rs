@@ -4681,6 +4681,19 @@ fn library_install_pointer_and_pad_work_through_both_steps_and_pending_plan() {
     let request=take();assert_eq!(request["method"],"start-install");
     assert_eq!(request["args"][0]["libraryId"],"hdd");
     assert_eq!(request["args"][0]["selectedAddons"],json!([{"productId":"9BBBBBBBBBBB","contentId":ADDON}]));
+    assert_eq!(ui.get_page(),"library");
+    let id=request["id"].as_str().unwrap();
+    wire.complete_request(id);
+    ctrl.borrow_mut().response(&ui,&wire,id,false,&Value::Null,Some(&json!({"message":"Busy"})));
+    frame();
+    assert!(ui.get_install_location_step() && ui.get_dialog_show_confirm());
+    assert_eq!(ui.get_install_location_name(),"HDD_DATA");
+    click(11899);
+    let retry=take();
+    assert_eq!(retry["args"],request["args"]);
+    answer(&retry,json!({"status":"queued","id":"accepted"}));
+    assert_eq!(ui.get_page(),"downloads");
+    assert!(!ui.get_install_location_step() && !ui.get_dialog_open());
 }
 
 #[test]

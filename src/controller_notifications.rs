@@ -12,7 +12,8 @@ fn inbox_delay(in_game: bool, failures: u8) -> Duration {
 impl Controller {
     pub(crate) fn game_updates_requestable(&self) -> bool {
         self.can_check_game_updates()
-            && !self.pending.values().any(|method| matches!(method.as_str(), "check-game-updates" | "game-update-preview"))
+            && self.package_request.is_none() && self.package_scope.is_none()
+            && !self.pending.values().any(|method| matches!(method.as_str(), "check-game-updates" | "game-update-preview" | "install-plan" | "start-install"))
             && !self.snapshot.child("componentUpdates").is_some_and(|status| status.flag("applying")==Some(true))
     }
     pub fn set_notification_store(&mut self, profile: &std::path::Path) {
@@ -256,6 +257,11 @@ mod tests {
         ctrl.response(&ui, &wire, &id, true, &json!({"cancelled":false}), None);
         // Read-only plan discovery is published as a snapshot value too.
         assert!(ctrl.game_updates_requestable(), "a finished discovery never leaves a stale reservation");
+        for method in ["install-plan", "start-install"] {
+            ctrl.pending.insert("user".into(),method.into());
+            assert!(!ctrl.game_updates_requestable());
+            ctrl.pending.remove("user");
+        }
         assert!(!ctrl.pending.values().any(|method| method == "check-game-updates"));
     }
     #[test]

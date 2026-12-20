@@ -140,6 +140,10 @@ mod install_flow_tests {
         data["choices"][0]["addons"][0]["installBytes"]=serde_json::Value::Null;
         ctrl.package_scope.as_mut().unwrap().plan=Json::from_value(&data);
         assert_eq!(ctrl.install_space(),(None,310.0));
+        ctrl.dialog.as_mut().unwrap().busy=true;
+        ctrl.install_ack_lost();
+        let dialog=ctrl.dialog.as_ref().unwrap();
+        assert!(!dialog.busy && dialog.confirm.is_none() && ctrl.package_scope.is_none());
     }
     #[test]
     fn home_catalog_install_requires_current_account_evidence_but_can_preview_unknown_packages(){
@@ -968,6 +972,18 @@ impl Controller {
         { use slint::ComponentHandle as _; ui.global::<crate::generated::Focus>() }.set_pad(false);
     }
 
+    fn install_ack_lost(&mut self) {
+        if let Some(dialog)=self.dialog.as_mut().filter(|d| d.kind=="package-location" && d.busy) {
+            self.package_scope=None;
+            dialog.kind="install-unknown".into();
+            dialog.target.clear();
+            dialog.busy=false;
+            dialog.confirm=None;
+            dialog.cancel=self.lang.text("Close");
+            dialog.title=self.lang.text("Installation");
+            dialog.detail=self.lang.text("The launcher disconnected before confirming the installation. Check Downloads before trying again.");
+        }
+    }
     pub fn set_connection(&mut self, ui: &App, state: crate::domain::connection::Connection) {
         self.companion_note = match state {
             crate::domain::connection::Connection::Connecting => self.lang.t("ui.loading_nexus_2e92cfd"),
@@ -976,6 +992,7 @@ impl Controller {
             crate::domain::connection::Connection::Closed => "The private companion is not running. Launcher operations are unavailable.".to_string(),
         };
         if !matches!(state, crate::domain::connection::Connection::Ready) {
+            self.install_ack_lost();
             self.party_reads = PartyReads::default();
             self.startup_account_until = None;
             ui.set_booting(matches!(state, crate::domain::connection::Connection::Connecting) && !self.has_snapshot);
@@ -1039,6 +1056,7 @@ impl Controller {
     /// The OS confirmed the companion process exited. Reported with its real
     /// status: a failed/non-zero exit is not a clean success.
     pub fn companion_exit(&mut self, ui: &App, success: bool, code: Option<i32>) {
+        self.install_ack_lost();
         self.game_invites=Default::default();
         self.runtime_invites=Default::default();
         self.party_reads = PartyReads::default();
@@ -1056,6 +1074,7 @@ impl Controller {
     }
 
     pub fn companion_closed(&mut self, ui: &App, problem: &str) {
+        self.install_ack_lost();
         self.detail_cloud=Default::default();
         self.detail.cloud_expanded=false;
         self.game_invites=Default::default();
@@ -2250,6 +2269,13 @@ impl Controller {
             self.paint(ui);return;
         }
         if matches!(method.as_str(), "start-install" | "install-game-content") {
+            if method=="start-install" && self.dialog.as_ref().is_some_and(|d|d.kind=="package-location" && d.busy) {
+                if ok && result["status"]=="queued" {
+                    self.package_scope=None;
+                    self.dialog=None;
+                    self.navigate_live(ui,wire,"downloads");
+                } else if let Some(dialog)=self.dialog.as_mut() { dialog.busy=false; }
+            }
             if !ok {
                 let message = error.and_then(|data| data.get("message")).and_then(Value::as_str).unwrap_or("The installation failed.");
                 self.toast(ui, "error", &self.lang.text(message));
@@ -7210,15 +7236,17 @@ impl Controller {
                 self.choose_install_library();
             }
             "package-location" if dialog.confirm.is_some() && self.implemented("start-install") => {
-                let Some(PackageScope { product, market, identity, retry, library, addons, plan, .. }) = self.package_scope.take() else { return };
-                self.dialog = None;
-                if self.package_origin_current(&product, &identity, retry.as_deref()) {
+                let Some(PackageScope { product, market, identity, retry, library, addons, plan, .. }) = self.package_scope.as_ref() else { return };
+                if self.package_origin_current(product, identity, retry.as_deref()) {
                     let base=plan.items("choices").iter().find(|r|r.text("contentId")==Some(dialog.target.as_str()));
                     let selected:Option<Vec<_>>=addons.iter().map(|cid|{let row=base?.items("addons").iter().find(|r|r.text("contentId")==Some(cid)&&r.bool_or("installable",false))?;Some(json!({"productId":row.text("productId")?,"contentId":cid}))}).collect();
                     let Some(selected)=selected else{self.toast(ui,"error",&self.lang.text("The selected content changed. Check it again."));return;};
                     let request = json!({"productId": product, "selectedContentId": dialog.target, "selectionMarket": market,"libraryId":library,"selectedAddons":selected});
                     match self.send(ui, wire, "start-install", vec![request], "start-install") {
-                        Ok(_) => self.navigate_live(ui, wire, "downloads"),
+                        Ok(_) => {
+                            if let Some(dialog)=self.dialog.as_mut() { dialog.busy=true; }
+                            self.paint(ui);
+                        }
                         Err(reason) => self.toast(ui, "error", &self.lang.text(&reason)),
                     }
                 }
