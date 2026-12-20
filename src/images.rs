@@ -50,7 +50,7 @@ const MAX_SLOTS: usize = 256;
 /// kept as extra keys.
 const MAX_SLOT_URL: usize = 2048;
 /// A failed URL is not retried before this TTL.
-const RETRY_TTL: Duration = Duration::from_secs(300);
+const RETRY_TTL: Duration = Duration::from_secs(30);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 const THUMB_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -82,8 +82,8 @@ pub struct Artwork {
     // Includes queued, active and finished-but-not-yet-drained work.
     outstanding: usize,
     deferred: bool,
-    requests: Sender<Request>,
-    priority: Sender<Request>,
+    requests: Arc<PendingArt>,
+    priority: Arc<PendingArt>,
     profile: Option<std::path::PathBuf>,
     results: Receiver<(String, Result<(u32, u32, Vec<u8>), ()>)>,
     /// LRU ordering of ready entries with their pixel cost.
@@ -103,6 +103,32 @@ struct SlotArt {
     url: String,
 }
 
+#[derive(Default)]
+struct PendingArt {
+    state: Mutex<(VecDeque<Request>,bool)>,
+    ready: Condvar,
+}
+impl PendingArt {
+    fn enqueue(&self,request:Request,front:bool) {
+        let mut state=self.state.lock().unwrap();
+        if front { state.0.push_front(request); } else { state.0.push_back(request); }
+        self.ready.notify_one();
+    }
+    fn next(&self)->Option<Request> {
+        let state=self.state.lock().ok()?;
+        self.ready.wait_while(state,|s|s.0.is_empty() && !s.1).ok()?.0.pop_front()
+    }
+    fn discard(&self)->VecDeque<Request> {std::mem::take(&mut self.state.lock().unwrap().0)}
+    fn close(&self) {
+        let mut state=self.state.lock().unwrap();
+        state.0.clear();
+        state.1=true;
+        self.ready.notify_all();
+    }
+}
+impl Drop for Artwork {
+    fn drop(&mut self){ self.requests.close(); self.priority.close(); }
+}
 struct Request {
     url: String,
     recent_profile: Option<std::path::PathBuf>,
@@ -111,14 +137,12 @@ struct Request {
 
 impl Artwork {
     pub fn new() -> Artwork {
-        let (requests, queue) = mpsc::channel::<Request>();
-        let (priority, urgent) = mpsc::channel::<Request>();
-        let urgent=Arc::new(Mutex::new(urgent));
+        let requests=Arc::new(PendingArt::default());
+        let priority=Arc::new(PendingArt::default());
         let (results_tx, results) = mpsc::channel::<(String, Result<(u32, u32, Vec<u8>), ()>)>();
-        let queue=std::sync::Arc::new(std::sync::Mutex::new(queue));
         let sources=Arc::new(Sources::default());
         for index in 0..6{
-            let queue=if index<2 {urgent.clone()}else{queue.clone()};let results_tx=results_tx.clone();let sources=sources.clone();
+            let queue=if index<2 {priority.clone()}else{requests.clone()};let results_tx=results_tx.clone();let sources=sources.clone();
             std::thread::Builder::new().name(format!("nexus-artwork-{index}")).spawn(move||worker(queue,results_tx,sources)).expect("artwork worker");
         }
         Artwork {
@@ -139,6 +163,14 @@ impl Artwork {
     /// Registers a URL for background loading. Returns the texture when it is
     /// already available; a pending or failed URL returns `None`.
     pub(crate) fn set_cache_profile(&mut self,profile:&std::path::Path) {self.profile=Some(profile.into());}
+    // Only remove work the workers have not taken. In-flight results remain valid.
+    pub(crate) fn discard_waiting(&mut self) {
+        for request in self.requests.discard().into_iter().chain(self.priority.discard()) {
+            self.entries.remove(&request.url);
+            self.outstanding-=1;
+        }
+        self.deferred=false;
+    }
     pub(crate) fn request_recent(&mut self,url:&str)->Option<Image> {self.request_inner(url,true,false)}
     pub(crate) fn request_shelf(&mut self,url:&str)->Option<Image> {self.request_inner(url,false,true)}
     pub(crate) fn request_gallery(&mut self, url: &str, full: bool) -> Option<Image> {
@@ -159,17 +191,22 @@ impl Artwork {
             Some(State::Failed { at }) if at.elapsed() < RETRY_TTL => return None,
             _ => {}
         }
-        let capacity=MAX_PENDING+if recent {4}else{0};
+        let foreground=url.starts_with("nexus-detail-") || url.starts_with("nexus-gallery-view:");
+        let urgent=foreground || recent;
+        let capacity=MAX_PENDING+if foreground {8} else if recent {4} else {0};
         if self.outstanding >= capacity {
             self.deferred = true;
-        } else if (if recent {&self.priority}else{&self.requests})
-            .send(Request {
-                url: url.to_owned(),
-                recent_profile: if recent {self.profile.clone()}else{None},
-                shelf_profile: if shelf {self.profile.clone()}else{None},
-            })
-            .is_ok()
-        {
+        } else {
+            let full=urgent || url.starts_with("nexus-gallery-thumb:") || url.starts_with("nexus-blur:") || is_store_art(url);
+            // Legacy Xbox portraits are cached as their unchanged public source.
+            // Only a transformed Store thumbnail needs its own rendition slot.
+            let cover=shelf || (recent && url.strip_prefix("nexus-thumb:").is_some_and(is_store_art));
+            let queue=if urgent {&self.priority} else {&self.requests};
+            queue.enqueue(Request {
+                url:url.to_owned(),
+                recent_profile:if full && !cover {self.profile.clone()} else {None},
+                shelf_profile:if cover {self.profile.clone()} else {None},
+            },foreground);
             self.entries.insert(url.to_owned(), State::Pending);
             self.outstanding += 1;
         }
@@ -495,9 +532,9 @@ fn scaled_store_image(url: &str, width: u32) -> Option<String> {
     Some(url.to_string())
 }
 
-fn worker(queue: Arc<Mutex<Receiver<Request>>>, results: Sender<(String, Result<Pixels, ()>)>, sources:Arc<Sources>) {
+fn worker(queue: Arc<PendingArt>, results: Sender<(String, Result<Pixels, ()>)>, sources:Arc<Sources>) {
     loop {
-        let request=queue.lock().ok().and_then(|q|q.recv().ok());
+        let request=queue.next();
         let Some(request)=request else{return;};
         let load=||load_with(&request.url,&|url| {
             let fetch=|| {
@@ -595,8 +632,14 @@ fn load_with(url: &str, fetch:&impl Fn(&str)->Result<Arc<Pixels>,()>) -> Result<
         let image = image::DynamicImage::ImageRgba8(image).resize(edge, edge, image::imageops::FilterType::Triangle).to_rgba8();
         return Ok((image.width(), image.height(), image.into_raw()));
     }
-    if let Some(source)=url.strip_prefix("nexus-blur:"){
-        let (w,h,pixels)=(*fetch(source)?).clone();
+    let detail_blur=url.strip_prefix("nexus-detail-blur:").and_then(|s|s.split_once(':'));
+    if let Some(source)=url.strip_prefix("nexus-blur:").or_else(||detail_blur.map(|(_,src)|src)) {
+        // Match the exact hero rendition so the two effects share one decoded source.
+        let resized=detail_blur.and_then(|(aspect,_)| {
+            let width=if aspect.parse::<u32>().ok()?>=10 {DETAIL_HERO_MASK_EDGE} else {1280};
+            scaled_store_image(source,width).and_then(|url|fetch(&url).ok())
+        });
+        let (w,h,pixels)=resized.map(Ok).unwrap_or_else(||fetch(source))?.as_ref().clone();
         let image=image::RgbaImage::from_raw(w,h,pixels).ok_or(())?;
         let image=image::DynamicImage::ImageRgba8(image).resize(640,640,image::imageops::FilterType::Triangle).blur(16.0).to_rgba8();
         return Ok((image.width(),image.height(),image.into_raw()));
@@ -843,8 +886,27 @@ mod tests {
     }
 
     #[test]
+    fn recent_thumbnail_is_never_the_full_public_source() {
+        let (_root,profile)=crate::surface_cache::test_profile();
+        let requests=Arc::new(PendingArt::default());
+        let (_,results)=mpsc::channel();
+        let mut art=Artwork{requests:requests.clone(),priority:requests.clone(),profile:Some(profile.clone()),
+            entries:HashMap::new(),outstanding:0,deferred:false,results,order:Vec::new(),total_pixels:0,slots:HashMap::new(),slot_order:VecDeque::new()};
+        let url="https://store-images.s-microsoft.com/image/same";
+        art.request_recent(&format!("nexus-thumb:{url}"));
+        let thumb=requests.next().unwrap();
+        assert!(thumb.recent_profile.is_none());
+        cached_pixels(thumb.shelf_profile.as_deref().unwrap(),"shelf-art",url,64,384,||Ok(Arc::new((2,1,vec![0;8])))).unwrap();
+        art.request_recent(url);
+        let full=requests.next().unwrap();
+        let result=cached_pixels(full.recent_profile.as_deref().unwrap(),"art",url,24,TEXTURE_EDGE,||Ok(Arc::new((4,1,vec![0;16])))).unwrap();
+        assert_eq!(result.0,4);
+        assert_eq!(cached_pixels(&profile,"shelf-art",url,64,384,||panic!("must hit disk")).unwrap().0,2);
+    }
+
+    #[test]
     fn a_failed_full_batch_makes_room_for_another_request() {
-        let (requests, queue) = mpsc::channel();
+        let requests=Arc::new(PendingArt::default());let queue=requests.clone();
         let (sender, results) = mpsc::channel();
         let mut cache = Artwork {
             entries: HashMap::new(),
@@ -868,7 +930,7 @@ mod tests {
         cache.request(last);
         assert_eq!(cache.outstanding, MAX_PENDING);
         assert_eq!(cache.entries.len(), MAX_PENDING);
-        let first = queue.recv().unwrap();
+        let first = queue.next().unwrap();
         sender.send((first.url.clone(), Err(()))).unwrap();
         assert!(
             cache.poll(),
@@ -883,11 +945,20 @@ mod tests {
         cache.request(last);
         assert_eq!(cache.outstanding, MAX_PENDING);
         assert!(matches!(cache.entries.get(last), Some(State::Pending)));
+        cache.request_gallery("https://store-images.s-microsoft.com/image/detail",true);
+        let active=queue.next().unwrap();
+        assert!(active.url.starts_with("nexus-gallery-view:"));
+        cache.discard_waiting();
+        assert_eq!(cache.outstanding,1);
+        assert!(!cache.entries.contains_key(last));
+        sender.send((active.url,Err(()))).unwrap();
+        cache.poll();
+        assert_eq!(cache.outstanding,0);
     }
 
     #[test]
     fn visible_hits_keep_their_texture_when_cold_art_is_evicted(){
-        let (requests,_queue)=mpsc::channel();let (_sender,results)=mpsc::channel();
+        let requests=Arc::new(PendingArt::default());let (_sender,results)=mpsc::channel();
         let mut cache=Artwork{entries:HashMap::new(),outstanding:0,deferred:false,priority:requests.clone(),profile:None,requests,results,order:Vec::new(),total_pixels:0,slots:HashMap::new(),slot_order:VecDeque::new()};
         let cost=MAX_TOTAL_PIXELS/2;
         for key in ["visible","hidden"]{cache.entries.insert(key.into(),State::Ready(Image::default()));cache.order.push((key.into(),cost));cache.total_pixels+=cost;}
@@ -897,7 +968,7 @@ mod tests {
     }
     #[test]
     fn a_changed_thumb_keeps_only_this_cards_scope_art_while_it_loads() {
-        let (requests, queue) = mpsc::channel();
+        let requests=Arc::new(PendingArt::default());let queue=requests.clone();
         let (_sender, results) = mpsc::channel();
         let mut cache = Artwork {
             entries: HashMap::new(),
@@ -919,14 +990,14 @@ mod tests {
         // The preferred source changed; the new thumbnail is still loading.
         assert!(cache.slot_art("game:alpha", "CZ/one", Some(new), true).is_some());
         assert!(matches!(cache.entries.get(new), Some(State::Pending)));
-        assert_eq!(queue.try_recv().unwrap().url, new, "library thumbs use the shelf request path");
+        assert_eq!(queue.next().unwrap().url, new, "library thumbs use the shelf request path");
         // Neither another card nor another account/market inherits the artwork.
         assert!(cache.slot_art("game:beta", "CZ/one", Some(new), true).is_none());
         assert!(cache.slot_art("game:alpha", "US/one", Some(new), true).is_none());
         // Rows outside the viewport show decoded textures and never queue work.
         assert!(cache.slot_peek("game:gamma", "CZ/one", Some(new)).is_none());
         assert!(cache.slot_peek("game:alpha", "CZ/one", Some(old)).is_some());
-        assert!(queue.try_recv().is_err());
+        assert!(queue.discard().is_empty());
         // Missing metadata keeps this card's own ready artwork.
         assert!(cache.slot_art("game:alpha", "CZ/one", None, true).is_some());
         // A failed replacement keeps the same card's known ready cover.
@@ -942,7 +1013,7 @@ mod tests {
 
     #[test]
     fn slot_memory_evicts_one_entry_at_the_cap() {
-        let (requests, _queue) = mpsc::channel();
+        let requests=Arc::new(PendingArt::default());
         let (_sender, results) = mpsc::channel();
         let mut cache = Artwork {
             entries: HashMap::new(),

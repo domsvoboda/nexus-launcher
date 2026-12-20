@@ -1124,7 +1124,8 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
         .or_else(|| product.as_ref().and_then(|product| product.text("heroUrl").or_else(||product.text("posterUrl"))).map(str::to_string));
     let hero = hero_url.as_deref().filter(|url| !url.is_empty())
         .and_then(|url|ctrl.images().request_detail_hero(url, ui.get_detail_hero_aspect()));
-    let backdrop = ctrl.peek_blur(hero_url.as_deref());
+    let backdrop = hero_url.as_deref().filter(|url|!url.is_empty()).and_then(|url|
+        ctrl.images().request(&format!("nexus-detail-blur:{}:{url}",ui.get_detail_hero_aspect().clamp(4,28))));
     ui.set_detail_back_label(match detail.back_to.as_str() {
         "store" => t.t("game.back_to_store"), "home" => t.t("game.back_to_home"),
         "downloads" => t.text("Back to Install Queue"), _ => t.t("ui.my_library_d931dba"),
@@ -2195,7 +2196,9 @@ fn paint_store(ctrl: &mut Controller, ui: &App) {
     let mut art = Vec::new();
     let mut art_loaded = Vec::new();
     for product in &featured {
-        let image = ctrl.peek_hero(product.text("heroUrl")).or_else(||ctrl.peek_art(product.text("posterUrl")));
+        let image = if search_mode || ctrl.store_art_rows.0>0 {None} else {
+            ctrl.peek_hero(product.text("heroUrl")).or_else(||ctrl.peek_art(product.text("posterUrl")))
+        };
         ids.push(product.text("productId").unwrap_or("").into());
         titles.push(product.text("title").unwrap_or("").into());
         let publisher = product.text("publisher").unwrap_or("Microsoft Store");
@@ -2250,7 +2253,10 @@ fn paint_store(ctrl: &mut Controller, ui: &App) {
     let mut rows = Vec::new();
     for (index, product) in products.iter().enumerate() {
         let id = product.text("productId").unwrap_or("");
-        let image = ctrl.peek_art(product.text("posterUrl"));
+        let row=index/(ui.get_store_columns().max(1) as usize);
+        let image=if (ctrl.store_art_rows.0..=ctrl.store_art_rows.1).contains(&row) {
+            product.text("posterUrl").filter(|url|!url.is_empty()).and_then(|url|ctrl.images().request_shelf(&format!("nexus-thumb:{url}")))
+        } else {None};
         let (price, usd) = public_store_price(product, &settings.market);
         let mut price_line = if price.is_empty() { t.t("ui.price_unavailable_6a9e657") } else { price };
         if usd {

@@ -290,6 +290,10 @@ pub struct Controller {
     home_feed_requests: [Option<(String,Option<String>)>;2],
     home_feed_next: [Option<std::time::Instant>;2],
     shelf_windows: [(usize,usize);2],
+    pub(crate) store_art_rows:(usize,usize),
+    art_route:(String,String,String,bool),
+    store_access_due:Option<std::time::Instant>,
+    store_access_batch:Vec<String>,
     pending_labels: HashMap<String, String>,
     pub home_gamepass: Value,
     pub recent_collection_open:bool,
@@ -854,6 +858,10 @@ impl Controller {
             home_feed_requests: [None,None],
             home_feed_next:[None,None],
             shelf_windows:[(0,7);2],
+            store_art_rows:(0,3),
+            art_route:Default::default(),
+            store_access_due:None,
+            store_access_batch:Vec::new(),
             pending_labels: HashMap::new(),
             home_gamepass: Value::Null,
             recent_collection_open:false,
@@ -2121,6 +2129,11 @@ impl Controller {
             if self.store_access_request.as_deref() != Some(id) { return; }
             self.store_access_request = None;
             if ok { self.merge_store_access(result); }
+            else if error.is_some_and(|e|e["retryable"]==true) {
+                let retry=std::time::Instant::now()+std::time::Duration::from_secs(3);
+                for product in &self.store_access_batch { self.store_access_attempts.insert(product.clone(),retry); }
+            }
+            self.store_access_batch.clear();
             self.paint(ui);
             return;
         }
@@ -3249,6 +3262,7 @@ impl Controller {
             || before_auth.running != next_auth.running || previous_settings.market != SettingsVm::from_json(&next).market {
             self.store_access = None;
             self.store_access_attempts.clear();
+            self.store_access_batch.clear();
             self.store_access_request = None;
         }
         if before_auth.username!=next_auth.username || before_auth.stored!=next_auth.stored
@@ -3416,21 +3430,29 @@ impl Controller {
     /// Visible Store products (flattened typed rows), for the bounded
     /// entitlement read.
     pub fn visible_store_products(&self, ui: &App) -> Vec<String> {
-        let rows = ui.get_store_rows();
         let mut out = Vec::new();
-        if self.detail.open && self.detail.kind == "catalog" && self.detail.back_to != "library" {
-            out.push(self.detail.product_id.clone());
-        }
-        if self.page=="home"{
-            for feed in [self.store.featured.as_ref(),self.gamepass.shelf.as_ref()].into_iter().flatten(){for product in feed.items("products"){if let Some(id)=product.text("productId"){if !out.iter().any(|value|value==id){out.push(id.to_owned());}}}}
+        if self.detail.open {
+            if self.detail.kind == "catalog" && self.detail.back_to != "library" {out.push(self.detail.product_id.clone());}
             return out;
         }
-        for index in 0..slint::Model::row_count(&rows) {
+        let mut seen=std::collections::HashSet::new();
+        if self.page=="home"{
+            for (shelf,feed) in [self.store.featured.as_ref(),self.gamepass.shelf.as_ref()].into_iter().enumerate(){
+                let Some(feed)=feed else {continue};
+                let (first,cols)=self.shelf_windows[shelf];
+                for product in feed.items("products").iter().skip(first.saturating_sub(1)).take(cols+3) {
+                    if let Some(id)=product.text("productId"){if seen.insert(id.to_owned()){out.push(id.to_owned());}}
+                }
+            }
+            return out;
+        }
+        let rows = ui.get_store_rows();
+        for index in self.store_art_rows.0..slint::Model::row_count(&rows).min(self.store_art_rows.1+1) {
             let Some(group) = slint::Model::row_data(&rows, index) else { continue };
             for card in 0..slint::Model::row_count(&group.cards) {
                 if let Some(card) = slint::Model::row_data(&group.cards, card) {
                     let id = card.product_id.to_string();
-                    if !out.contains(&id) { out.push(id); }
+                    if seen.insert(id.clone()) { out.push(id); }
                 }
             }
         }
@@ -3709,6 +3731,14 @@ impl Controller {
             }
             "library-refresh" => self.library_load(ui, wire, true),
             "library-more" => self.library_load(ui, wire, false),
+            "store-art-window" if self.page=="store" && !self.detail.open => {
+                if let (Ok(first),Ok(last))=(target.parse::<usize>(),value.parse::<usize>()) {
+                    if last>=first && last<100_000 && last-first<64 && self.store_art_rows!=(first,last) {
+                        self.store_art_rows=(first,last);
+                        self.paint(ui);
+                    }
+                }
+            },
             "library-art-window" if self.page == "library" && !self.detail.open => {
                 if let (Ok(first), Ok(last)) = (target.parse::<usize>(), value.parse::<usize>()) {
                     if last >= first && last < 100_000 && last - first < 32 && self.library_art_rows != (first,last) {
@@ -5102,19 +5132,30 @@ impl Controller {
     /// active download; shortcuts need a ready installation; VC install needs
     /// a ready installation and the backend's own verdict (not known until
     /// `game-launch-options` is read, so it stays disabled here).
+    pub(crate) fn advance_store_access(&mut self,ui:&App,wire:&Wire) {
+        let now=std::time::Instant::now();
+        if self.store_access_request.is_some() || self.store_access_due.is_some_and(|due|due>now) {return;}
+        self.store_access_due=Some(now+std::time::Duration::from_secs(1));
+        if !self.implemented("store-access") || !self.library_available(){return;}
+        let products=self.visible_store_products(ui);
+        self.request_store_access(ui,wire,&products);
+    }
+
     /// Requests `store-access` for the visible products, in bounded batches, only
     /// when the backend can supply it. Never sent without a signed-in account.
     pub fn request_store_access(&mut self, ui: &App, wire: &Wire, products: &[String]) {
         if !self.implemented("store-access") || !self.library_available() || self.pending.values().any(|method| method == "store-access") { return; }
         let now = std::time::Instant::now();
-        self.store_access_attempts.retain(|_, at| now.duration_since(*at).as_secs() < 30);
+        self.store_access_attempts.retain(|_, until| now < *until);
         let product_ids: Vec<String> = products.iter().filter(|id| id.len() == 12 && id.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()))
             .filter(|id| !self.store_access_attempts.contains_key(*id)
                 && self.product_access(id).is_none() && !self.bundle_install_available(id) && self.subscription_base(id).is_none())
             .take(24).cloned().collect();
         if product_ids.is_empty() { return; }
         if let Ok(request) = self.send(ui, wire, "store-access", vec![json!(product_ids)], "store-access") {
-            self.store_access_attempts.extend(product_ids.into_iter().map(|id| (id, now)));
+            let until=now+std::time::Duration::from_secs(30);
+            self.store_access_attempts.extend(product_ids.iter().cloned().map(|id| (id, until)));
+            self.store_access_batch=product_ids;
             self.store_access_request = Some(request);
         }
     }
@@ -8031,6 +8072,7 @@ impl Controller {
     // ----------------------------------------------------------------- paint
 
     pub fn paint(&mut self, ui: &App) {
+        self.store_access_due=None;
         self.paint_with_focus(ui, true);
     }
 
@@ -8046,6 +8088,12 @@ impl Controller {
     }
 
     fn paint_with_focus(&mut self, ui: &App, refresh_focus: bool) {
+        let route=(&self.page,&self.detail.id,&self.detail.product_id,self.detail.open);
+        if route!=(&self.art_route.0,&self.art_route.1,&self.art_route.2,self.art_route.3) {
+            self.images.discard_waiting();
+            self.art_route=(self.page.clone(),self.detail.id.clone(),self.detail.product_id.clone(),self.detail.open);
+            if self.page=="store" && !self.detail.open {self.store_art_rows=(0,3);}
+        }
         self.sync_people_scope();
         self.sync_party_recipients();
         self.sync_social_menu_items(ui);

@@ -1126,6 +1126,7 @@ export component App inherits Window {
                     featured-art: root.store-featured-art;
                     featured-art-loaded: root.store-featured-art-loaded;
                     rows: root.store-rows;
+                    art-window(first,last) => { root.intent("store-art-window", "\{first}", "\{last}"); }
                     retry => { root.intent("store-retry", "", ""); }
                     load-more-clicked => { root.intent("store-more", "", ""); }
                     open-product(id) => { root.intent("store-open", id, ""); }
