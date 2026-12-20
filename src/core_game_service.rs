@@ -257,6 +257,7 @@ impl GameService {
             return Err(invalid("The account service socket path is too long"));
         }
         let mut command = core_account::game_service_command(profile, &binary);
+        if check_only { command.env("NEXUS_UPDATE_BATCH", "1"); }
         command
             .env("XDG_RUNTIME_DIR", &short)
             .stdout(Stdio::from(log.try_clone()?))

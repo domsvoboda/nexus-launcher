@@ -234,7 +234,36 @@ pub(crate) fn concurrent_targets(games: Vec<Value>, running: Option<&Value>, tra
         && running.is_none_or(|active| !crate::core_game_content::overlaps_transfer(game, active))
         && transfer.is_none_or(|active| !crate::core_game_content::overlaps_transfer(game, active))).collect()
 }
-fn run(profile: PathBuf, games: Vec<Value>, stop: Arc<AtomicBool>) -> Map<String, Value> {
+type Progress = std::sync::mpsc::Sender<(String, Value)>;
+
+fn compare_games(games: &[Value], stop: &AtomicBool, progress: Option<&Progress>,
+    check: impl Fn(&Value) -> io::Result<Value> + Sync) -> Map<String,Value> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let rows = std::sync::Mutex::new(Map::new());
+    let worker = || {
+        while !stop.load(Ordering::Acquire) {
+            let Some(game) = games.get(next.fetch_add(1,Ordering::Relaxed)) else { break };
+            let checked = check(game);
+            if stop.load(Ordering::Acquire) { break; }
+            let id = game["id"].as_str().unwrap().to_owned();
+            let row = checked.unwrap_or_else(|_|error());
+            if let Some(tx) = progress {
+                let _ = tx.send((id.clone(),row.clone()));
+            }
+            rows.lock().unwrap().insert(id,row);
+        }
+    };
+    thread::scope(|scope| {
+        // The current worker participates, including on thread creation failure.
+        for _ in 1..games.len().min(4) {
+            if thread::Builder::new().name("version-read".into()).spawn_scoped(scope,worker).is_err() { break; }
+        }
+        worker();
+    });
+    rows.into_inner().unwrap()
+}
+
+fn run(profile: PathBuf, games: Vec<Value>, stop: Arc<AtomicBool>, progress: Option<Progress>) -> Map<String, Value> {
     let mut rows = Map::new();
     let work = (|| -> io::Result<()> {
         let owner = std::fs::metadata("/proc/self")?.uid();
@@ -253,11 +282,8 @@ fn run(profile: PathBuf, games: Vec<Value>, stop: Arc<AtomicBool>) -> Map<String
             &stop,
             &log,
         )?;
-        for game in &games {
-            if stop.load(Ordering::Acquire) {
-                break;
-            }
-            let checked = (|| -> io::Result<Value> {
+        let socket = &service.socket_path;
+        rows = compare_games(&games,&stop,progress.as_ref(),|game| {
                 let path = game["path"]
                     .as_str()
                     .ok_or_else(|| invalid("Missing saved game directory"))?;
@@ -268,17 +294,10 @@ fn run(profile: PathBuf, games: Vec<Value>, stop: Arc<AtomicBool>) -> Map<String
                 let installed = inspected["installedVersion"]
                     .as_str()
                     .ok_or_else(|| invalid("Missing installed version"))?;
-                let mut stream = UnixStream::connect(&service.socket_path)?;
+                if stop.load(Ordering::Acquire) { return Err(io::ErrorKind::Interrupted.into()); }
+                let mut stream = UnixStream::connect(socket)?;
                 exchange(&mut stream, product, installed, Some(path), &stop)
-            })();
-            if stop.load(Ordering::Acquire) {
-                break;
-            }
-            rows.insert(
-                game["id"].as_str().unwrap().into(),
-                checked.unwrap_or_else(|_| error()),
-            );
-        }
+        });
         drop(service);
         Ok(())
     })();
@@ -300,7 +319,7 @@ pub(crate) fn read_one(profile: &Path, game: &Value, stop: Arc<AtomicBool>) -> i
     let id = game["id"]
         .as_str()
         .ok_or_else(|| invalid("Missing saved game id"))?;
-    let value = run(profile.to_owned(), vec![game.clone()], stop)
+    let value = run(profile.to_owned(), vec![game.clone()], stop, None)
         .remove(id)
         .ok_or_else(|| invalid("Update verification cancelled"))?;
     if value.get("error").is_some() {
@@ -317,6 +336,7 @@ pub(crate) struct Check {
     ids: Vec<String>,
     stop: Arc<AtomicBool>,
     job: Option<JoinHandle<Results>>,
+    progress: Option<(std::sync::mpsc::Receiver<(String,Value)>,Instant)>,
     concurrent: Option<Concurrent>,
 }
 
@@ -363,10 +383,11 @@ impl Check {
         } else { None };
         let account = owner.to_owned();
         let cancel = stop.clone();
+        let (tx,rx) = std::sync::mpsc::channel();
         let job = thread::Builder::new()
             .name("game-update-read".into())
             .spawn(move || {
-                if !concurrent { return Results { rows: run(profile, games, cancel), ..Results::default() }; }
+                if !concurrent { return Results { rows: run(profile, games, cancel, Some(tx)), ..Results::default() }; }
                 read_only_versions(&profile, &games, &account, &cancel).unwrap_or_else(|failure| Results {
                     rows: games.iter().map(|g| (g["id"].as_str().unwrap().to_owned(),
                         json!({"checking":false,"error":failure.to_string()}))).collect(), ..Results::default()
@@ -388,6 +409,7 @@ impl Check {
             ids,
             stop,
             job: Some(job),
+            progress: (!concurrent).then_some((rx,Instant::now())),
             concurrent: scope,
         })
     }
@@ -403,6 +425,24 @@ impl Check {
     }
     pub fn finished(&self) -> bool {
         self.job.as_ref().is_some_and(JoinHandle::is_finished)
+    }
+    pub fn publish(&mut self, data: &mut Value, owner: Option<&str>) -> bool {
+        if self.stop.load(Ordering::Acquire) || owner != Some(&self.owner) || self.finished() { return false; }
+        let Some((rx,due)) = &mut self.progress else {return false};
+        if Instant::now() < *due { return false; }
+        let mut changed=false;
+        for (id,row) in rx.try_iter() {
+            if data["gameUpdates"][&id]["checking"] == true {
+                if self.background && row.get("error").is_some() {
+                    restore(data,std::slice::from_ref(&id),&self.previous);
+                } else {
+                    data["gameUpdates"][&id]=row;
+                }
+                changed=true;
+            }
+        }
+        if changed { *due=Instant::now()+Duration::from_millis(250); }
+        changed
     }
     pub(crate) fn concurrent(&self) -> bool { self.concurrent.is_some() }
     pub fn settle(&mut self, data: &mut Value, owner: Option<&str>) -> bool {
@@ -637,6 +677,66 @@ mod tests {
         assert_eq!(decode(&json!({"schema":1,"state":"session-unavailable"})).unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
     #[test]
+    fn finished_errors_stop_spinning_without_replacing_background_evidence() {
+        for background in [true,false] {
+            let (tx,rx)=std::sync::mpsc::channel();
+            tx.send(("a".into(),error())).unwrap();
+            let previous=json!({"checking":false,"latestVersion":"1.0.0.0"});
+            let mut check=Check {request:"test".into(),owner:"same".into(),background,
+                previous:Map::from_iter([("a".to_owned(),previous.clone())]),ids:vec!["a".into()],
+                stop:Arc::new(AtomicBool::new(false)),job:None,progress:Some((rx,Instant::now())),concurrent:None};
+            let mut data=json!({"gameUpdates":{"a":{"checking":true}}});
+            assert!(check.publish(&mut data,Some("same")));
+            let row=&data["gameUpdates"]["a"];
+            if background {assert_eq!(row,&previous);} else {assert!(row["error"].is_string());}
+            assert_eq!(row["checking"],false);
+        }
+    }
+
+    #[test]
+    fn four_checks_overlap_and_publish_before_a_slow_peer() {
+        use std::sync::{mpsc,atomic::AtomicUsize};
+        let games:Vec<_>=(0..12).map(|id|json!({"id":id.to_string()})).collect();
+        let mut data=json!({"gameUpdates":{}});
+        for game in &games {data["gameUpdates"][game["id"].as_str().unwrap()]=json!({"checking":true});}
+        let stop=Arc::new(AtomicBool::new(false));
+        let (tx,rx)=mpsc::channel();
+        let (release,gate)=mpsc::channel();
+        let gate=std::sync::Mutex::new(gate);
+        let (first,ready)=mpsc::channel();
+        let worker_stop=stop.clone();
+        let start=Instant::now();
+        let job=thread::spawn(move || {
+            let active=AtomicUsize::new(0);
+            let peak=AtomicUsize::new(0);
+            let rows=compare_games(&games,&worker_stop,Some(&tx),|game| {
+                peak.fetch_max(active.fetch_add(1,Ordering::SeqCst)+1,Ordering::SeqCst);
+                if game["id"]=="0" {gate.lock().unwrap().recv_timeout(Duration::from_secs(3)).unwrap();}
+                thread::sleep(Duration::from_millis(50));
+                active.fetch_sub(1,Ordering::SeqCst);
+                first.send(()).unwrap();
+                if game["id"]=="7" {return Err(invalid("fixture"));}
+                Ok(json!({"checking":false,"available":false,"latestVersion":"1.0.0.0"}))
+            });
+            assert_eq!(peak.load(Ordering::SeqCst),4);
+            Results{rows,..Default::default()}
+        });
+        let mut check=Check{request:"test".into(),owner:"same".into(),background:true,previous:Map::new(),
+            ids:(0..12).map(|id|id.to_string()).collect(),stop,job:Some(job),progress:Some((rx,Instant::now())),concurrent:None};
+        ready.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(!check.publish(&mut data,Some("other")));
+        while !check.publish(&mut data,Some("same")) {
+            assert!(start.elapsed()<Duration::from_secs(2)); thread::yield_now();
+        }
+        assert_eq!(data["gameUpdates"]["0"]["checking"],true);
+        let first=start.elapsed(); release.send(()).unwrap();
+        assert!(!check.settle(&mut data,Some("same")));
+        assert_eq!(data["gameUpdates"].as_object().unwrap().len(),11);
+        assert!(data["gameUpdates"]["7"].is_null());
+        eprintln!("12 simulated 50ms comparisons, first={first:?}, all={:?}",start.elapsed());
+    }
+
+    #[test]
     fn startup_updates_play_preempts_a_real_pending_socket_without_waiting_for_store() {
         use std::sync::mpsc::channel;
         let (mut client, mut remote) = UnixStream::pair().unwrap();
@@ -664,6 +764,7 @@ mod tests {
             ids: vec!["a".into()],
             stop,
             job: Some(worker),
+            progress: None,
             concurrent: None,
         };
         let mut data = json!({"gameUpdates":{"a":{"checking":true}}});
@@ -732,6 +833,7 @@ mod tests {
             ids: vec!["a".into(), "b".into()],
             stop: Arc::new(AtomicBool::new(false)),
             job: Some(job),
+            progress: None,
             concurrent: None,
         };
         let mut data = json!({"gameUpdates":{"a":{"checking":true},"b":{"checking":true}}});
@@ -812,6 +914,7 @@ mod tests {
             ids: vec!["a".into()],
             stop: Arc::new(AtomicBool::new(false)),
             job: Some(job),
+            progress: None,
             concurrent: None,
         };
         let mut data = json!({"gameUpdates":{"a":{"checking":true}}});
@@ -837,6 +940,7 @@ mod tests {
             ids: vec!["a".into(), "b".into()],
             stop: Arc::new(AtomicBool::new(true)),
             job: Some(job),
+            progress: None,
             concurrent: None,
         };
         let mut data = json!({"gameUpdates":{"a":{"checking":true},"b":{"checking":true}}});

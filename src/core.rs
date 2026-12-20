@@ -758,8 +758,11 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 seq+=1;send(json!({"v":wire::VERSION,"kind":"event","seq":seq,"target":"main","name":"snapshot","data":data}))?;
             }
         }
-        if let Some(active)=game_updates.as_ref(){
+        if let Some(active)=game_updates.as_mut(){
             if update_owner.as_deref()!=Some(active.owner.as_str())||(active.background&&!online){active.cancel();}
+            if active.publish(&mut data,update_owner.as_deref()) {
+                seq+=1;send(json!({"v":wire::VERSION,"kind":"event","seq":seq,"target":"main","name":"snapshot","data":data}))?;
+            }
         }
         if game_updates.as_ref().is_some_and(|job|job.finished()){
             let mut job=game_updates.take().unwrap();let cancelled=job.settle(&mut data,update_owner.as_deref());
