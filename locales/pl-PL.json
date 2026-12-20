@@ -1,4 +1,5 @@
 {
+  "auth.sign_out_active_help": "Nastąpi wylogowanie z aktywnych kont Microsoft Store i gracza. Zapisane konta Microsoft Store pozostaną dostępne do czasu ich usunięcia z launchera. Rejestracja urządzenia i uprawnienia offline zostaną zachowane.",
   "runtime.game_runtime": "Środowisko uruchomieniowe gry",
   "runtime.use_default": "Użyj domyślnego środowiska uruchomieniowego",
   "runtime.unavailable": "{{name}} (niedostępne)",

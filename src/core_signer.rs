@@ -61,6 +61,109 @@ fn signin_args(reauthenticate:bool,player:bool)->Vec<&'static str> {
     args
 }
 
+fn supports_login_locale(help: &[u8]) -> bool {
+    std::str::from_utf8(help).is_ok_and(|text| {
+        text.lines().any(|line| line.trim() == "Nexus capabilities: login-locale-v1")
+            && text.lines().any(|line| line.split_whitespace().next() == Some("--locale"))
+    })
+}
+
+fn signin_command(
+    command_for_backend: impl Fn() -> Command,
+    reauthenticate: bool,
+    player: bool,
+    locale: &str,
+    cancel: &AtomicBool,
+) -> io::Result<Command> {
+    let cancelled = || cancel.load(Ordering::Acquire);
+    let interrupted = || io::Error::new(io::ErrorKind::Interrupted, "Sign-in cancelled.");
+
+    if cancelled() {
+        return Err(interrupted());
+    }
+
+    let mut command = command_for_backend();
+    command.args(signin_args(reauthenticate, player));
+
+    if locale != "en-US"
+        && crate::core_account::read_bounded_until_cancelled(
+            command_for_backend()
+                .args(["--external-webview-stdio", "login", "--help"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null()),
+            16 * 1024,
+            std::time::Duration::from_secs(3),
+            &cancelled,
+        ).is_ok_and(|help| supports_login_locale(&help))
+    {
+        command.args(["--locale", locale]);
+    }
+
+    if cancelled() {
+        return Err(interrupted());
+    }
+
+    Ok(command)
+}
+
+#[test]
+fn login_locale_requires_explicit_capability() {
+    assert!(supports_login_locale(
+        b"  --locale <LOCALE>\nNexus capabilities: login-locale-v1\n"
+    ));
+    assert!(!supports_login_locale(b"  --locale <LOCALE>\n"));
+    assert!(!supports_login_locale(
+        b"Nexus capabilities: login-locale-v1\n"
+    ));
+    assert!(!supports_login_locale(
+        b"  --locale <LOCALE>\nNexus capabilities: login-locale-v10\n"
+    ));
+    assert!(!supports_login_locale(&[255]));
+}
+
+#[test]
+fn login_locale_preserves_roles_and_legacy_backends() {
+    let cancel = AtomicBool::new(false);
+    let modern = "  --locale <LOCALE>\nNexus capabilities: login-locale-v1";
+    let args = |help: &str, locale: &str, reauth: bool, player: bool| {
+        let command = signin_command(
+            || {
+                let mut cmd = Command::new("/bin/sh");
+                cmd.args(["-c", "printf '%s\\n' \"$1\"", "nexus-test", help]);
+                cmd
+            },
+            reauth, player, locale, &cancel,
+        ).unwrap();
+
+        command.get_args().skip(4)
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(args(modern, "pl-PL", false, false),
+        ["--external-webview-stdio", "login", "--locale", "pl-PL"]);
+    assert_eq!(args(modern, "de-DE", true, false),
+        ["--external-webview-stdio", "login", "--reauth", "--locale", "de-DE"]);
+    assert_eq!(args(modern, "pl-PL", false, true),
+        ["--external-webview-stdio", "login", "--player", "--locale", "pl-PL"]);
+    assert_eq!(args("", "pl-PL", false, false),
+        ["--external-webview-stdio", "login"]);
+    assert_eq!(args(modern, "en-US", false, false),
+        ["--external-webview-stdio", "login"]);
+}
+
+#[test]
+fn login_locale_respects_cancellation() {
+    let cancel = AtomicBool::new(true);
+    let result = signin_command(
+        || panic!("Cancelled sign-in must not create a command"),
+        false, false, "pl-PL", &cancel,
+    );
+    assert!(matches!(result, Err(error)
+        if error.kind() == io::ErrorKind::Interrupted));
+}
+
 fn admit(stored:Option<bool>,reauthenticate:bool)->io::Result<()> {
     match (stored,reauthenticate) {
         (Some(false),false)|(Some(true),true)=>Ok(()),
@@ -72,14 +175,18 @@ fn admit(stored:Option<bool>,reauthenticate:bool)->io::Result<()> {
 impl Signer {
     /// Requires an explicit login admission by the Rust Core and a verified
     /// browser transport. Call and settle on a worker, not the UI thread.
-    pub fn start(profile: &Path) -> io::Result<Self> { Self::start_kind(profile, false,None) }
-
-    pub(crate) fn start_reauthentication(profile: &Path) -> io::Result<Self> { Self::start_kind(profile, true,None) }
-
-    pub(crate) fn start_player(profile:&Path,expected:&crate::core_logout::Roles,cancel:&AtomicBool)->io::Result<Self> {
-        Self::start_kind(profile,false,Some((expected,cancel)))
+    pub fn start(profile: &Path, locale: &str, cancel: &AtomicBool) -> io::Result<Self> {
+        Self::start_kind(profile, false, None, locale, cancel)
     }
-    fn start_kind(profile:&Path, reauthenticate:bool, player:Option<(&crate::core_logout::Roles,&AtomicBool)>) -> io::Result<Self> {
+
+    pub(crate) fn start_reauthentication(profile: &Path, locale: &str, cancel: &AtomicBool) -> io::Result<Self> {
+        Self::start_kind(profile, true, None, locale, cancel)
+    }
+
+    pub(crate) fn start_player(profile:&Path,expected:&crate::core_logout::Roles,cancel:&AtomicBool,locale:&str)->io::Result<Self> {
+        Self::start_kind(profile,false,Some((expected,cancel)),locale,cancel)
+    }
+    fn start_kind(profile:&Path, reauthenticate:bool, player:Option<(&crate::core_logout::Roles,&AtomicBool)>, locale:&str, cancel:&AtomicBool) -> io::Result<Self> {
         let component=|owner|if reauthenticate {crate::core_account::reauth_cli(owner)}else{crate::core_account::sign_in_cli(owner)};
         let owner = fs::metadata("/proc/self")?.uid();
         let (lock, verified) = match profile_directory(profile, owner) {
@@ -135,11 +242,15 @@ impl Signer {
                 if error.kind()==io::ErrorKind::Interrupted {error}else{invalid("Could not prepare automatic Xbox player saving.")}
             })?;
         }
-        let mut command = portable_command(profile, &bin);
-        // This fixed CLI needs no helpers for login. An explicit non-directory
-        // PATH prevents its optional SMBIOS probe from launching pkexec or
-        // waiting for a desktop elevation prompt before the protocol starts.
-        command.env("PATH", "/dev/null").args(signin_args(reauthenticate,player.is_some()));
+        let mut command = signin_command(
+            || {
+                let mut command = portable_command(profile, &bin);
+                // Neither sign-in nor its capability probe needs helpers.
+                command.env("PATH", "/dev/null");
+                command
+            },
+            reauthenticate, player.is_some(), locale, cancel,
+        )?;
         if let Some((_,cancel))=player{crate::core_saved_players::check_cancel(cancel)?;}
         let mut signer = Self::spawn(&mut command, Some(lock))?;
         signer.fresh_profile = Some(profile.to_owned());
@@ -294,10 +405,10 @@ mod tests {
         let slot=tempfile::Builder::new().prefix("player-signin-admission-").tempdir_in(crate::core::profiles_root()).unwrap();
         let profile=slot.path().join("service");
         let roles=crate::core_logout::Roles::request(&[Value::String("inert store".into()),Value::Null]).unwrap();
-        assert!(Signer::start_player(&profile,&roles,&AtomicBool::new(false)).is_err());assert!(!profile.exists());
+        assert!(Signer::start_player(&profile,&roles,&AtomicBool::new(false),"en-US").is_err());assert!(!profile.exists());
         let owner=fs::metadata("/proc/self").unwrap().uid();
         drop(crate::core::ensure_profile_directory(&profile,owner).unwrap());
-        assert!(Signer::start_player(&profile,&roles,&AtomicBool::new(false)).is_err());assert_eq!(fs::read_dir(&profile).unwrap().count(),0);
+        assert!(Signer::start_player(&profile,&roles,&AtomicBool::new(false),"en-US").is_err());assert_eq!(fs::read_dir(&profile).unwrap().count(),0);
         let binary=crate::core_account::sign_in_cli(owner).unwrap();
         let mut command=portable_command(&profile,&binary);command.args(["login","--help"]);
         let bytes=crate::core_account::read_bounded(&mut command,4096,Duration::from_secs(6)).unwrap();
@@ -307,7 +418,7 @@ mod tests {
     fn reauthentication_never_creates_a_missing_profile_or_uses_an_unpinned_component(){
         let slot=tempfile::Builder::new().prefix("reauth-admission-").tempdir_in(crate::core::profiles_root()).unwrap();
         let missing=slot.path().join("service");
-        assert_eq!(Signer::start_reauthentication(&missing).err().unwrap().kind(),io::ErrorKind::NotFound);
+        assert_eq!(Signer::start_reauthentication(&missing, "en-US", &std::sync::atomic::AtomicBool::new(false)).err().unwrap().kind(),io::ErrorKind::NotFound);
         assert!(!missing.exists());
         let owner=fs::metadata("/proc/self").unwrap().uid();
         let binary=crate::core_account::reauth_cli(owner).unwrap();
@@ -333,7 +444,7 @@ mod tests {
         assert!(state["stored"] == true && state["username"] == "offline-fixture.invalid");
         let tmp = profile.join("portable-sdk/sdk/tmp");
         assert!(!tmp.exists());
-        assert!(matches!(Signer::start(&profile), Err(e) if e.kind() == io::ErrorKind::AlreadyExists));
+        assert!(matches!(Signer::start(&profile, "en-US", &std::sync::atomic::AtomicBool::new(false)), Err(e) if e.kind() == io::ErrorKind::AlreadyExists));
         assert!(!tmp.exists(), "must return before creating the signer workspace");
         assert!(crate::core_account::status(&profile).unwrap() == state);
         profile_directory(&profile, fs::metadata("/proc/self").unwrap().uid()).unwrap().try_lock().unwrap();
@@ -342,7 +453,7 @@ mod tests {
         // slot. Do not give this child a browser or any account data.
         let clean = tempfile::Builder::new().prefix("empty-").tempdir_in(profile.parent().unwrap()).unwrap();
         assert!(crate::core_account::status(clean.path()).unwrap()["stored"] == false);
-        let mut signer = Signer::start(clean.path()).unwrap();
+        let mut signer = Signer::start(clean.path(), "en-US", &std::sync::atomic::AtomicBool::new(false)).unwrap();
         assert_eq!(signer.fresh_profile.as_deref(), Some(clean.path()));
         signer.cancel().unwrap();
         drop(signer);
@@ -361,14 +472,14 @@ mod tests {
         assert_eq!(crate::core_account::status(&profile).unwrap()["stored"], false);
         assert!(!profile.parent().unwrap().exists());
         if fixture.trim() == "missing-component" {
-            assert!(Signer::start(&profile).is_err());
+            assert!(Signer::start(&profile, "en-US", &std::sync::atomic::AtomicBool::new(false)).is_err());
             assert!(!profile.parent().unwrap().exists());
             return;
         }
         assert_eq!(fixture.trim(), "verified");
         let owner = fs::metadata("/proc/self").unwrap().uid();
         let expected = crate::core_account::sign_in_cli(owner).unwrap().metadata().unwrap();
-        let mut signer = Signer::start(&profile).expect("explicit login must start on a never-created default profile");
+        let mut signer = Signer::start(&profile, "en-US", &std::sync::atomic::AtomicBool::new(false)).expect("explicit login must start on a never-created default profile");
         let executing = fs::metadata(format!("/proc/{}/exe", signer.child.id())).unwrap();
         assert_eq!((executing.dev(), executing.ino()), (expected.dev(), expected.ino()));
         for path in [root.join("default"), profile.clone(), profile.join("portable-sdk/sdk/tmp")] {
@@ -381,8 +492,8 @@ mod tests {
         profile_directory(&profile, owner).unwrap().try_lock().unwrap();
         let outside = tempfile::tempdir().unwrap();
         symlink(outside.path(), root.join("foreign")).unwrap();
-        assert!(Signer::start(&root.join("foreign/service")).is_err());
-        assert!(Signer::start(&root.join("typo/extra/service")).is_err());
+        assert!(Signer::start(&root.join("foreign/service"), "en-US", &std::sync::atomic::AtomicBool::new(false)).is_err());
+        assert!(Signer::start(&root.join("typo/extra/service"), "en-US", &std::sync::atomic::AtomicBool::new(false)).is_err());
         assert!(!root.join("typo").exists());
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
     }
@@ -401,7 +512,7 @@ mod tests {
         match mode.trim() {
             "missing" | "wrong-binary" | "wrong-receipt" => {
                 let expected = if mode.trim() == "missing" { io::ErrorKind::NotFound } else { io::ErrorKind::InvalidData };
-                assert!(matches!(Signer::start(&profile), Err(e) if e.kind() == expected));
+                assert!(matches!(Signer::start(&profile, "en-US", &std::sync::atomic::AtomicBool::new(false)), Err(e) if e.kind() == expected));
                 assert!(!profile.join("portable-sdk/sdk/tmp").exists());
                 return;
             }
@@ -411,7 +522,7 @@ mod tests {
         let candidate = crate::core_account::sign_in_cli(owner).unwrap().metadata().unwrap();
         let identity = |meta: &fs::Metadata| (meta.dev(), meta.ino());
         assert_ne!(identity(&ordinary), identity(&candidate));
-        let mut signer = Signer::start(&profile).unwrap();
+        let mut signer = Signer::start(&profile, "en-US", &std::sync::atomic::AtomicBool::new(false)).unwrap();
         let running = fs::metadata(format!("/proc/{}/exe", signer.child.id())).unwrap();
         assert_eq!(identity(&running), identity(&candidate));
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -493,7 +604,7 @@ mod tests {
         assert!(fs::read_dir(beneath(&profile_directory(profile, owner).unwrap())).unwrap().next().is_none(),
             "native probe requires a fresh empty profile");
         let start = Instant::now();
-        let mut signer = Signer::start(profile).unwrap();
+        let mut signer = Signer::start(profile, "en-US", &std::sync::atomic::AtomicBool::new(false)).unwrap();
         let result = (|| -> io::Result<()> {
             let mut ready = false;
             let mut opened = false;
