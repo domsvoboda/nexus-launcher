@@ -410,6 +410,47 @@ impl Drop for AchievementExit {
     fn drop(&mut self){if let Some(cancel)=self.0.upgrade(){cancel.store(true,std::sync::atomic::Ordering::Release);}}
 }
 type ReadJob=(String,String,Option<String>,std::thread::JoinHandle<io::Result<Value>>,Option<AchievementRead>);
+struct CatalogRead {
+    id:String, market:String, operation:String, args:Vec<Value>, language:Option<String>,
+}
+impl CatalogRead {
+    fn priority(&self)->u8 {
+        match self.operation.as_str() {
+            "game-details"=>0, "catalog-search"=>1, "catalog-featured"|"catalog-recent-gamepass"=>2, _=>3,
+        }
+    }
+}
+
+// Overlap a single passive, stamped account observation with the first disk scan.
+// A changed account, an intervening operation or a late request forces a fresh read.
+struct StartupAccount {
+    scope: StoreReadScope,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    worker: Option<std::thread::JoinHandle<io::Result<Value>>>,
+    started: std::time::Instant,
+}
+impl StartupAccount {
+    fn start(profile:&Path)->Option<Self> {
+        if crate::core_managed_backend::needs_first_install() {return None;}
+        let scope=StoreReadScope::capture(profile).filter(|s|s.committed_account())?;
+        let stop=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel=stop.clone();
+        let path=profile.to_owned();
+        let worker=std::thread::Builder::new().name("nexus-startup-account".into()).spawn(move||
+            crate::core_account::status_until_cancelled(&path,||cancel.load(std::sync::atomic::Ordering::Acquire))).ok()?;
+        Some(Self {scope,stop,worker:Some(worker),started:std::time::Instant::now()})
+    }
+    fn finish(mut self,profile:&Path,market:&str)->Option<io::Result<Value>> {
+        let result=self.worker.take()?.join().ok()?;
+        (self.started.elapsed().as_secs()<8 && self.scope.market_current(profile,market)).then_some(result)
+    }
+}
+impl Drop for StartupAccount {
+    fn drop(&mut self) {
+        self.stop.store(true,std::sync::atomic::Ordering::Release);
+        if let Some(worker)=self.worker.take(){let _=worker.join();}
+    }
+}
 struct ReadJobs(Vec<ReadJob>);
 impl ReadJobs {
     fn cancel_achievements(&self) {
@@ -504,6 +545,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
     if crate::core_game_libraries::upgrade_legacy(profile).is_err() {
         eprintln!("[nexus] Legacy game-library markers could not be saved");
     }
+    let mut startup_account=StartupAccount::start(profile);
     let mut data = snapshot(profile)?;
     if data["settings"]["defaultRuntimeRoot"].is_string() {
         if crate::app_paths::ensure_default_runtime(std::fs::metadata("/proc/self")?.uid()).is_err() {
@@ -543,6 +585,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let mut auto_game_updates=crate::core_auto_game_updates::Attempts::default();
     let mut update_preview=crate::core_game_update_plan::Service::default();
     let mut catalog_jobs=ReadJobs(Vec::new());
+    let mut catalog_waiting=Vec::<CatalogRead>::new();
     let mut removal_preview: Option<(String, bool, std::thread::JoinHandle<io::Result<Value>>)> = None;
     let mut offline_check:Option<crate::core_offline_status::Check>=None;
     let mut offline_confirmation=crate::core_offline_status::Confirmation::default();
@@ -1153,6 +1196,17 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 Err(error)=>send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":false,"error":{"code":"CATALOG_UNAVAILABLE","message":error.to_string(),"retryable":error.kind()!=io::ErrorKind::InvalidInput}}))?,
             }}
         }
+        while !catalog_waiting.is_empty() && catalog_jobs.iter().filter(|j|j.2.is_none()).count()<4 && shutdown_after_install.is_none() && closing_after_launch.is_none() {
+            let CatalogRead{id,market,operation,args,language}=catalog_waiting.remove(0);
+            if crate::core_entitlements::effective_market(data["settings"]["market"].as_str().unwrap_or("neutral")).as_ref()!=Some(&market) {
+                send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":false,"error":{"code":"STORE_REGION_CHANGED","message":"The Store region changed. Retry in the current region.","retryable":true}}))?;
+                continue;
+            }
+            let games=if operation=="game-details" {data["games"].clone()} else {Value::Null};
+            let captured=market.clone();
+            let job=std::thread::spawn(move||crate::core_catalog::request(&operation,&args,&captured,&games,language.as_deref()));
+            catalog_jobs.push((id,market,None,job,None));
+        }
         if data["auth"]["running"]!=true && profiles.poll(profile,&mut data["auth"]){
             if party_supported {party.poll(&data["auth"]);data["partyVoice"]=party.view();}
             seq+=1;
@@ -1380,6 +1434,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
             return Err(invalid("Invalid Rust Core request ID").into());
         };
         let method = request.get("method").and_then(Value::as_str);
+        if !matches!(method,Some("get-snapshot"|"account-refresh")) {startup_account=None;}
         let main_request = request.get("kind").and_then(Value::as_str) == Some("request")
             && request.get("window").and_then(Value::as_str) == Some("main");
         let args = request.get("args").and_then(Value::as_array);
@@ -2224,15 +2279,17 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
             let Some(args)=args.filter(|a|main_request&&a.len()<=2)else{
                 send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":false,"error":{"code":"BAD_ARGUMENTS","message":"Invalid Store request.","retryable":false}}))?;continue;
             };
-            if catalog_jobs.iter().filter(|job|job.2.is_none()).count()>=4{
+            if catalog_waiting.len()>=12{
                 send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":false,"error":{"code":"CATALOG_BUSY","message":"The Store is finishing other requests. Retry shortly.","retryable":true}}))?;continue;
             }
             let Some(market)=crate::core_entitlements::effective_market(data["settings"]["market"].as_str().unwrap_or("neutral"))else{
                 send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":false,"error":{"code":"STORE_REGION_UNAVAILABLE","message":"Choose your Store region in Settings.","retryable":false}}))?;continue;
             };
-            let captured=market.clone();let operation=operation.to_owned();let args=args.clone();let games=data["games"].clone();
             let language = data["settings"]["interfaceLanguage"].as_str().map(str::to_owned);
-            catalog_jobs.push((id.to_owned(),market,None,std::thread::spawn(move||crate::core_catalog::request(&operation,&args,&captured,&games,language.as_deref())),None));continue;
+            let read=CatalogRead{id:id.to_owned(),market,operation:operation.to_owned(),args:args.clone(),language};
+            let slot=catalog_waiting.partition_point(|other| other.priority()<=read.priority());
+            catalog_waiting.insert(slot,read);
+            continue;
         }
         if let Some(operation @ ("add-game-library" | "set-default-game-library" | "remove-game-library")) = method {
             let result = (|| -> Result<Value, RpcError> {
@@ -2833,7 +2890,9 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
         }
         if valid_request && method == Some("account-refresh") {
             profiles.refresh();
-            let account = crate::core_account::status(profile);
+            let market=data["settings"]["market"].as_str().unwrap_or("neutral");
+            let account = startup_account.take().and_then(|job|job.finish(profile,market))
+                .unwrap_or_else(||crate::core_account::status(profile));
             let ok = account.is_ok();
             if login.is_none() {
                 if let Ok(account)=&account {offline_accounts.observe(account);}
