@@ -758,12 +758,12 @@ impl ContentDiscovery {
     }
 
     pub(crate) fn download_checks<'a>(&'a self, proof: &LibraryProof) -> Vec<&'a str> {
-        // The backend accepts up to 32 targets and still returns its full feed.
+        // The caller splits the bounded discovery result into 32-target requests.
         std::iter::once(self.base.as_str()).chain(self.related.iter()
             .filter(|id| !proof.entries.contains_key(*id))
             .filter_map(|id| self.products.get(id))
             .filter(|p| !p.packages.is_empty() && p.children.is_empty())
-            .map(|p| p.id.as_str())).take(32).collect()
+            .map(|p| p.id.as_str())).collect()
     }
 
     pub(crate) fn selected_package(&self,proof:&LibraryProof,product:&str)->io::Result<Value>{
@@ -1064,6 +1064,14 @@ mod discovery_tests {
             download: None, installed: None,
         });
         assert_eq!(d.download_checks(&proof), ["AAA000000001", addon]);
+        let template = d.products[addon].clone();
+        for i in 0..31 {
+            let mut product = template.clone();
+            product.id = format!("A{i:011}");
+            d.related.insert(product.id.clone());
+            d.products.insert(product.id.clone(), product);
+        }
+        assert_eq!(d.download_checks(&proof).get(32), Some(&addon));
         assert!(d.selected_package(&proof, addon).is_err());
         proof.entries.insert(addon.into(), ("gamepass", proof.expiry));
         assert!(d.selected_package(&proof, addon).is_ok());

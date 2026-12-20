@@ -159,8 +159,24 @@ fn read(
     // Network discovery can outlive the initial entitlement snapshot. Re-query the
     // real SDK, never turn bundle membership into a grant or reuse expired rights.
     let ids = if managed { discovery.download_checks(&proof) } else { Vec::new() };
-    let (current, current_binding) = proof_for_browse(&ids)?;
+    let mut batches = ids.chunks(32);
+    let (mut current, current_binding) = proof_for_browse(batches.next().unwrap_or_default())?;
     if binding != current_binding { return Err(invalid("The Store session changed during add-on discovery")); }
+    for batch in batches {
+        check(&cancel)?;
+        let (extra, extra_binding) = proof_for_browse(batch)?;
+        if binding != extra_binding || current.account != extra.account || current.market != extra.market {
+            return Err(invalid("The Store session changed during add-on discovery"));
+        }
+        // Each response includes the feed. Keep only the requested direct checks,
+        // never extending the lifetime of the earliest observation.
+        current.expiry = current.expiry.min(extra.expiry);
+        for &id in batch {
+            if let Some(entry) = extra.entries.get(id) {
+                current.entries.insert(id.to_owned(), *entry);
+            }
+        }
+    }
     check(&cancel)?;
     let mut items = discovery.items(&current, &installed)?;
     let target=target.filter(|key|queued_target(profile,id).as_ref().ok()==Some(key));
