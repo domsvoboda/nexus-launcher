@@ -2669,7 +2669,7 @@ fn paint_library(ctrl: &mut Controller, ui: &App, snapshot: &Json, games: &[Game
     ui.set_library_loading_games(t.t("ui.loading_games_578df84").into());
     ui.set_library_searching_games(t.t("ui.searching_all_library_games_69f22cc").into());
     ui.set_library_has_more(!deferred && state.play_state != "installed" && page.and_then(|page| page.text("cursor")).is_some());
-    let query = state.query.trim().to_lowercase();
+    let matches_title = crate::domain::util::library_title_filter(&state.query);
     let searching = ctrl.library_searching();
     ui.set_library_searching(searching);
     let page_width = ui.get_rendered_width();
@@ -2689,7 +2689,7 @@ fn paint_library(ctrl: &mut Controller, ui: &App, snapshot: &Json, games: &[Game
         .iter()
         .filter(|game| state.play_state != "installable")
         .filter(|game| state.kind == "all" || access_of(game).as_deref() == Some(state.kind.as_str()))
-        .filter(|game| game.title.to_lowercase().contains(&query))
+        .filter(|game| matches_title(&game.title))
         .cloned()
         .collect();
     installed.sort_by(|left, right| left.title.to_lowercase().cmp(&right.title.to_lowercase()));
@@ -2705,7 +2705,7 @@ fn paint_library(ctrl: &mut Controller, ui: &App, snapshot: &Json, games: &[Game
                     !installed_keys.contains(&id) && (install_id.is_empty() || !installed_keys.contains(&install_id))
                 })
                 .filter(|product| crate::domain::util::library_product_matches_play_state(product.text("installability").unwrap_or(""), &state.play_state))
-                .filter(|product| product.text("title").unwrap_or("").to_lowercase().contains(&query))
+                .filter(|product| matches_title(product.text("title").unwrap_or("")))
                 .collect()
         })
         .unwrap_or_default();

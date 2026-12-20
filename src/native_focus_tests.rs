@@ -1062,6 +1062,45 @@ fn quiet_launcher_library_recovers_one_expired_cursor_and_stops_on_failure() {
 }
 
 #[test]
+fn compiled_library_title_search_matches_installed_and_account_cards() {
+    use serde_json::json;
+    use slint::Model;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform { window, clock })).unwrap();
+    let ui = crate::generated::App::new().unwrap();
+    let (wire, requests) = crate::wire::Wire::capturing_for_tests();
+    let mut ctrl = Controller::new(crate::i18n::Lang::new("en"));
+    ctrl.page = "library".into();
+    ctrl.implemented.push("account-library".into());
+    ctrl.apply_snapshot(&ui, &json!({"settings":{"firstRunCompleted":true,"market":"CZ"},
+        "auth":{"stored":true,"username":"inert"},"credentialStore":{"provider":"portable"},
+        "games":[{"id":"horizon","title":"Forza Horizon 5","path":"/fixture/horizon"}]}));
+    ctrl.settle(&ui, &wire);
+    let request: serde_json::Value = serde_json::from_slice(&requests.try_recv().unwrap()[4..]).unwrap();
+    assert_eq!(request["method"], "account-library");
+    let id = request["id"].as_str().unwrap();
+    wire.complete_request(id);
+    ctrl.response(&ui, &wire, id, true, &json!({"products":[
+        {"productId":"AAA000000001","title":"Farming Simulator 25 (PC)","installability":"supported"},
+        {"productId":"AAA000000002","title":"Farming Simulator 22 (PC)","installability":"supported"}
+    ]}), None);
+    for (query, key) in [("Farming Simulator 2025", "AAA000000001"), ("FS25", "AAA000000001"),
+                         ("Farming 25", "AAA000000001"), ("Forza 5", "horizon")] {
+        ctrl.library.query = query.into();
+        ctrl.paint(&ui);
+        let rows = ui.get_library_rows();
+        assert_eq!(rows.row_count(), 1, "{query}");
+        let cards = rows.row_data(0).unwrap().cards;
+        assert_eq!(cards.row_count(), 1, "{query}");
+        assert_eq!(cards.row_data(0).unwrap().key.as_str(), key);
+    }
+    ctrl.library.play_state = "installable".into();
+    ctrl.paint(&ui);
+    assert_eq!(ui.get_library_rows().row_count(), 0);
+}
+
+#[test]
 fn compiled_library_defers_busy_profile_until_install_finishes() {
     use crate::domain::json::Fields;
     use serde_json::{json, Value};

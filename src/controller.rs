@@ -5787,13 +5787,13 @@ impl Controller {
         products.extend(installed.iter().take(5).filter(|g|g.art(false).is_none()).filter_map(|g|g.store_id.clone()));
         if self.page == "library" && self.library.play_state != "installable" {
             installed.sort_by_cached_key(|g|g.title.to_lowercase());
-            let search = self.library.query.trim().to_lowercase();
+            let matches_title = crate::domain::util::library_title_filter(&self.library.query);
             let access = self.library.page.as_ref().filter(|_| self.library_page_current()).and_then(|page| page.child("accessByProductId"));
             let cols = ui.get_library_columns().clamp(1,8) as usize;
             let ranked = self.library.kind == "gamepass" && self.library.sort.as_deref() == Some("recent-gamepass") && self.library.page.is_some();
             products.extend(installed.into_iter().filter(|g| {
                 let eligible = self.library.kind == "all" || g.store_id.as_deref().and_then(|id| access?.text(id)) == Some(self.library.kind.as_str());
-                eligible && g.title.to_lowercase().contains(&search)
+                eligible && matches_title(&g.title)
             }).enumerate().filter(|(i,g)| (ranked || self.library_art_visible(i/cols))
                 && g.art(false).is_none() && self.library_catalog_poster(g).is_none())
                 .filter_map(|(_,g)| g.store_id).take(24));
