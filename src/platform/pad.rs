@@ -284,7 +284,11 @@ impl Pads {
     /// a disconnect. Emit a snapshot on every tick so edge/repeat/scroll state
     /// survives idle reports. Only remove a pad on a failed device read.
     pub fn poll(&mut self) -> Vec<(String, PadFrame)> {
-        self.maybe_refresh();
+        self.poll_window(true)
+    }
+    pub fn poll_window(&mut self,interactive:bool) -> Vec<(String, PadFrame)> {
+        // Keep draining open devices while unfocused; enumerate hot-plug on return.
+        if interactive { self.maybe_refresh(); }
         let mut out = Vec::with_capacity(self.pads.len());
         self.pads.retain_mut(|pad| {
             if let Some(frame) = pad.poll_frame() {

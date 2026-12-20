@@ -82,9 +82,7 @@ impl Controller {
                 self.social.selected.as_deref(),
                 self.social.conversation.as_ref(),
             ) {
-                let old = self.notifications.reads.clone();
-                self.notifications.viewed(peer, messages);
-                if old != self.notifications.reads {
+                if self.notifications.viewed(peer, messages) {
                     self.paint(ui);
                 }
             }
