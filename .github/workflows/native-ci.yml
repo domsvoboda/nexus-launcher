@@ -2,7 +2,7 @@ name: Native Launcher CI
 
 on:
   push:
-    branches: ['**']
+    branches: [main]
   pull_request:
     branches: [develop, main]
   workflow_dispatch:
@@ -14,6 +14,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ startsWith(github.ref, 'refs/pull/') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
 
 jobs:
   source:
