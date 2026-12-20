@@ -149,7 +149,7 @@ mod tests {
         let scratch=crate::core_login::scratch_for_browser(Path::new(&runtime),&browser).unwrap();
         let display=["DISPLAY","WAYLAND_DISPLAY","XAUTHORITY","XDG_RUNTIME_DIR","DBUS_SESSION_BUS_ADDRESS"].into_iter()
             .filter_map(|key|std::env::var(key).ok().map(|value|(key.to_owned(),value))).collect();
-        let signer=Signer::start(&root).unwrap();
+        let signer=Signer::start(&root, "en-US", &std::sync::atomic::AtomicBool::new(false)).unwrap();
         let mut attempt=Attempt::new(signer,BrowserView::new(scratch.path().to_owned(),display,browser));
         let started=Instant::now();let mut context=false;
         while started.elapsed()<Duration::from_secs(35){
@@ -176,7 +176,7 @@ mod tests {
         let scratch = PathBuf::from(std::env::var_os("NEXUS_PRIVATE_BROWSER_TEST_ROOT").unwrap());
         let display = ["DISPLAY", "DBUS_SESSION_BUS_ADDRESS"].into_iter()
             .map(|key| (key.to_owned(), std::env::var(key).unwrap())).collect();
-        let signer = Signer::start(root).unwrap();
+        let signer = Signer::start(root, "en-US", &std::sync::atomic::AtomicBool::new(false)).unwrap();
         let mut attempt = Attempt::new(signer, BrowserView::new(scratch, display, crate::core_login_browser::test_browser().unwrap()));
         let started = Instant::now();
         let mut committed = false;

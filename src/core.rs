@@ -2369,7 +2369,8 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     return Err(("PROFILE_BUSY","Finish the active account operation before changing the Xbox player.",true));
                 }
                 let market = data["settings"]["market"].as_str().unwrap_or("neutral");
-                login = Some(crate::core_login::Login::start(profile, market, id, intent)
+                let language = crate::i18n::resolve_core(data["settings"]["interfaceLanguage"].as_str());
+                login = Some(crate::core_login::Login::start(profile, market, &language, id, intent)
                     .map_err(|_|("AUTH_BROWSER_UNAVAILABLE", "The selected installed sign-in browser could not start. No replacement was selected.", true))?);
                 if !player { offline_confirmation.clear(); library_jobs.clear(); content.invalidate_store(); }
                 data["auth"] = current;

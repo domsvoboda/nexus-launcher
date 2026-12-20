@@ -8,7 +8,7 @@ fn microsoft_webkit_delivers_native_get_context_to_pinned_xodus() {
     let path=|key|PathBuf::from(std::env::var_os(key).expect("missing private test path"));
     let profile=path("NEXUS_SIGNER_LIVE_PROBE_ROOT");
     assert!(profile.read_dir().unwrap().next().is_none());
-    let signer=Signer::start(&profile).unwrap();
+    let signer=Signer::start(&profile, "en-US", &std::sync::atomic::AtomicBool::new(false)).unwrap();
     let view=WebkitView::new(path("NEXUS_WEBKIT_PROBE"),path("NEXUS_WEBKIT_EXTENSIONS"));
     let mut attempt=Attempt::new(signer,view);
     let deadline=Instant::now()+Duration::from_secs(30);
