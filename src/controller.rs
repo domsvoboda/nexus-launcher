@@ -330,7 +330,7 @@ pub struct Controller {
     pub(crate) cancel_download_deleting: bool,
     remove_game_request: Option<(String, String)>,
     remove_preview_request: Option<(String, String, String)>,
-    remove_delete_review: Option<(String, String)>,
+    remove_delete_review: Option<(String, String, String)>,
     pub detail: DetailState,
     pub(crate) detail_cloud:crate::detail_cloud::History,
     home_runtime: Option<HomeRuntime>,
@@ -2720,9 +2720,9 @@ impl Controller {
             }
             dialog.kind="remove".into();
             dialog.confirm=Some(self.lang.text("Remove from library"));
-            if delete && ok && result["id"]==target && result["path"]==path && matches!(result["kind"].as_str(),Some("managed-inventory"|"imported-inventory")) && result["packageEvidence"]=="matches" {
+            if delete && ok && result["id"]==target && result["path"]==path && result["kind"]=="installation-folder" {
                 if let Some(review)=result["deleteReview"].as_str().filter(|s|!s.is_empty()&&s.len()<=200&&s.bytes().all(|b|b.is_ascii_digit()||matches!(b,b':'|b'-'))) {
-                    self.remove_delete_review=Some((target.clone(),review.to_owned()));
+                    self.remove_delete_review=Some((target.clone(),path.clone(),review.to_owned()));
                     dialog.danger=Some(self.lang.t("native.delete_files_permanently_529076e407"));
                 }
             }
@@ -2730,26 +2730,7 @@ impl Controller {
             let note=if ok && result["id"]==target && result["path"]==path {
                 match result["kind"].as_str() {
                     Some("library-only")=>self.lang.t("native.this_folder_could_not_be_verified_for_safe_0e2168afa1"),
-                    Some("managed-inventory"|"imported-inventory")=>{
-                        match (result["files"].as_u64(),result["logicalBytes"].as_u64(),result["separateAddOns"].as_u64()) {
-                            (Some(files),Some(size),Some(addons)) if files<=200_000 && size<=4*1024_u64.pow(4) && addons<=128=>{
-                                let size=if size>=1_073_741_824 {format!("{:.2} GiB",size as f64/1_073_741_824.)}
-                                    else if size>=1_048_576 {format!("{:.1} MiB",size as f64/1_048_576.)} else {format!("{size} B")};
-                                let folder=self.lang.t("native.installation_folder_adb878c9b0");
-                                let files_label=self.lang.t("native.files_abc7e98928");
-                                let addons_label=self.lang.t("native.separate_add_ons_not_included_in_this_size_f81b896ae7");
-                                let review=match result["packageEvidence"].as_str() {
-                                    Some("matches") if result["kind"]=="imported-inventory"=>self.lang.t("native.the_imported_game_folder_was_verified_009b3f1424"),
-                                     Some("matches")=>self.lang.t("native.the_installer_s_recorded_files_match_the_i_08bf802cf1"),
-                                    Some("unverified")=>self.lang.t("native.the_installer_s_file_record_could_not_be_c_e1b7dd1142"),
-                                    _=>String::new(),
-                                };
-                                let summary=format!("{folder}: {size} · {files_label}: {files}\n{addons_label}: {addons}");
-                                if review.is_empty() {summary} else {format!("{summary}\n{review}")}
-                            }
-                            _=>fallback,
-                        }
-                    }
+                    Some("installation-folder")=>self.lang.t("native.the_installation_folder_and_its_verified_c_341a752634"),
                     _=>fallback,
                 }
             } else if !ok {
@@ -2799,7 +2780,7 @@ impl Controller {
                     self.cancel_delete_checked=false;
                     let detail=if self.cancel_dismiss_review.is_some(){self.lang.t("native.remove_this_entry_without_deleting_its_fil_8e60715a5f")}
                         else{self.lang.t("native.keep_the_downloaded_files_for_a_later_retr_aef9e8bef5")};
-                    dialog.detail=format!("{detail}\n\n{path}");
+                    dialog.detail=format!("{detail}\n{}\n\n{path}",self.lang.t("native.nexus_will_check_this_folder_before_perman_29b4ee3026"));
                     dialog.danger=Some(self.lang.t("ui.cancel_and_delete_files_57f80d5"));
                     self.cancel_delete_review=Some((label,path.into(),token.into()));
                 }else if let Some(reason)=result["deleteBlocked"].as_str() {
@@ -7123,10 +7104,10 @@ impl Controller {
     fn confirm_delete_files_dialog(&mut self,ui:&App) {
         if !self.implemented(crate::core::GAME_DELETE_FILES) {return;}
         let Some(dialog)=self.dialog.as_mut().filter(|dialog|dialog.kind=="remove"&&!dialog.busy&&dialog.danger.is_some()) else {return;};
-        if !self.remove_delete_review.as_ref().is_some_and(|(id,_)|id==&dialog.target) {return;}
+        let Some((_,path,_))=self.remove_delete_review.as_ref().filter(|(id,_,_)|id==&dialog.target) else {return;};
         dialog.kind="delete-files-confirm".into();
         dialog.title=self.lang.t("native.permanently_delete_this_game_a5ce0187dd");
-        dialog.detail=self.lang.t("native.the_installation_folder_and_its_verified_c_341a752634");
+        dialog.detail=format!("{}\n\n{path}",self.lang.t("native.the_installation_folder_and_its_verified_c_341a752634"));
         dialog.confirm=Some(self.lang.t("ui.delete_files_permanently_aaeaa97"));
         dialog.danger=None;
         self.paint(ui);
@@ -7416,7 +7397,13 @@ impl Controller {
                 return;
             }
             "delete-files-confirm" if self.remove_game_request.is_none() && self.implemented(crate::core::GAME_DELETE_FILES) => {
-                let Some((_,review))=self.remove_delete_review.as_ref().filter(|(id,_)|id==&dialog.target) else {return;};
+                let Some((_,path,review))=self.remove_delete_review.as_ref().filter(|(id,_,_)|id==&dialog.target) else {return;};
+                if !self.snapshot.items("games").iter().any(|row|row.text("id")==Some(&dialog.target)&&row.text("path")==Some(path)) {
+                    self.dialog=None;
+                    self.toast(ui,"info",&self.lang.t("native.the_game_folder_changed_nothing_was_remove_78d3bd0efb"));
+                    self.paint(ui);
+                    return;
+                }
                 let method=crate::core::GAME_DELETE_FILES;
                 match self.send(ui,wire,method,vec![json!(dialog.target),json!(review)],method) {
                     Ok(id)=>{

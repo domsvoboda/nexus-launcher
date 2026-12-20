@@ -644,11 +644,12 @@ fn compiled_scene_routes_actual_select_hit_to_its_original_callback(){
     assert!(request_frames.try_recv().is_err(),"Opening only emits the read-only preview");
     if button==8800 {activate(button);frame();}
     let id=req["id"].as_str().unwrap();wire.complete_request(id);
-    ctrl.borrow_mut().response(&ui,&wire,id,true,&serde_json::json!({"id":"library-remove-fixture","path":"/fixture/game","kind":"managed-inventory","files":45,"logicalBytes":1073741824,"separateAddOns":0,"packageEvidence":"matches","deleteReview":"1:2:3:4"}),None);frame();
+    ctrl.borrow_mut().response(&ui,&wire,id,true,&serde_json::json!({"id":"library-remove-fixture","path":"/fixture/game","kind":"installation-folder","deleteReview":"1:2:3:4"}),None);frame();
     if button==8800 {assert!(!ui.get_dialog_open(),"Late preview cannot reopen a cancelled dialog");}
-    else {assert!(ui.get_dialog_detail().contains("1.00 GiB"));assert!(ui.get_dialog_detail().contains("Files: 45"));assert!(request_frames.try_recv().is_err());activate(button);frame();
+    else {assert!(ui.get_dialog_detail().contains("/fixture/game"));assert!(ui.get_dialog_detail().contains("everything inside"));assert!(request_frames.try_recv().is_err());activate(button);frame();
         if button==8840 {
             assert!(ui.get_dialog_title().contains("Permanently delete this game?"));assert!(request_frames.try_recv().is_err());
+            assert!(ui.get_dialog_detail().contains("/fixture/game") && ui.get_dialog_detail().contains("everything inside"));
             activate(8830);frame();
             let req:serde_json::Value=serde_json::from_slice(&request_frames.try_recv().unwrap()[4..]).unwrap();
             assert_eq!(req["method"],crate::core::GAME_DELETE_FILES);assert_eq!(req["args"],serde_json::json!(["library-remove-fixture","1:2:3:4"]));

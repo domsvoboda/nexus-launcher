@@ -587,6 +587,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let mut catalog_jobs=ReadJobs(Vec::new());
     let mut catalog_waiting=Vec::<CatalogRead>::new();
     let mut removal_preview: Option<(String, bool, std::thread::JoinHandle<io::Result<Value>>)> = None;
+    let mut deletion: Option<game_removal::Deletion> = None;
     let mut offline_check:Option<crate::core_offline_status::Check>=None;
     let mut offline_confirmation=crate::core_offline_status::Confirmation::default();
     let mut offline_accounts=crate::core_offline_lifecycle::AccountChanges::default();
@@ -1276,21 +1277,41 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 send(crate::download_notices::event(seq,notice))?;
             }
         }
+        if let Some(outcome) = deletion.as_mut().and_then(game_removal::Deletion::poll) {
+            let job = deletion.take().unwrap();
+            let target = &job.target;
+            match outcome {
+                Ok(()) => {
+                    let result = if job.game {
+                        cleanup_game_shortcuts(profile,target);
+                        if let Some(games)=data["games"].as_array_mut() {games.retain(|row|row["id"]!=*target);}
+                        if let Some(updates)=data["gameUpdates"].as_object_mut(){updates.remove(target);}
+                        json!({"id":target,"deletedFiles":true})
+                    } else {
+                        let rows=data["downloads"].as_array_mut().ok_or_else(||invalid("Invalid install queue"))?;
+                        rows.retain(|row|row["id"]!=*target);
+                        waiting.refresh_checkpoints(profile,rows)?;
+                        waiting.project(rows);
+                        json!({"cancelled":true,"keptFiles":false})
+                    };
+                    seq+=1;send(json!({"v":wire::VERSION,"kind":"event","seq":seq,"target":"main","name":"snapshot","data":data}))?;
+                    send(json!({"v":wire::VERSION,"kind":"response","id":job.request,"ok":true,"result":result}))?;
+                }
+                Err(error)=>send(json!({"v":wire::VERSION,"kind":"response","id":job.request,"ok":false,"error":{
+                    "code":if job.game {"GAME_DELETE_UNAVAILABLE"} else {"DOWNLOAD_DELETE_FAILED"},
+                    "message":error.to_string(),"retryable":false}}))?,
+            }
+        }
         if let Some((id, reply, delete)) = cancel_download.as_ref().filter(|(_,_,delete)|delete.is_none()||install.is_none()) {
             match reply.try_recv() {
                 Ok(true) => {
-                    let outcome=if let Some((task,stamp))=delete {
-                        game_removal::delete_download(profile,task,stamp).map(|()|false)
-                    } else {Ok(true)};
-                    match outcome {
-                        Ok(kept)=>{
-                            if let Some((task,_))=delete {
-                                if let Some(rows)=data["downloads"].as_array_mut(){rows.retain(|row|row["id"]!=*task);waiting.project(rows);}
-                                seq+=1;send(json!({"v":wire::VERSION,"kind":"event","seq":seq,"target":"main","name":"snapshot","data":data}))?;
-                            }
-                            send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":true,"result":{"cancelled":true,"keptFiles":kept}}))?;
+                    if let Some((task,stamp))=delete {
+                        match game_removal::Deletion::start(profile,id,task,stamp,game_removal::Removal::Download) {
+                            Ok(job)=>deletion=Some(job),
+                            Err(error)=>send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":false,"error":{"code":"DOWNLOAD_DELETE_FAILED","message":error.to_string(),"retryable":false}}))?,
                         }
-                        Err(error)=>send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":false,"error":{"code":"DOWNLOAD_DELETE_FAILED","message":format!("The download stopped, but file deletion did not finish: {error}"),"retryable":false}}))?,
+                    } else {
+                        send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":true,"result":{"cancelled":true,"keptFiles":true}}))?;
                     }
                     cancel_download.take();
                 }
@@ -1301,7 +1322,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 Err(std::sync::mpsc::TryRecvError::Empty) => (),
             }
         }
-        if play.is_none() && !save_import.mutating() && !party.busy() && !update_preview.busy() && game_updates.is_none() && install.is_none() && login.is_none() && vc.is_none() && diagnostic_save.is_none() && !steam.busy() && !components.applying() && !runtime_import.busy() && !content.blocks_transfer_start() {
+        if deletion.is_none() && play.is_none() && !save_import.mutating() && !party.busy() && !update_preview.busy() && game_updates.is_none() && install.is_none() && login.is_none() && vc.is_none() && diagnostic_save.is_none() && !steam.busy() && !components.applying() && !runtime_import.busy() && !content.blocks_transfer_start() {
             if let Some(id) = shutdown_after_install.take() {
                 if !offline_designations.settle_now(profile, &data["auth"]) {
                     shutdown_after_install = Some(id);
@@ -1354,7 +1375,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
         }
         install_previews.retain_scope(crate::core_install_queue::waiting::Waiting::account(&data["auth"]),data["settings"]["market"].as_str().unwrap_or("neutral"));
         let stopping_signal=crate::process_signals::take_close_request();
-        let queue_available = !stopping_signal && !save_import.mutating() && shutdown_after_install.is_none() && closing_after_launch.is_none() && cancel_download.is_none()
+        let queue_available = deletion.is_none() && !stopping_signal && !save_import.mutating() && shutdown_after_install.is_none() && closing_after_launch.is_none() && cancel_download.is_none()
             && login.is_none() && launching.is_none() && vc.is_none() && !components.applying() && !runtime_import.busy()
             && !content.blocks_transfer_start()
             && !offline_check.as_ref().is_some_and(|job| job.changing())
@@ -1462,6 +1483,12 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 }
             }
+        }
+        if deletion.is_some() && method != Some("get-snapshot") {
+            if shutdown_request { shutdown_after_install=Some(id.to_owned()); }
+            else { send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":false,"error":{
+                "code":"PROFILE_BUSY","message":"Wait for file deletion to finish.","retryable":true}}))?; }
+            continue;
         }
         if launching.is_some() && data["auth"]["action"]==crate::core_saved_accounts::READ
             && !matches!(method,Some("get-snapshot"|"shutdown"|"cancel-game")) {
@@ -1989,7 +2016,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
             continue;
         }
         if method == Some(GAME_DELETE_FILES) {
-            let outcome=(||->io::Result<&str>{
+            let outcome=(||->io::Result<game_removal::Deletion>{
                 let args=args.filter(|a|main_request&&a.len()==2).ok_or_else(||invalid("Confirm the reviewed game installation"))?;
                 let game=args[0].as_str().filter(|s|crate::game_shortcuts::valid_id(s))
                     .filter(|s|data["games"].as_array().into_iter().flatten().any(|row|row["id"]==*s))
@@ -2004,17 +2031,10 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     matches!(row["status"].as_str(),Some("running"|"paused"|"queued")) && (row["id"]==game||row["gameId"]==game)) {
                     return Err(invalid("Finish or cancel the pending installation or add-on first"));
                 }
-                game_removal::delete_files(profile,game,review)?;
-                Ok(game)
+                game_removal::Deletion::start(profile,id,game,review,game_removal::Removal::Game)
             })();
             match outcome {
-                Ok(game)=>{
-                    cleanup_game_shortcuts(profile,game);
-                    if let Some(games)=data["games"].as_array_mut() {games.retain(|row|row["id"]!=game);}
-                    if let Some(updates)=data["gameUpdates"].as_object_mut(){updates.remove(game);}
-                    seq+=1;send(json!({"v":wire::VERSION,"kind":"event","seq":seq,"target":"main","name":"snapshot","data":data}))?;
-                    send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":true,"result":{"id":game,"deletedFiles":true}}))?;
-                }
+                Ok(job)=>deletion=Some(job),
                 Err(error)=>send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":false,"error":{"code":"GAME_DELETE_UNAVAILABLE","message":error.to_string(),"retryable":false}}))?,
             }
             continue;
@@ -2428,7 +2448,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                         return Err(invalid("The interrupted download changed. Reopen the confirmation."));
                     }
                     let path=row["destination"].as_str().ok_or_else(||invalid("The saved download has no folder"))?;
-                    game_removal::delete_confirmed_checkpoint(profile,task,Path::new(path),epoch)?;
+                    deletion=Some(game_removal::Deletion::start(profile,id,task,epoch,game_removal::Removal::Checkpoint(path.into()))?);
                     return Ok(None);
                 }
                 let (path,stamp)=game_removal::download_delete_options(profile,task)?;
@@ -2440,17 +2460,12 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 if row["recovered"]!=true && row["queuedRecovery"]!=true {return Err(invalid("The download no longer has a paused checkpoint"));}
                 waiting.cancel_queued_checkpoint(task)?;
-                game_removal::delete_download(profile,task,&stamp)?;
+                deletion=Some(game_removal::Deletion::start(profile,id,task,&stamp,game_removal::Removal::Download)?);
                 Ok(None)
             })();
             match outcome {
                 Ok(Some(job))=>cancel_download=Some(job),
-                Ok(None)=>{
-                    let task=&args.unwrap()[0];let rows=data["downloads"].as_array_mut().ok_or_else(||invalid("Invalid install queue"))?;
-                    rows.retain(|row|row["id"]!=*task);waiting.refresh_checkpoints(profile,rows)?;waiting.project(rows);
-                    seq+=1;send(json!({"v":wire::VERSION,"kind":"event","seq":seq,"target":"main","name":"snapshot","data":data}))?;
-                    send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":true,"result":{"cancelled":true,"keptFiles":false}}))?;
-                }
+                Ok(None)=>(), // The deletion worker owns the response.
                 Err(error)=>send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":false,"error":{"code":"DOWNLOAD_DELETE_UNAVAILABLE","message":error.to_string(),"retryable":false}}))?,
             }
             continue;
