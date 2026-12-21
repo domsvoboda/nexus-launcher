@@ -53,7 +53,18 @@ fn card_row(
     }
 }
 
-fn title_case(status: &str) -> String {
+fn queue_status(t: &crate::i18n::Lang, status: &str) -> String {
+    match status {
+        "queued" => return t.t("ui.queued_661ff40"),
+        "running" => return t.t("downloads.running"),
+        "paused" => return t.t("ui.paused_e159b06"),
+        "failed" => return t.t("downloads.failed"),
+        "cancelled" => return t.t("downloads.cancelled"),
+        "interrupted" => return t.t("native.interrupted_132d124d6b"),
+        "complete" => return t.t("downloads.complete"),
+        _ => (),
+    }
+    // Keep the previous display fallback for unknown status identifiers.
     let mut chars = status.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
@@ -76,8 +87,7 @@ fn queue_cover(ctrl: &mut Controller, task: &snapshot::DownloadVm, games: &[Game
 
 fn preview_state(t: &crate::i18n::Lang, task: &snapshot::DownloadVm) -> String {
     match task.status.as_str() {
-        "queued" => t.t("ui.queued_661ff40"),
-        "paused" => t.t("ui.paused_e159b06"),
+        "queued" | "paused" => queue_status(t, &task.status),
         _ if task.cancelling => t.t("native.cancelling_20d55e8c33"),
         _ if matches!(task.phase.as_str(), "finalizing" | "complete") => t.t("native.installing_8749b1693f"),
         _ => t.t("ui.downloading_37b3455"),
@@ -1660,9 +1670,14 @@ fn paint_queue(ctrl: &mut Controller, ui: &App) {
         let complete = task.status == "complete";
         let progress = if complete { Some(100.0) } else { task.progress };
         let detail = if task.destination.is_empty() {task.product_id.clone()}else{format!("{} · {}", task.product_id, task.destination)};
-        let mut phase = if let Some(error)=&task.error {t.text(error)} else if paused && !task.recovered {
-            t.t("ui.paused_e159b06")
+        let mut phase = if let Some(error)=&task.error {
+            t.download_error(error)
+        } else if paused && !task.recovered {
+            queue_status(&t, &task.status)
         } else { match task.phase.as_str() {
+            "Preparing installation…"=>format!("{}…", t.t("native.preparing_installation_4e05732bf9")),
+            "failed"=>queue_status(&t, "failed"),
+            "downloading" if task.status == "cancelled" => queue_status(&t, &task.status),
             "addon-waiting"=>t.t("native.waiting_to_install_6e22aa4f4b"),
             "addon-preparing"=>t.t("native.preparing_add_on_installation_77b8fbcaaa"),
             "addon-not-started"=>t.t("native.add_on_not_started_select_resume_to_instal_2fd3866d88"),
@@ -1683,7 +1698,7 @@ fn paint_queue(ctrl: &mut Controller, ui: &App) {
                 t.t("message.installation_complete_2cee7aa")
             };
         }
-        else if phase.is_empty() { phase = title_case(&task.status); }
+        else if phase.is_empty() { phase = queue_status(&t, &task.status); }
         if let Some(total) = task.total_bytes.or_else(|| complete.then_some(task.downloaded_bytes).flatten()).filter(|total| *total > 0.0) {
             phase.push_str(&format!(" · {} / {}", snapshot::size_text(task.downloaded_bytes.unwrap_or(0.0)), snapshot::size_text(total)));
         }
@@ -1730,11 +1745,11 @@ fn paint_queue(ctrl: &mut Controller, ui: &App) {
             id: task.id.clone().into(),
             heading: (if task.kind.as_deref() == Some("update") { t.t_values("ui.update_dfb8b4a", &[("game", &task.title)]) } else { task.title.clone() }).into(),
             detail: detail.into(),
-            percent: (if task.recovered { t.text("Interrupted") } else {
+            percent: (if task.recovered { queue_status(&t, "interrupted") } else {
                 match progress {
                     Some(value) => format!("{}%", if complete {100}else{value.round().clamp(0.,99.) as i64}),
                     None if running => t.t("ui.active_9234069"),
-                    None => title_case(&task.status),
+                    None => queue_status(&t, &task.status),
                 }
             }).into(),
             progress: progress.unwrap_or(0.0) as f32,

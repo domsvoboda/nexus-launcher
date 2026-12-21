@@ -253,6 +253,10 @@ pub fn t(language: &str, key: &str, values: &[(&str, &str)]) -> String {
 /// Localizes a launcher-owned English message over IPC. Game titles, chat
 /// text, log lines and protocol values never pass through here.
 pub fn message(language: &str, text: &str) -> String {
+    message_with_templates(language, text, |_| true)
+}
+
+fn message_with_templates(language: &str, text: &str, allow: impl Fn(&Template) -> bool) -> String {
     if text.is_empty() || text.len() > 12_000 || text.contains('\n') || text.contains('\r') {
         return text.to_string();
     }
@@ -263,6 +267,9 @@ pub fn message(language: &str, text: &str) -> String {
     }
     // Capture from the original message so punctuation in parameters survives.
     for template in &catalogs.messages.templates {
+        if !allow(template) {
+            continue;
+        }
         if let Some(found) = template.pattern.captures(text) {
             let pairs: Vec<_> = template.names.iter().enumerate()
                 .map(|(i, name)| (name.as_str(), &found[i + 1]))
@@ -299,6 +306,37 @@ impl Lang {
         t(&self.language, key, values)
     }
 
+    /// Two queue errors wrap another launcher message or an opaque OS error.
+    /// Translate the cause once, without applying unrelated UI templates to paths.
+    pub(crate) fn download_error(&self, value: &str) -> String {
+        let (key, reason) = if let Some(reason) = value.strip_prefix("The download stopped, but file deletion did not finish: ") {
+            ("downloads.delete_failed", reason)
+        } else if let Some(reason) = value.strip_suffix(". Existing game, prefix, saves and partial content were kept.") {
+            ("downloads.content_kept", reason)
+        } else {
+            // Require a literal prefix. Suffix-only templates like "{{game}} artwork"
+            // can otherwise rewrite an opaque OS path. content_kept is handled above.
+            return message_with_templates(&self.language, value, |template| template.specificity.0 > 0);
+        };
+        let translated = if catalogs().messages.exact.contains_key(reason)
+            || reason.starts_with("Deletion was incomplete. ")
+            || reason.starts_with("The download server returned HTTP ")
+            || reason.starts_with("Microsoft content licensing returned a server error (HTTP ")
+            || reason.starts_with("Store content scope too large (")
+        {
+            self.text(reason)
+        } else {
+            reason.to_owned()
+        };
+        // The content wrapper already supplies a period after the cause.
+        let cause = if key == "downloads.content_kept" && translated != reason {
+            translated.strip_suffix('.').unwrap_or(&translated)
+        } else {
+            &translated
+        };
+        self.t_values(key, &[("error", cause)])
+    }
+
     /// `uiText(value)` for launcher-owned English messages over IPC.
     pub fn text(&self, value: &str) -> String {
         message(&self.language, value)
@@ -308,6 +346,26 @@ impl Lang {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_errors_translate_wrappers_and_keep_opaque_parameters() {
+        let pl = Lang::new("pl-PL");
+        for raw in [
+            "EACCES — /fixture/Paused artwork",
+            "/fixture/Queued cover",
+            "EACCES — /fixture/Paused (unavailable)",
+        ] {
+            assert_eq!(pl.download_error(raw), raw);
+        }
+        assert_eq!(pl.text("Example artwork"), "Grafika gry Example");
+        let dlc = "The download server returned HTTP 503. Resume to request a new download link.. Existing game, prefix, saves and partial content were kept.";
+        assert_eq!(Lang::new("en").download_error(dlc), dlc);
+        assert_eq!(pl.download_error(dlc), "Serwer pobierania zwrócił kod HTTP 503. Wznów pobieranie, aby uzyskać nowy link. Zachowano dotychczasową grę, prefiks, zapisy i częściowo pobraną zawartość.");
+        let prefix = "The download stopped, but file deletion did not finish: ";
+        let error = format!("{prefix}Deletion was incomplete. Remaining files are in the original folder. EACCES /tmp/Failed");
+        assert_eq!(pl.download_error(&error), "Pobieranie zatrzymano, ale nie udało się zakończyć usuwania plików: Nie usunięto wszystkich plików. Pozostałe pliki są w pierwotnym folderze. EACCES /tmp/Failed");
+        assert!(pl.download_error(&format!("{prefix}/fixture/Queued artwork")).ends_with("/fixture/Queued artwork"));
+    }
 
     #[test]
     fn english_catalog_is_complete_and_keys_resolve() {

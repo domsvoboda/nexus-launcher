@@ -5597,3 +5597,117 @@ fn release_notes_compiled_settings_route_filters_reader_and_pad_back() {
     assert_eq!(ui.get_page(), "settings");
     assert!(frames.try_recv().is_err(), "reading notes never starts a component operation");
 }
+#[test]
+fn compiled_queue_localizes_status_phase_and_preview_without_touching_data() {
+    use serde_json::json;
+    use slint::Model;
+
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform {
+        window: window.clone(),
+        clock: clock.clone(),
+    }))
+    .unwrap();
+    let ui = crate::generated::App::new().unwrap();
+    window.set_size(PhysicalSize::new(1280, 800));
+    ui.show().unwrap();
+    let mut pixels = vec![Rgb8Pixel::default(); 1280 * 800];
+    let mut c = Controller::new(crate::i18n::Lang::new("en"));
+    c.page = "downloads".into();
+    c.implemented
+        .extend(["start-install", "pause-download", "resume-download"].map(str::to_owned));
+    for lang in ["en", "pl-PL", "en"] {
+        let local = |en: &'static str, pl: &'static str| if lang == "pl-PL" { pl } else { en };
+        let state = json!({
+            "settings":{"interfaceLanguage":lang,"firstRunCompleted":true},
+            "downloads":[
+                {"id":"pending","title":"Failed","productId":"Queued","destination":"/fixture/Paused","status":"queued","phase":"Preparing installation…"},
+                {"id":"waiting","status":"queued"},
+                {"id":"live","status":"running","phase":"downloading","canPause":true,"title":"Interrupted"},
+                {"id":"pause","status":"paused","phase":"downloading","canPause":true},
+                {"id":"recover","status":"paused","recovered":true,"canResumeRecovered":true,"phase":"Paused. Resume to start this waiting installation."},
+                {"id":"failure","status":"failed","phase":"failed"},
+                {"id":"cancel","status":"cancelled","phase":"downloading","progress":42},
+                {"id":"before","status":"cancelled","phase":"Cancelled before downloading. No files were changed."},
+                {"id":"done","status":"completed"}
+            ]
+        });
+        c.apply_snapshot(&ui, &state);
+        clock.set(clock.get() + Duration::from_millis(80));
+        slint::platform::update_timers_and_animations();
+        window.request_redraw();
+        assert!(window.draw_if_needed(|r| {
+            r.render(&mut pixels, 1280);
+        }));
+        let rows = ui.get_queue_rows();
+        let row = |id: &str| rows.iter().find(|r| r.id == id).unwrap();
+        let queued = local("Queued", "W kolejce");
+        assert_eq!(row("pending").heading, "Failed");
+        assert_eq!(row("pending").detail, "Queued · /fixture/Paused");
+        assert_eq!(row("pending").percent, queued);
+        assert_eq!(row("pending").state, "queued");
+        assert_eq!(
+            row("pending").status,
+            local("Preparing installation…", "Przygotowywanie instalacji…")
+        );
+        assert_eq!(row("waiting").status, queued);
+        assert_eq!(
+            row("live").status,
+            local(
+                "Downloading and extracting game files",
+                "Pobieranie i rozpakowywanie plików gry"
+            )
+        );
+        assert_eq!(
+            row("live").pause_label,
+            local("Pause download", "Wstrzymaj pobieranie")
+        );
+        assert_eq!(
+            row("pause").pause_label,
+            local("Resume download", "Wznów pobieranie")
+        );
+        assert_eq!(row("pause").percent, local("Paused", "Wstrzymano"));
+        assert_eq!(row("recover").percent, local("Interrupted", "Przerwano"));
+        assert_eq!(
+            row("recover").status,
+            local(
+                "Paused. Resume to start this waiting installation.",
+                "Wstrzymano. Wznów, aby rozpocząć oczekującą instalację."
+            )
+        );
+        assert_eq!(row("failure").percent, local("Failed", "Niepowodzenie"));
+        assert_eq!(row("failure").status, row("failure").percent);
+        assert_eq!(row("cancel").status, local("Cancelled", "Anulowano"));
+        assert_eq!(row("cancel").percent, "42%");
+        assert_eq!(row("before").percent, row("cancel").status);
+        assert_eq!(
+            row("before").status,
+            local(
+                "Cancelled before downloading. No files were changed.",
+                "Anulowano przed rozpoczęciem pobierania. Nie zmieniono żadnych plików."
+            )
+        );
+        assert_eq!(row("done").percent, "100%");
+        assert_eq!(row("done").state, "complete");
+        assert_eq!(
+            row("done").status,
+            local("Installation complete", "Instalacja zakończona")
+        );
+        assert_eq!(
+            ui.get_queue_title(),
+            local("Downloading (1/5)", "Pobieranie (1/5)")
+        );
+        assert_eq!(ui.get_queue_detail(), "Interrupted");
+        let preview = ui
+            .get_queue_preview_rows()
+            .iter()
+            .find(|r| r.title == "Failed")
+            .unwrap();
+        assert_eq!(preview.marker, queued);
+        assert_eq!(
+            preview.detail,
+            local("Waiting to start", "Oczekiwanie na rozpoczęcie")
+        );
+    }
+}

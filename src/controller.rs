@@ -2824,7 +2824,7 @@ impl Controller {
                 dialog.busy = false;
                 if was_deleting {dialog.danger=None;self.cancel_delete_review=None;}
                 let detail = error.and_then(|data| data.get("message")).and_then(Value::as_str).unwrap_or("Could not cancel this download.");
-                dialog.detail = self.lang.text(detail);
+                dialog.detail = self.lang.download_error(detail);
             }
             self.paint(ui);
             return;
