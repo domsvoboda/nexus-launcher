@@ -8178,3 +8178,54 @@ mod achievements_retry_tests {
  let mut c=Controller::new(Lang::new("en"));c.pending.insert("inventory".into(),"runtime-families".into());c.snapshot=Json::from_value(&json!({"settings":{"runtimeRoot":"/owned/runtimes"},"runtime":{"root":"/owned/runtimes","variants":[]}}));assert!(c.runtime_scan_pending());assert!(!c.runtime_choices_loading());c.snapshot=Json::from_value(&json!({"settings":{"runtimeRoot":"/other/runtimes"},"runtime":{"root":"/owned/runtimes","variants":[]}}));assert!(c.runtime_choices_loading());
  }
 }
+
+#[cfg(test)]
+mod fallback_message_tests {
+    use crate::i18n::Lang;
+
+    #[test]
+    fn controller_fallbacks_resolve_by_exact_english_message() {
+        let en = Lang::new("en");
+        let pl = Lang::new("pl-PL");
+        for (message, expected) in [
+            ("The selected sign-in browser could not be used.", "Nie udało się użyć wybranej przeglądarki do logowania."),
+            ("Could not save the Store region.", "Nie udało się zapisać regionu Sklepu."),
+            ("Could not save setup. Check the games folder and try again.", "Nie udało się zapisać konfiguracji. Sprawdź folder gier i spróbuj ponownie."),
+            ("The folder could not be imported. Check the path and try again.", "Nie udało się zaimportować folderu. Sprawdź ścieżkę i spróbuj ponownie."),
+            ("Published runtime could not be checked.", "Nie udało się sprawdzić opublikowanego środowiska uruchomieniowego."),
+            ("No verified previous runtime is available.", "Brak zweryfikowanej poprzedniej wersji środowiska uruchomieniowego."),
+            ("Runtime cancellation could not be confirmed.", "Nie udało się potwierdzić anulowania operacji środowiska uruchomieniowego."),
+            ("Runtime import did not return a verified result.", "Import środowiska uruchomieniowego nie zwrócił zweryfikowanego wyniku."),
+            ("Runtime folder could not be saved.", "Nie udało się zapisać folderu środowiska uruchomieniowego."),
+            ("The game update check could not finish.", "Nie udało się zakończyć sprawdzania aktualizacji gry."),
+            ("Component update results could not be verified.", "Nie udało się zweryfikować wyników aktualizacji komponentów."),
+            ("Applying game updates is unavailable.", "Instalowanie aktualizacji gry jest niedostępne."),
+            ("The game update could not be prepared.", "Nie udało się przygotować aktualizacji gry."),
+            ("The game update failed.", "Aktualizacja gry nie powiodła się."),
+            ("Could not change the download state.", "Nie udało się zmienić stanu pobierania."),
+            ("The game library could not be changed.", "Nie udało się zmienić biblioteki gier."),
+            ("The installation failed.", "Instalacja nie powiodła się."),
+            ("Store packages could not be resolved. Try again later.", "Nie udało się ustalić pakietów Sklepu. Spróbuj ponownie później."),
+            ("The account library could not be loaded.", "Nie udało się wczytać biblioteki konta."),
+            ("Saved accounts could not be checked.", "Nie udało się sprawdzić zapisanych kont."),
+            ("Saved Xbox players could not be checked.", "Nie udało się sprawdzić zapisanych graczy Xbox."),
+            ("Sign-out could not be verified. Refresh your account status.", "Nie udało się zweryfikować wylogowania. Odśwież status konta."),
+            ("The account operation failed.", "Operacja dotycząca konta nie powiodła się."),
+            ("Steam did not confirm this shortcut.", "Steam nie potwierdził utworzenia tego skrótu."),
+            ("The game shortcut could not be created.", "Nie udało się utworzyć skrótu do gry."),
+            ("The shortcut could not be exported.", "Nie udało się wyeksportować skrótu."),
+            ("Could not confirm removal from the library.", "Nie udało się potwierdzić usunięcia z biblioteki."),
+            ("Could not cancel this download.", "Nie udało się anulować tego pobierania."),
+            ("The game could not be started.", "Nie udało się uruchomić gry."),
+            ("The game settings could not be saved.", "Nie udało się zapisać ustawień gry."),
+            ("Microsoft VC++ preparation did not complete.", "Przygotowanie Microsoft VC++ nie zostało zakończone."),
+            ("The companion reported an error.", "Proces pomocniczy zgłosił błąd."),
+            ("Could not copy launch diagnostics.", "Nie udało się skopiować diagnostyki uruchamiania gry."),
+        ] {
+            assert_eq!(en.text(message), message);
+            assert_eq!(pl.text(message), expected, "{message}");
+        }
+        let unknown = "Unknown companion error (fixture)";
+        assert_eq!(pl.text(unknown), unknown);
+    }
+}
