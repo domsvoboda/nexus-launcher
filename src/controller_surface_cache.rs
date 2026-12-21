@@ -107,10 +107,44 @@ impl Controller {
         let market=SettingsVm::from_json(&self.snapshot).market;
         if crate::core_entitlements::market_code(&market) {Some(market)} else {crate::wire::host_catalog_market()}
     }
+    pub(super) fn invalidate_catalog_language(&mut self) {
+        // Keep wire bookkeeping intact until each old request completes.
+        for (id, method) in &self.pending {
+            if matches!(method.as_str(), "catalog-search" | "catalog-browse") {
+                if let Some(label) = self.pending_labels.get_mut(id) {
+                    if matches!(label.as_str(), "search" | "search-more" | "browse") {
+                        *label = "obsolete-catalog-language".into();
+                    }
+                }
+            }
+        }
+        // Home artwork replies only update entries carrying their request ID.
+        self.home_art.clear();
+        self.home_art_retry_at = None;
+        self.recent_art.clear();
+        self.restore_warm_home();
+        self.global_suggestions = None;
+        self.global_suggest_request = None;
+        self.home_feed_requests = [None, None];
+        self.home_feed_next = [None, None];
+        self.store = StoreState {
+            generation: self.store.generation,
+            selected: self.store.selected.take(),
+            search_query: self.store.search_query.clone(),
+            ..StoreState::default()
+        };
+        self.gamepass = GamepassState::default();
+        self.restore_home_feeds();
+    }
+
+    fn feed_key(&self, market: &str) -> String {
+        format!("{market}:{}", self.lang.code())
+    }
+
     pub(super) fn restore_home_feeds(&mut self) {
         let (Some(profile),Some(market))=(self.local_ui_profile.as_deref(),self.ui_catalog_market()) else{return;};
         let load=|method| {
-            let bytes=crate::surface_cache::read(profile,method,&market,8,FEED_CAP,FEED_TTL)?;
+            let bytes=crate::surface_cache::read(profile,method,&self.feed_key(&market),8,FEED_CAP,FEED_TTL)?;
             public_page(&serde_json::from_slice(&bytes).ok()?,&market).map(|v|Json::from_value(&v))
         };
         let featured=load(FEEDS[0]);let pass=load(FEEDS[1]);
@@ -125,7 +159,7 @@ impl Controller {
             None=>return,
         };
         if let Ok(bytes)=serde_json::to_vec(&payload) {
-            if bytes.len()<=FEED_CAP {let _=crate::surface_cache::write(profile,FEEDS[index],market,8,&bytes);}
+            if bytes.len()<=FEED_CAP {let _=crate::surface_cache::write(profile,FEEDS[index],&self.feed_key(market),8,&bytes);}
         }
     }
 }
@@ -170,6 +204,110 @@ mod tests {
         ] {
             assert!(achievements(&bad).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn catalog_feed_disk_cache_separates_languages() {
+        let (_temp, profile) = crate::surface_cache::test_profile();
+        let mut c = Controller::new(Lang::new("en"));
+        c.set_notification_store(&profile);
+        c.snapshot = Json::from_value(&json!({"settings":{"market":"CZ"}}));
+        c.remember_home_feed(0, "CZ", &json!({"market":"CZ",
+            "products":[{"productId":"AAA000000001","title":"English fixture"}]}));
+        c.lang = Lang::new("pl-PL");
+        c.restore_home_feeds();
+        assert!(c.store.featured.is_none());
+        c.lang = Lang::new("en");
+        c.restore_home_feeds();
+        assert_eq!(c.store.featured.unwrap().items("products")[0].text("title"), Some("English fixture"));
+    }
+
+    #[test]
+    fn home_art_ignores_late_replies_after_language_change() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use std::rc::Rc;
+
+        struct TestPlatform(Rc<MinimalSoftwareWindow>);
+        impl slint::platform::Platform for TestPlatform {
+            fn create_window_adapter(&self) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(TestPlatform(window))).unwrap();
+        let ui = App::new().unwrap();
+        let product = "AAA000000001";
+        let snapshot = |lang: &str| Json::from_value(&json!({
+            "settings": {"interfaceLanguage": lang, "market": "CZ"},
+            "games": [{"id": "fixture", "storeId": product, "title": "Fixture"}]
+        }));
+
+        for method in [crate::core_catalog::ARTWORK, "game-details"] {
+            let (wire, _frames) = Wire::capturing_for_tests();
+            let mut c = Controller::new(Lang::new("en"));
+            c.implemented = vec![method.into()];
+            c.snapshot = snapshot("en");
+            c.refresh_home_art(&ui, &wire);
+            let old = c.home_art[0].request.clone().unwrap();
+            assert_eq!(c.pending[&old], method);
+            c.home_art[0].details = Some(Json::from_value(&json!({"heroUrl": "cached-en"})));
+            c.home_art_retry_at = Some(std::time::Instant::now() + Duration::from_secs(60));
+            c.apply_language();
+            assert_eq!(c.cached_product_art(product, true), Some("cached-en"));
+
+            c.snapshot = snapshot("pl-PL");
+            c.apply_language();
+            assert_eq!(c.lang.code(), "pl-PL");
+            assert!(c.home_art.is_empty() && c.home_art_retry_at.is_none());
+            c.refresh_home_art(&ui, &wire);
+            let current = c.home_art[0].request.clone().unwrap();
+            assert_ne!(old, current);
+
+            let reply = |c: &mut Controller, id: &str, hero: &str| {
+                let row = json!({"productId": product, "heroUrl": hero});
+                let result = if method == crate::core_catalog::ARTWORK {
+                    json!({"products": [row]})
+                } else {
+                    row
+                };
+                assert!(wire.complete_request(id));
+                c.response(&ui, &wire, id, true, &result, None);
+                assert!(!c.pending.contains_key(id) && !c.pending_labels.contains_key(id));
+            };
+            reply(&mut c, &old, "late-en");
+            assert_eq!(c.cached_product_art(product, true), None);
+            assert_eq!(c.home_art[0].request.as_ref(), Some(&current));
+            reply(&mut c, &current, "fresh-pl");
+            assert_eq!(c.cached_product_art(product, true), Some("fresh-pl"));
+        }
+    }
+
+    #[test]
+    fn catalog_language_change_discards_stale_pages_and_cursors() {
+        let mut c = Controller::new(Lang::new("en"));
+        let key = c.feed_key("CZ");
+        c.store.search = Some(Json::from_value(&json!({"cursor":"english"})));
+        c.recent_art.push(RecentArtwork {
+            title_id: 1, market: "CZ".into(), request: Some("art".into()), attempts: 1,
+            retry_at: None, hero: None, product_id: None,
+        });
+        c.store.searching = true;
+        c.store.browse_loading = true;
+        c.home_feed_requests[0] = Some(("en".into(), Some("CZ".into())));
+        for (id, label) in [("s", "search-more"), ("art", "recent-art")] {
+            c.pending.insert(id.into(), "catalog-search".into());
+            c.pending_labels.insert(id.into(), label.into());
+        }
+        c.snapshot = Json::from_value(&json!({"settings":{"interfaceLanguage":"pl-PL"}}));
+        c.apply_language();
+        assert_eq!(c.lang.code(), "pl-PL");
+        assert_ne!(key, c.feed_key("CZ"));
+        assert_ne!(c.feed_key("PL"), c.feed_key("CZ"));
+        assert!(c.store.search.is_none() && !c.store.searching && !c.store.browse_loading);
+        assert!(c.home_feed_requests[0].is_none());
+        assert!(c.recent_art.is_empty());
+        assert_eq!(c.pending_labels["s"], "obsolete-catalog-language");
+        assert_eq!(c.pending_labels["art"], "recent-art");
     }
 
     #[test]

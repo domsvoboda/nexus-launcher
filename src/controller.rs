@@ -50,7 +50,7 @@ fn ui_rects_ready(rects: &[FocusRectDto]) -> bool {
 /// launcher-owned English string).
 fn text_or(lang: &Lang, code: &str, message: &str) -> String {
     if code == "UNSUPPORTED" {
-        return format!("Operation not implemented yet");
+        return lang.t("error.unsupported");
     }
     lang.text(message)
 }
@@ -201,6 +201,26 @@ mod install_flow_tests {
         assert_eq!(ctrl.game_setting_key_for_label("game-locale","not a real choice"),None);
         ctrl.game_settings.as_mut().unwrap().save_request=Some("pending".into());assert_eq!(ctrl.game_setting_key_for_label("game-runtime",&standard[0].1),None);
     }
+    #[test]
+    fn localized_game_runtime_labels_round_trip_without_changing_family_ids() {
+        let mut ctrl = Controller::new(Lang::new("pl-PL"));
+        ctrl.snapshot = snapshot::parse(&json!({"runtime":{"variants":[{"id":"nexus"},{"id":"nexus-cachyos"}]}}));
+        ctrl.game_settings = Some(GameSettingsDraft {
+            title: "Fixture".into(), locale: String::new(), runtime: "nexus".into(), runtime_at_open: "nexus".into(),
+            cloud_saves_disabled: false, cloud_saves_disabled_at_open: false, launch_tools: Default::default(),
+            tools_at_open: Default::default(), package_locales: vec![], locale_request: None, save_request: None,
+        });
+        for (id, label) in [
+            ("default", "Standardowe (domyślne)"),
+            ("nexus", "Standardowe środowisko uruchomieniowe"),
+            ("nexus-cachyos", "Środowisko uruchomieniowe CachyOS"),
+        ] {
+            assert_eq!(ctrl.game_setting_key_for_label("game-runtime", label).as_deref(), Some(id));
+        }
+        assert_eq!(ctrl.component_label("Standard runtime".into()), "Standardowe środowisko uruchomieniowe");
+        assert_eq!(ctrl.component_label("Nexus Backend".into()), "Nexus Backend");
+    }
+
     #[test]
     fn store_access_batches_keep_previous_visible_access_and_reset_on_account_change() {
         let mut ctrl=Controller::new(Lang::new("en"));
@@ -1481,7 +1501,7 @@ impl Controller {
         }
         match self.send(ui,wire,crate::domain::wire::SET_SIGNIN_BROWSER,vec![json!(browser)],"signin-browser") {
             Ok(request)=>self.signin_after_browser=Some((request,args)),
-            Err(reason)=>self.toast(ui,"error",&reason),
+            Err(reason)=>self.toast(ui,"error",&self.lang.text(&reason)),
         }
     }
     fn send_account_action(&mut self, ui: &App, wire: &Wire, method: &str) {
@@ -1492,7 +1512,7 @@ impl Controller {
         }
         if method == "account-refresh" { self.check_local_provider(ui, wire); }
         if let Err(error) = self.send(ui, wire, method, Vec::new(), method) {
-            self.toast(ui, "error", &error);
+            self.toast(ui, "error", &self.lang.text(&error));
         }
         self.paint(ui);
     }
@@ -1574,7 +1594,7 @@ impl Controller {
         // request must reach it and any error comes back typed and truthful.
         if !self.implemented.is_empty() && !self.implemented(method) {
             let message = format!("Operation not implemented yet: {method}");
-            self.toast(ui, "error", &message);
+            self.toast(ui, "error", &self.lang.text(&message));
             return Err(message);
         }
         let id = wire.allocate();
@@ -1683,7 +1703,7 @@ impl Controller {
         if !self.can_install_runtime_release(family) {return;}
         let Some((view, args)) = self.runtime_install_request(family) else {return;};
         if view.text("planId").is_some() {
-            let name = self.lang.text(if family=="nexus" {"Standard Runtime"} else {"CachyOS Runtime"});
+            let name = snapshot::game_runtime_label(family, &self.lang);
             let version = view.child("available").and_then(|available| available.text("version"));
             let version_line = match (view.text("currentVersion"), version) {
                 (Some(current), Some(target)) => format!("{name}: {current} → {target}"),
@@ -1835,6 +1855,7 @@ impl Controller {
     pub fn response(&mut self, ui: &App, wire: &Wire, id: &str, ok: bool, result: &Value, error: Option<&Value>) {
         let method = self.pending.remove(id).unwrap_or_default();
         let label = self.pending_labels.remove(id).unwrap_or_default();
+        if label == "obsolete-catalog-language" { return; }
         if label=="startup-components" {self.paint(ui);return;}
         if matches!(label.as_str(), overlay_controller::GUIDE_RELATIONSHIP_READ | overlay_controller::GUIDE_RELATIONSHIP_WRITE) {self.guide_relationship_reply(ui,wire,&label,id,ok,result);return;}
         if label == overlay_controller::DIRECTORY_REPLY {self.guide_directory_reply(id,ok,result);return;}
@@ -1951,7 +1972,7 @@ impl Controller {
             let Some((_,args))=self.signin_after_browser.take().filter(|(request,_)|request==id) else {return;};
             if ok && self.current_signin_scope(&args) {
                 let purpose=if matches!(args.first(),Some(Value::Bool(true))) {"login-player"}else{"login"};
-                if let Err(reason)=self.send(ui,wire,"login",args,purpose) {self.toast(ui,"error",&reason);}
+                if let Err(reason)=self.send(ui,wire,"login",args,purpose) {self.toast(ui,"error",&self.lang.text(&reason));}
             } else if ok {
                 self.toast(ui,"error",&self.lang.text("The active accounts changed before player sign-in."));
             } else {
@@ -2065,7 +2086,7 @@ impl Controller {
             if !self.dialog.as_ref().is_some_and(|d|d.kind=="parity-review"&&d.target==id){return;}
             self.dialog=None;
             if ok && result["family"]==label && result["review"].as_str().is_some_and(|s|crate::core_backend_release::hex(s,64)) {
-                let name=if label=="nexus"{"Standard"}else{"CachyOS"};
+                let name=snapshot::game_runtime_label(&label, &self.lang);
                 let build=|k:&str|result[k].as_str().filter(|s|crate::core_backend_release::hex(s,64)).map(|s|&s[..12]).unwrap_or("?");
                 let explanation=self.lang.t("native.only_this_runtime_family_changes_games_sav_1a9368b6af");
                 self.dialog=Some(DialogState{kind:"runtime-rollback-confirm".into(),target:json!([label,result["review"]]).to_string(),title:self.lang.t("native.return_to_the_previous_runtime_bda20d346e"),detail:format!("{name}: {} → {}\n\n{explanation}",build("current"),build("previous")),cancel:self.lang.t("ui.cancel_19766ed"),confirm:Some(self.lang.t("native.roll_back_931f703d15")),danger:None,busy:false});
@@ -2150,6 +2171,7 @@ impl Controller {
                 if let Some((item, name, committed)) = plan.filter(|plan|plan.text("scope")!=Some("backend") || !snapshot::component_plan_expired(plan))
                     .and_then(|plan| Self::retry_component(plan, result)) {
                     let action = self.lang.text(if committed { "Verify activation" } else { "Retry component" });
+                    let name = self.component_label(name);
                     detail = format!("{action}: {name}\n\n{detail}");
                     self.component_update_retry = Some(item);
                     confirm = Some(action);
@@ -2916,7 +2938,7 @@ impl Controller {
             let code = error.and_then(|value| value.get("code")).and_then(Value::as_str).unwrap_or("ERROR");
             let message = error.and_then(|value| value.get("message")).and_then(Value::as_str).unwrap_or("The companion reported an error.");
             let truth = match code {
-                "UNSUPPORTED" => format!("Operation not implemented yet: {method}"),
+                "UNSUPPORTED" => self.lang.t_values("error.unsupported_method", &[("method", &method)]),
                 _ => self.lang.text(message),
             };
             match method.as_str() {
@@ -3442,7 +3464,10 @@ impl Controller {
         let settings = SettingsVm::from_json(&self.snapshot);
         self.language_preference = settings.interface_language.clone();
         let resolved = crate::i18n::resolve_local(Some(&settings.interface_language));
-        self.lang = Lang::new(&resolved);
+        if resolved != self.lang.code() {
+            self.lang = Lang::new(&resolved);
+            self.invalidate_catalog_language();
+        }
     }
 
     // ----------------------------------------------------------------- intents
@@ -4370,7 +4395,7 @@ impl Controller {
             }
             "library-stop-updates" if ready && self.can_stop_game_update_check() => {
                 if let Err(error) = self.send(ui, wire, "stop-game-update-check", Vec::new(), "stop-updates") {
-                    self.toast(ui, "error", &error);
+                    self.toast(ui, "error", &self.lang.text(&error));
                 }
                 self.paint(ui);
             }
@@ -4422,6 +4447,14 @@ impl Controller {
             && self.dialog.is_none() && self.picker.is_none()
     }
 
+    fn component_label(&self, label: String) -> String {
+        match label.as_str() {
+            "Standard runtime" => self.lang.t("runtime.standard_title"),
+            "CachyOS runtime" => self.lang.t("runtime.cachyos_title"),
+            _ => label,
+        }
+    }
+
     fn show_component_plan(&mut self, ui:&App, plan:Json) {
         if self.page!="settings" || self.dialog.is_some() || self.picker.is_some() {return;}
         let applicable = self.can_apply_component_plan(&plan);
@@ -4444,6 +4477,7 @@ impl Controller {
                 (_, Some(target)) => format!(" ({target})"),
                 _ => String::new(),
             };
+            let label = self.component_label(label);
             lines.push(format!("{label}: {status}{versions}"));
         }
         if lines.is_empty() { lines.push(self.lang.text("No component update results are available.")); }
@@ -4574,6 +4608,7 @@ impl Controller {
                 Some("committed-needs-attention") => self.lang.text("Applied, needs attention"),
                 _ => self.lang.text("Result could not be verified"),
             };
+            let label = self.component_label(label);
             let mut line = format!("{label}: {outcome}");
             if let Some(message) = item.text("message") {
                 let message: String = message.chars().filter(|ch| !ch.is_control()).take(320).collect();
@@ -4607,7 +4642,7 @@ impl Controller {
             status.child("backend").filter(|b|b.child("plan").and_then(|p|p.text("id"))==Some(plan_id))?
         };
         let phase: String = section.text("phase")?.chars().filter(|ch| !ch.is_control()).take(112).collect();
-        (!phase.is_empty()).then_some(phase)
+        (!phase.is_empty()).then(|| self.component_label(phase))
     }
 
     pub(crate) fn parallel_draft(&self) -> Option<i64> {
@@ -4942,7 +4977,7 @@ impl Controller {
             } else { None };
             if let Some((method, arg)) = request {
                 if let Err(error) = self.send(ui, wire, method, vec![arg], "library-filters") {
-                    self.toast(ui, "error", &error);
+                    self.toast(ui, "error", &self.lang.text(&error));
                 }
             }
         }
@@ -7169,7 +7204,7 @@ impl Controller {
                 let current=captured.as_ref().and_then(|args|args.first()).and_then(Value::as_str)
                     .and_then(|target|self.saved_player_args(method,target));
                 if let Some(args)=current.filter(|args|Some(args)==captured.as_ref()) {
-                    if let Err(message)=self.send(ui,wire,method,args,method) {self.toast(ui,"error",&message);}
+                    if let Err(message)=self.send(ui,wire,method,args,method) {self.toast(ui,"error",&self.lang.text(&message));}
                 } else {self.toast(ui,"error",&self.lang.t("native.the_player_list_changed_check_it_again_97d922d1ab"));}
                 self.paint(ui);
             }
@@ -7595,9 +7630,9 @@ impl Controller {
     pub(crate) fn game_runtime_options(&self)->Vec<(String,String,bool)>{
         let Some(draft)=self.game_settings.as_ref()else{return Vec::new()};
         if self.game_runtime_uses_import_origin() { return Vec::new(); }
-        let mut options=vec![("default".into(),self.lang.t("runtime.family_standard_default"),draft.runtime=="default")];
-        if snapshot::runtime_family_installed(&self.snapshot,"nexus-cachyos"){options.push(("nexus-cachyos".into(),"CachyOS".into(),draft.runtime=="nexus-cachyos"));}
-        if draft.runtime=="nexus"&&snapshot::runtime_family_installed(&self.snapshot,"nexus"){options.push(("nexus".into(),"Standard".into(),true));}options
+        let mut options=vec![("default".into(),snapshot::game_runtime_label("default", &self.lang),draft.runtime=="default")];
+        if snapshot::runtime_family_installed(&self.snapshot,"nexus-cachyos"){options.push(("nexus-cachyos".into(),snapshot::game_runtime_label("nexus-cachyos", &self.lang),draft.runtime=="nexus-cachyos"));}
+        if draft.runtime=="nexus"&&snapshot::runtime_family_installed(&self.snapshot,"nexus"){options.push(("nexus".into(),snapshot::game_runtime_label("nexus", &self.lang),true));}options
     }
     fn game_setting_key_for_label(&self,kind:&str,label:&str)->Option<String>{
         if self.game_settings.as_ref().is_none_or(|draft|draft.save_request.is_some()||kind=="game-locale"&&draft.locale_loading())||kind=="game-runtime"&&self.runtime_choices_loading(){return None;}
@@ -7735,7 +7770,7 @@ impl Controller {
             match outcome{
                 Outcome::Selected(path) if connected&&self.companion_note.is_empty()=>{
                     if family=="root"{match self.send(ui,wire,"update-settings",vec![json!({"runtimeRoot":path})],"runtime-root"){Ok(request)=>{if let Some(d)=self.dialog.as_mut(){d.kind="runtime-root-saving".into();d.target=request;d.detail=self.lang.text("Saving the selected runtime folder. No runtime has been installed.");}},Err(e)=>{self.dialog=None;self.toast(ui,"error",&self.lang.text(&e));}}}
-                    else if let Some(root)=root{self.runtime_import_choice=Some((family.clone(),path.clone(),root));self.dialog=Some(DialogState{kind:"runtime-import-confirm".into(),target:family.clone(),title:self.lang.text("Import local runtime"),detail:format!("{}\n\n{}\n\n{}",if family=="nexus-cachyos"{"CachyOS"}else{"Standard"},path,self.lang.text("Only a local diagnostic, non-promotable build output is accepted. This explicitly selects a verified release for this family, not another family. Games, prefixes, saves and global runtime selection stay in place.")),cancel:self.lang.t("ui.cancel_19766ed"),confirm:Some(self.lang.text("Import")),danger:None,busy:false});}
+                    else if let Some(root)=root{self.runtime_import_choice=Some((family.clone(),path.clone(),root));self.dialog=Some(DialogState{kind:"runtime-import-confirm".into(),target:family.clone(),title:self.lang.text("Import local runtime"),detail:format!("{}\n\n{}\n\n{}",snapshot::game_runtime_label(&family, &self.lang),path,self.lang.text("Only a local diagnostic, non-promotable build output is accepted. This explicitly selects a verified release for this family, not another family. Games, prefixes, saves and global runtime selection stay in place.")),cancel:self.lang.t("ui.cancel_19766ed"),confirm:Some(self.lang.text("Import")),danger:None,busy:false});}
                 },Outcome::Cancelled=>self.dialog=None,Outcome::NoSelection=>{self.dialog=None;self.toast(ui,"info",&self.lang.text("No runtime folder was selected."));},Outcome::Failed(e)=>{self.dialog=None;self.toast(ui,"error",&self.lang.text(&e));},Outcome::Selected(_)=>{self.dialog=None;self.toast(ui,"error",&self.lang.text("The launcher companion is not connected."));}
             }self.paint(ui);return;
         }

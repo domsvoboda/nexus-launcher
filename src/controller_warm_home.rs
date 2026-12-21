@@ -26,7 +26,7 @@ impl Controller {
         let Some(profile)=self.local_ui_profile.as_deref() else{return;};
         let Some(owner)=Self::home_history_owner(&self.snapshot) else{return;};
         let market=SettingsVm::from_json(&self.snapshot).market;
-        let key=json!([owner,market]).to_string();
+        let key=json!([owner,market,self.lang.code()]).to_string();
         let Some(value)=read(profile,&key) else {return;};
         if self.home_history.is_none() {
             self.home_history=Some((owner,Json::from_value(&json!(project(&value["history"])))));
@@ -51,7 +51,7 @@ impl Controller {
         let Some((owner,history))=self.home_history.as_ref() else{return;};
         if Self::home_history_owner(&self.snapshot).as_ref()!=Some(owner){return;}
         let market=SettingsVm::from_json(&self.snapshot).market;
-        let key=json!([owner,market]).to_string();
+        let key=json!([owner,market,self.lang.code()]).to_string();
         let rows:Vec<_>=history.items("").iter().take(100).map(|row|json!({"titleId":row.text("titleId"),"name":row.text("name"),
             "lastPlayed":row.text("lastPlayed"),"imageUrl":row.text("imageUrl")})).collect();
         let art:Vec<_>=self.recent_art.iter().filter(|row|row.market==market).filter_map(|row| {

@@ -16,6 +16,23 @@ fn component(lang: &Lang, source: Source) -> String {
     }
 }
 
+fn release_date(date: &chrono::DateTime<chrono::FixedOffset>, lang: &Lang) -> String {
+    let pattern = match lang.code() {
+        "pl-PL" => "%d.%m.%Y",
+        "cs" => "%-d. %-m. %Y",
+        _ => "%b %-d, %Y",
+    };
+    date.format(pattern).to_string()
+}
+
+#[test]
+fn release_date_keeps_original_offset() {
+    let date = chrono::DateTime::parse_from_rfc3339("2026-02-01T00:01:00+09:00").unwrap();
+    assert_eq!(release_date(&date, &Lang::new("pl-PL")), "01.02.2026");
+    assert_eq!(release_date(&date, &Lang::new("en")), "Feb 1, 2026");
+    assert_eq!(release_date(&date, &Lang::new("cs")), "1. 2. 2026");
+}
+
 fn installed(
     release: &Release,
     snapshot: &Json,
@@ -82,13 +99,7 @@ pub(crate) fn paint(ctrl: &Controller, ui: &App) {
             (String::new(), false)
         }
     };
-    let date = |entry: &Release| {
-        if lang.code() == "cs" {
-            entry.date.format("%-d. %-m. %Y").to_string()
-        } else {
-            entry.date.format("%b %-d, %Y").to_string()
-        }
-    };
+    let date = |entry: &Release| release_date(&entry.date, lang);
     let title = |entry: &Release| format!("{} {}", component(lang, entry.source), entry.version);
     let previous = ui.get_release_notes();
     let rows = sync_control_rows(

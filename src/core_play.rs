@@ -230,6 +230,35 @@ fn readiness_explains_bad_preferences_and_missing_game_without_starting() {
 }
 #[cfg(test)]
 #[test]
+fn readiness_reasons_translate_at_display_time() {
+    let en = crate::i18n::Lang::new("en");
+    let pl = crate::i18n::Lang::new("pl-PL");
+    for (reason, expected) in [
+        ("Review the saved game language and launch options.", "Sprawdź zapisane ustawienia języka gry i opcje uruchamiania."),
+        ("The game installation folder could not be verified.", "Nie udało się zweryfikować folderu instalacyjnego gry."),
+        ("A selected launch tool is not ready. Review this game’s launch tools.", "Jedno z wybranych narzędzi do uruchamiania gry nie jest gotowe. Sprawdź narzędzia uruchamiania tej gry."),
+        ("Choose a Store market in Settings.", "Wybierz region Sklepu w ustawieniach."),
+        ("The Store account could not be verified. Refresh its status in Settings.", "Nie udało się zweryfikować konta Sklepu. Odśwież jego status w ustawieniach."),
+        ("The local account owner could not be verified.", "Nie udało się zweryfikować właściciela lokalnego konta."),
+        ("Sign in to the Store account in Settings before playing.", "Przed rozpoczęciem gry zaloguj się na konto Sklepu w ustawieniach."),
+        ("The launcher could not read the saved game configuration.", "Launcher nie mógł odczytać zapisanej konfiguracji gry."),
+        ("Choose the runtime folder in Settings.", "Wybierz folder środowiska uruchomieniowego w ustawieniach."),
+        ("The game’s saved Proton prefix folder could not be verified.", "Nie udało się zweryfikować zapisanego folderu prefiksu Proton tej gry."),
+        ("Install Standard in Settings. CachyOS is not the default runtime.", "Zainstaluj Standard w ustawieniach. CachyOS nie jest domyślnym środowiskiem uruchomieniowym."),
+        ("The selected runtime or its Proton prefix could not be verified. Check Game runtimes and the game’s runtime selection.", "Nie udało się zweryfikować wybranego środowiska uruchomieniowego lub jego prefiksu Proton. Sprawdź sekcję „Środowisko uruchomieniowe Nexus” w ustawieniach oraz środowisko uruchomieniowe wybrane dla tej gry."),
+        ("The game’s Microsoft VC++ prerequisite could not be verified. Review the game’s launch settings.", "Nie udało się zweryfikować wymaganego przez grę składnika Microsoft VC++. Sprawdź ustawienia uruchamiania gry."),
+        ("The desktop home folder is unavailable.", "Katalog domowy użytkownika sesji graficznej jest niedostępny."),
+        ("The desktop home folder could not be verified.", "Nie udało się zweryfikować katalogu domowego użytkownika sesji graficznej."),
+        ("The desktop display is unavailable.", "Wyświetlacz sesji graficznej jest niedostępny."),
+    ] {
+        assert_eq!(en.text(reason), reason);
+        assert_eq!(pl.text(reason), expected, "{reason}");
+    }
+    assert!(pl.t("readiness.runtime_selection").contains(&pl.t("ui.nexus_runtime_9578a00")));
+}
+
+#[cfg(test)]
+#[test]
 fn cloud_save_policy_fails_closed_on_a_runtime_without_the_disable_capability() {
     use sha2::{Digest, Sha256};
     // The policy reads only the runtime's exact captured manifest and patch

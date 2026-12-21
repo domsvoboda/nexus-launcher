@@ -41,7 +41,7 @@ pub struct Catalogs {
 
 struct MessageIndex {
     exact: BTreeMap<String, String>,
-    templates: Vec<(String, Vec<String>, String)>,
+    templates: Vec<Template>,
 }
 
 static CATALOGS: OnceLock<Catalogs> = OnceLock::new();
@@ -58,15 +58,40 @@ fn parse(text: &str) -> BTreeMap<String, String> {
     out
 }
 
-fn escape(pattern: &str) -> String {
-    let mut out = String::new();
-    for ch in pattern.chars() {
-        if ".*+?()[]{}|^$\\".contains(ch) {
-            out.push('\\');
+struct Template {
+    key: String,
+    names: Vec<String>,
+    pattern: regex::Regex,
+    specificity: (usize, usize),
+}
+
+impl Template {
+    fn new(key: &str, text: &str) -> Option<Self> {
+        let mut pattern = String::from(r"\A");
+        let mut names = Vec::new();
+        let mut rest = text;
+        let mut literal_len = 0;
+        while let Some((literal, after)) = rest.split_once("{{") {
+            let (name, tail) = after.split_once("}}")?;
+            if name.is_empty() || name.contains('{') {
+                return None;
+            }
+            names.push(name.to_owned());
+            literal_len += literal.len();
+            pattern.push_str(&regex::escape(literal));
+            pattern.push_str("(.+?)");
+            rest = tail;
         }
-        out.push(ch);
+        literal_len += rest.len();
+        pattern.push_str(&regex::escape(rest));
+        pattern.push_str(r"\z");
+        Some(Self {
+            key: key.to_owned(),
+            names,
+            pattern: regex::Regex::new(&pattern).ok()?,
+            specificity: (text.find("{{")?, literal_len),
+        })
     }
-    out
 }
 
 fn catalogs() -> &'static Catalogs {
@@ -80,32 +105,16 @@ fn catalogs() -> &'static Catalogs {
         let mut templates = Vec::new();
         for (key, text) in &english {
             if text.contains("{{") {
-                let mut names = Vec::new();
-                let mut built = String::new();
-                let mut rest = text.as_str();
-                while let Some(start) = rest.find("{{") {
-                    let head = &rest[..start];
-                    let literal = head.replace('\u{2014}', ",");
-                    built.push_str(&escape(&literal));
-                    let after = &rest[start + 2..];
-                    let Some(end) = after.find("}}") else {
-                        built.push_str(&escape(&rest[start..]));
-                        rest = "";
-                        break;
-                    };
-                    let name = after[..end].to_string();
-                    names.push(name);
-                    built.push_str("(.+?)");
-                    rest = &after[end + 2..];
+                if let Some(template) = Template::new(key, text) {
+                    templates.push(template);
                 }
-                if !rest.is_empty() {
-                    built.push_str(&escape(&rest.replace('\u{2014}', ",")));
-                }
-                templates.push((key.clone(), names, built));
             } else {
                 exact.entry(text.replace('\u{2014}', ",")).or_insert_with(|| key.clone());
             }
         }
+        // A fixed prefix wins over a generic suffix matching part of a parameter.
+        // Prefer "… {{remaining}} of {{max}}" over the shorter "… {{remaining}}".
+        templates.sort_by_key(|item| std::cmp::Reverse(item.specificity));
         Catalogs { by_language, messages: MessageIndex { exact, templates } }
     })
 }
@@ -224,10 +233,20 @@ pub fn t(language: &str, key: &str, values: &[(&str, &str)]) -> String {
     if values.is_empty() {
         return text;
     }
-    let mut out = text;
-    for (name, value) in values {
-        out = out.replace(&format!("{{{{{name}}}}}"), value);
+    // Insert values once. A parameter can itself contain a literal "{{name}}".
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    while let Some((head, after)) = rest.split_once("{{") {
+        let Some((name, tail)) = after.split_once("}}") else { break };
+        out.push_str(head);
+        if let Some((_, value)) = values.iter().find(|(key, _)| *key == name) {
+            out.push_str(value);
+        } else {
+            out.push_str(&rest[head.len()..rest.len() - tail.len()]);
+        }
+        rest = tail;
     }
+    out.push_str(rest);
     out
 }
 
@@ -242,53 +261,16 @@ pub fn message(language: &str, text: &str) -> String {
     if let Some(key) = catalogs.messages.exact.get(&normalized) {
         return t(language, key, &[]);
     }
-    for (key, names, pattern) in &catalogs.messages.templates {
-        if let Some(values) = capture(pattern, &normalized) {
-            if values.len() != names.len() {
-                continue;
-            }
-            let pairs: Vec<(&str, &str)> = names.iter().map(String::as_str).zip(values.iter().map(String::as_str)).collect();
-            return t(language, key, &pairs);
+    // Capture from the original message so punctuation in parameters survives.
+    for template in &catalogs.messages.templates {
+        if let Some(found) = template.pattern.captures(text) {
+            let pairs: Vec<_> = template.names.iter().enumerate()
+                .map(|(i, name)| (name.as_str(), &found[i + 1]))
+                .collect();
+            return t(language, &template.key, &pairs);
         }
     }
     text.to_string()
-}
-
-/// Anchored placeholder matcher: literal runs must match exactly and a `(.+?)`
-/// group matches at least one character (regex `.+?` semantics for a whole
-/// string match).
-fn capture(pattern: &str, text: &str) -> Option<Vec<String>> {
-    let mut literals = Vec::new();
-    let mut current = String::new();
-    let mut rest = pattern;
-    while let Some(index) = rest.find("(.+?)") {
-        current.push_str(&rest[..index]);
-        literals.push(std::mem::take(&mut current));
-        rest = &rest[index + 5..];
-    }
-    current.push_str(rest);
-    literals.push(current);
-    let mut out = Vec::new();
-    let mut cursor = text;
-    for (index, literal) in literals.iter().enumerate() {
-        if index == literals.len() - 1 {
-            if cursor == literal {
-                return Some(out);
-            }
-            return None;
-        }
-        let gap = if literal.is_empty() {
-            cursor.chars().next()?.len_utf8()
-        } else {
-            cursor.find(literal.as_str())?
-        };
-        if gap == 0 {
-            return None;
-        }
-        out.push(cursor[..gap].to_string());
-        cursor = &cursor[gap + literal.len()..];
-    }
-    None
 }
 
 /// Per-render handle: one language for catalog lookups and message
@@ -384,12 +366,70 @@ mod tests {
     }
 
     #[test]
-    fn empty_literal_consumes_one_unicode_character_or_rejects_empty_input() {
-        for character in ["A", "é", "导", "🎮"] {
-            assert_eq!(capture("(.+?)", character), Some(vec![character.to_string()]));
+    fn template_literals_and_unicode_are_anchored() {
+        let single = Template::new("single", "{{value}}").unwrap();
+        for character in ["A", "é", "导", "🎮", "Łódź 🎮"] {
+            assert_eq!(&single.pattern.captures(character).unwrap()[1], character);
         }
-        assert_eq!(capture("(.+?)", ""), None);
-        assert_eq!(capture("(.+?)(.+?)", "导"), None);
+        assert!(!single.pattern.is_match(""));
+        let pair = Template::new("pair", r"[VC++] ({{a}}{{b}}) $.*?\").unwrap();
+        let values = pair.pattern.captures(r"[VC++] (导🎮) $.*?\").unwrap();
+        assert_eq!((&values[1], &values[2]), ("导", "🎮"));
+        for bad in [r"[VC++] (导) $.*?\", r"x[VC++] (ab) $.*?\", r"[VC++] (ab) $.*?\x"] {
+            assert!(!pair.pattern.is_match(bad));
+        }
+        assert!(Template::new("bad", "Missing {{end").is_none());
+        assert!(Template::new("bad", "{{}}").is_none());
+    }
+
+    #[test]
+    fn every_english_template_captures_its_own_parameters() {
+        for (key, text) in &catalogs().by_language["en"] {
+            if !text.contains("{{") {
+                continue;
+            }
+            let template = catalogs().messages.templates.iter().find(|item| &item.key == key).unwrap();
+            let args: Vec<_> = template.names.iter().map(|name| (name.as_str(), name.as_str())).collect();
+            let sample = t("en", key, &args);
+            let captures = template.pattern.captures(&sample).unwrap();
+            for (i, name) in template.names.iter().enumerate() {
+                assert_eq!(&captures[i + 1], name, "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn catalog_templates_preserve_arguments_and_fallback() {
+        let pl = Lang::new("pl-PL");
+        assert_eq!(pl.text("Changes left in this 30-day period: 2 of 5."),
+            "Pozostałe zmiany w tym okresie 30-dniowym: 2 z 5.");
+        assert_eq!(pl.text("Łódź 🎮 artwork"), "Grafika gry Łódź 🎮");
+        assert_eq!(pl.t_values("downloads.current", &[("state", "{{total}}"), ("current", "2"), ("total", "5")]),
+            "{{total}} (2/5)");
+        for message in ["Unknown fixture 🦀", "Companion channel fault: ", "Companion channel fault: x\ny",
+            "The private companion failed (exit code 5)!", "XThe private companion failed (exit code 5)."] {
+            assert_eq!(pl.text(message), message);
+        }
+        assert_eq!(pl.text(&"x".repeat(12001)), "x".repeat(12001));
+    }
+
+    #[test]
+    fn companion_messages_translate_without_rewriting_parameters() {
+        for (en, pl) in [
+            ("Operation not implemented yet", "Operacja nie jest jeszcze obsługiwana"),
+            ("Operation not implemented yet: a-b", "Operacja nie jest jeszcze obsługiwana: a-b"),
+            ("Unknown launcher channel A.b", "Nieznany kanał launchera: A.b"),
+            ("Companion handshake rejected: Ż—🎮", "Odrzucono uzgadnianie połączenia z procesem pomocniczym: Ż—🎮"),
+            ("The private companion exited.", "Proces pomocniczy zakończył działanie."),
+            ("The private companion failed (exit code -9).", "Proces pomocniczy zakończył się błędem (kod wyjścia: -9)."),
+            ("Companion channel fault: Fixture has finished downloading.",
+             "Błąd kanału procesu pomocniczego: Fixture has finished downloading."),
+            ("Companion channel fault: x (5).", "Błąd kanału procesu pomocniczego: x (5)."),
+        ] {
+            assert_eq!(message("en", en), en);
+            assert_eq!(message("xx-YY", en), en);
+            assert_eq!(message("pl-PL", en), pl);
+        }
     }
 
     #[test]

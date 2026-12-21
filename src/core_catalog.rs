@@ -90,7 +90,30 @@ fn title_art_id(selector: &Value) -> Option<&str> {
         && id.bytes().all(|part| part.is_ascii_digit()) && id.parse::<u32>().is_ok()).then_some(id)
 }
 
-fn collection(name: &str, market: &str, page: u32) -> io::Result<Value> {
+// Use the same supported UI locale and ordered fallback as game details.
+struct StoreLocale {
+    languages: String,
+}
+
+impl StoreLocale {
+    fn new(interface_language: Option<&str>) -> Self {
+        let language = crate::i18n::resolve_core(interface_language);
+        Self { languages: crate::core_library::detail_languages(&language) }
+    }
+
+    fn search_params<'a>(&'a self, market: &'a str) -> [(&'static str, &'a str); 2] {
+        let primary = self.languages.split(',').next().unwrap_or_default();
+        [("gl", market), ("hl", primary)]
+    }
+
+    fn lookup_params<'a>(&'a self, market: &'a str, id: &'a str) -> [(&'static str, &'a str); 5] {
+        [("alternateId", "XboxTitleID"), ("value", id), ("market", market),
+         ("languages", &self.languages), ("fieldsTemplate", "Details")]
+    }
+}
+
+fn collection(name: &str, market: &str, page: u32, locale: &StoreLocale) -> io::Result<Value> {
+    let [gl, hl] = locale.search_params(market);
     fetch(
         "https://apps.microsoft.com/api/Reco/GetComputedProductsList",
         &[
@@ -99,8 +122,7 @@ fn collection(name: &str, market: &str, page: u32) -> io::Result<Value> {
             ("noItems", "12"),
             ("filteredCategories", "AllProducts"),
             ("mediaType", "Games"),
-            ("gl", market),
-            ("hl", "en-us"),
+            gl, hl,
             ("exp", "0"),
         ],
     )
@@ -153,7 +175,7 @@ fn text(value: &Value, limit: usize) -> Option<String> {
     }
     Some(value.to_owned())
 }
-fn normalized(search: &[Value], market: &str, featured: bool) -> io::Result<Vec<Value>> {
+fn normalized(search: &[Value], market: &str, featured: bool, locale: &StoreLocale) -> io::Result<Vec<Value>> {
     if search.len() > 120 {
         return Err(unavailable());
     }
@@ -174,7 +196,7 @@ fn normalized(search: &[Value], market: &str, featured: bool) -> io::Result<Vec<
     let mut cards = Vec::new();
     for chunk in ids.chunks(60) {
         let ids: Vec<_> = chunk.iter().map(String::as_str).collect();
-        cards.extend(crate::core_library::resolved_metadata(&ids, market)?);
+        cards.extend(crate::core_library::resolved_metadata_mode(&ids, market, &locale.languages, false)?);
     }
     if !ids.is_empty() && cards.is_empty() {
         return Err(unavailable());
@@ -279,10 +301,10 @@ fn result(query: &str, market: &str, mut products: Vec<Value>, cursor: Option<St
     }
     json!({"query":query,"market":market,"products":products,"hasMore":cursor.is_some(),"cursor":cursor,"fetchedAt":chrono::DateTime::<chrono::Utc>::from(SystemTime::now()).to_rfc3339(),"source":"Microsoft Store"})
 }
-fn featured(market: &str) -> io::Result<Value> {
+fn featured(market: &str, locale: &StoreLocale) -> io::Result<Value> {
     let (trending,first_paid)=std::thread::scope(|scope| {
-        let trending=scope.spawn(||collection("TopTrending",market,1));
-        let paid=collection("TopPaid",market,1);
+        let trending=scope.spawn(||collection("TopTrending",market,1,locale));
+        let paid=collection("TopPaid",market,1,locale);
         (trending.join().unwrap_or_else(|_|Err(unavailable())),paid)
     });
     let mut first_paid=Some(first_paid);
@@ -297,7 +319,7 @@ fn featured(market: &str) -> io::Result<Value> {
         let Some(page) = next else {
             break;
         };
-        let Ok(payload) = first_paid.take().unwrap_or_else(||collection("TopPaid", market, page)) else {
+        let Ok(payload) = first_paid.take().unwrap_or_else(||collection("TopPaid", market, page, locale)) else {
             break;
         };
         loaded = true;
@@ -308,17 +330,17 @@ fn featured(market: &str) -> io::Result<Value> {
     if !loaded {
         return Err(unavailable());
     }
-    let mut products = normalized(&all, market, true)?;
+    let mut products = normalized(&all, market, true, locale)?;
     while products.len() < 3 && pages < 5 {
         let Some(page) = next else {
             break;
         };
-        let Ok(payload) = collection("TopPaid", market, page) else {
+        let Ok(payload) = collection("TopPaid", market, page, locale) else {
             break;
         };
         pages += 1;
         next = cursor(&payload, page);
-        let extra = normalized(&rows(&payload)?, market, true)?;
+        let extra = normalized(&rows(&payload)?, market, true, locale)?;
         for row in extra {
             if !products.iter().any(|p| {
                 p["productId"] == row["productId"]
@@ -401,8 +423,11 @@ pub(crate) fn request(
     if !market_code(market) {
         return Err(bad());
     }
+    let locale = &StoreLocale::new(interface_language);
     match method {
-        ARTWORK => artwork(args, market, crate::core_library::catalog_metadata),
+        ARTWORK => artwork(args, market, |ids, market| {
+            crate::core_library::catalog_metadata_with_languages(ids, market, &locale.languages, false)
+        }),
         "game-details" => {
             let [target] = args else {
                 return Err(bad());
@@ -415,7 +440,7 @@ pub(crate) fn request(
             if !args.is_empty() {
                 return Err(bad());
             }
-            featured(market)
+            featured(market, locale)
         }
         "catalog-browse" => {
             if args.len() > 1 {
@@ -433,11 +458,11 @@ pub(crate) fn request(
                     .filter(|p| *p >= 1 && *p <= 40)
                     .ok_or_else(bad)?,
             };
-            let payload = collection("TopPaid", market, page)?;
+            let payload = collection("TopPaid", market, page, locale)?;
             Ok(result(
                 "Top paid games",
                 market,
-                normalized(&rows(&payload)?, market, false)?,
+                normalized(&rows(&payload)?, market, false, locale)?,
                 cursor(&payload, page).map(|p| format!("paid-{p}")),
             ))
         }
@@ -445,10 +470,8 @@ pub(crate) fn request(
             if let [selector] = args {
                 if selector.is_object() {
                     let id = title_art_id(selector).ok_or_else(bad)?;
-                    let catalog = fetch("https://displaycatalog.mp.microsoft.com/v7.0/products/lookup", &[
-                        ("alternateId", "XboxTitleID"), ("value", id), ("market", market),
-                        ("languages", "en-us,neutral"), ("fieldsTemplate", "Details"),
-                    ])?;
+                    let catalog = fetch("https://displaycatalog.mp.microsoft.com/v7.0/products/lookup",
+                        &locale.lookup_params(market, id))?;
                     return Ok(recent_title_art(&catalog, id));
                 }
             }
@@ -482,9 +505,8 @@ pub(crate) fn request(
                 ("price", "all"),
                 ("category", "all"),
                 ("subscription", "all"),
-                ("gl", market),
-                ("hl", "en-us"),
             ];
+            pairs.extend(locale.search_params(market));
             if let Some(cursor) = cursor {
                 pairs.push(("cursor", cursor));
             }
@@ -500,7 +522,7 @@ pub(crate) fn request(
             Ok(result(
                 query,
                 market,
-                normalized(&rows(&payload)?, market, false)?,
+                normalized(&rows(&payload)?, market, false, locale)?,
                 next,
             ))
         }
@@ -511,7 +533,10 @@ pub(crate) fn request(
             let ids = crate::core_library::recent_ids(market)?;
             let ids: Vec<_> = ids.iter().map(String::as_str).collect();
             let mut products=Vec::new();
-            for page in ids.chunks(60){products.extend(crate::core_library::metadata(page,market)?);}
+            for page in ids.chunks(60) {
+                let cards = crate::core_library::resolved_metadata_mode(page, market, &locale.languages, false)?;
+                products.extend(cards.into_iter().filter(|row| row["productType"] == "Game"));
+            }
             if !ids.is_empty() && products.is_empty() {
                 return Err(unavailable());
             }
@@ -536,6 +561,26 @@ pub(crate) fn request(
 #[cfg(test)]
 mod recent_art_tests {
     use super::*;
+
+    #[test]
+    fn catalog_search_and_lookup_use_ui_locale_and_keep_market_and_title_id() {
+        for (ui, primary, languages) in [
+            ("pl-PL", "pl-pl", "pl-pl,en-us,neutral"),
+            ("en", "en-us", "en-us,neutral"),
+            ("zz-ZZ", "en-us", "en-us,neutral"),
+        ] {
+            let locale = StoreLocale::new(Some(ui));
+            let mut url = url::Url::parse("https://example.invalid/search").unwrap();
+            url.query_pairs_mut().extend_pairs(locale.search_params("CZ")).append_pair("query", "Łódź & 東京");
+            let query: std::collections::HashMap<_, _> = url.query_pairs().collect();
+            assert_eq!(query["gl"], "CZ");
+            assert_eq!(query["hl"], primary);
+            assert_eq!(query["query"], "Łódź & 東京");
+            let lookup = locale.lookup_params("CZ", "123456");
+            assert_eq!(lookup, [("alternateId", "XboxTitleID"), ("value", "123456"),
+                ("market", "CZ"), ("languages", languages), ("fieldsTemplate", "Details")]);
+        }
+    }
 
     #[test]
     #[ignore = "uses the public Microsoft catalog and mutable published descriptions"]

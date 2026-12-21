@@ -939,16 +939,17 @@ pub(crate) fn party_actions(ctrl:&Controller, friend_name:impl Fn(&str)->Option<
     actions
 }
 
-fn chat_timestamp(raw: &str, today: chrono::NaiveDate, czech: bool) -> String {
+fn chat_timestamp(raw: &str, today: chrono::NaiveDate, language: &str) -> String {
     use chrono::Datelike;
     let Ok(value) = chrono::DateTime::parse_from_rfc3339(raw) else { return String::new() };
     let local = value.with_timezone(&chrono::Local);
-    let format = match (local.date_naive() == today, local.year() == today.year(), czech) {
+    let format = match (local.date_naive() == today, local.year() == today.year(), language) {
         (true, _, _) => "%H:%M",
-        (false, true, true) => "%-d. %-m. %H:%M",
-        (false, true, false) => "%b %-d, %H:%M",
-        (false, false, true) => "%-d. %-m. %Y %H:%M",
-        (false, false, false) => "%b %-d, %Y %H:%M",
+        (false, _, "pl") => "%d.%m.%Y %H:%M",
+        (false, true, "cs") => "%-d. %-m. %H:%M",
+        (false, true, _) => "%b %-d, %H:%M",
+        (false, false, "cs") => "%-d. %-m. %Y %H:%M",
+        (false, false, _) => "%b %-d, %Y %H:%M",
     };
     local.format(format).to_string()
 }
@@ -958,22 +959,26 @@ fn chat_timestamp_uses_local_time_and_keeps_dates_for_older_messages() {
     let raw = "2026-11-30T21:15:00Z";
     let local = chrono::DateTime::parse_from_rfc3339(raw).unwrap().with_timezone(&chrono::Local);
     let day = local.date_naive();
-    assert_eq!(chat_timestamp(raw, day, true), local.format("%H:%M").to_string());
-    assert_eq!(chat_timestamp(raw, day.pred_opt().unwrap(), true), local.format("%-d. %-m. %H:%M").to_string());
-    assert_eq!(chat_timestamp(raw, day.pred_opt().unwrap(), false), local.format("%b %-d, %H:%M").to_string());
-    assert!(chat_timestamp("bad input", day, false).is_empty());
+    assert_eq!(chat_timestamp(raw, day, "cs"), local.format("%H:%M").to_string());
+    assert_eq!(chat_timestamp(raw, day.pred_opt().unwrap(), "cs"), local.format("%-d. %-m. %H:%M").to_string());
+    assert_eq!(chat_timestamp(raw, day.pred_opt().unwrap(), "en"), local.format("%b %-d, %H:%M").to_string());
+    assert_eq!(chat_timestamp(raw, day, "pl"), local.format("%H:%M").to_string());
+    for other in [day.pred_opt().unwrap(), day - chrono::Days::new(366)] {
+        assert_eq!(chat_timestamp(raw, other, "pl"), local.format("%d.%m.%Y %H:%M").to_string());
+    }
+    assert!(chat_timestamp("bad input", day, "pl").is_empty());
 }
 
 pub(crate) fn chat_messages(conversation: Option<&Json>, pending: Option<(&str,&str)>, lang: &crate::i18n::Lang) -> slint::ModelRc<crate::generated::SocialMessage> {
     let today = chrono::Local::now().date_naive();
-    let czech = lang.code().split('-').next() == Some("cs");
+    let language = lang.code().split('-').next().unwrap_or_default();
     let mut messages = Vec::new();
     if let Some(conversation) = conversation {
         for message in conversation.items("").iter() {
             messages.push(crate::generated::SocialMessage {
                 id: message.text("id").unwrap_or("").into(),
                 text: message.text("text").unwrap_or("").into(),
-                time: message.text("timestamp").map(|raw| chat_timestamp(raw, today, czech)).unwrap_or_default().into(),
+                time: message.text("timestamp").map(|raw| chat_timestamp(raw, today, language)).unwrap_or_default().into(),
                 mine: message.bool_or("mine", false),
                 filtered: message.bool_or("hidden", false),
             });
@@ -1785,6 +1790,21 @@ fn paint_queue(ctrl: &mut Controller, ui: &App) {
         a.id==b.id && a.pause_id==b.pause_id && a.paused==b.paused && a.state==b.state));
 }
 
+fn library_display_name(id: &str, name: Option<&str>, t: &crate::i18n::Lang) -> String {
+    match (id, name) {
+        ("default", _) => t.t("native.built_in_library_a637a5a8c4"),
+        (_, None | Some("Game library")) => t.t("native.game_library_2e3c1deb7a"),
+        (_, Some(folder)) => folder.to_owned(),
+    }
+}
+
+#[test]
+fn library_folder_names_never_match_message_templates() {
+    let pl = crate::i18n::Lang::new("pl-PL");
+    assert_eq!(library_display_name("external", Some("My artwork"), &pl), "My artwork");
+    assert_eq!(library_display_name("external", None, &pl), pl.text("Game library"));
+}
+
 /// Settings (ui-inventory S-08): every card reads the real draft/snapshot.
 fn paint_settings(ctrl: &mut Controller, ui: &App) {
     let t = ctrl.lang().clone();
@@ -1807,8 +1827,7 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     let rows = locations.as_ref().map(|data|data.items("locations")).unwrap_or(&[]).iter().enumerate().map(|(i,row)| {
         let is_default=row.bool_or("default",false);
         let available=row.bool_or("available",false);
-        let name=row.text("name").unwrap_or("Game library");
-        let name=if row.text("id")==Some("default") {t.t("native.built_in_library_a637a5a8c4")}else{t.text(name)};
+        let name=library_display_name(row.text("id").unwrap_or(""), row.text("name"), &t);
         let capacity=if !available {t.text("Drive or folder unavailable")}else{
             let free=package_bytes(row,"availableBytes").map(snapshot::size_text).unwrap_or_else(||t.text("Unavailable"));
             let total=package_bytes(row,"totalBytes").map(snapshot::size_text).unwrap_or_else(||t.text("Unavailable"));
@@ -1984,7 +2003,7 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     ui.set_settings_backend_diagnostics_enabled(ctrl.backend_diagnostics_available());
     ui.set_settings_backend_import(t.t("backend.install_from_archive").into());
     ui.set_settings_backend_update(if component_updates {t.t("native.update_c1c1009d3f")} else if backend.available() { t.t("ui.update_backend_bddcd8b") } else { t.t("ui.install_backend_73e7239") }.into());
-    ui.set_settings_runtime_title("Nexus Runtime".into());
+    ui.set_settings_runtime_title(t.t("ui.nexus_runtime_9578a00").into());
     ui.set_settings_runtime_detail(Default::default());
     ui.set_settings_runtime_location_label(t.text("Choose runtime folder").into());
     ui.set_settings_runtime_root_enabled(ctrl.can_choose_runtime_root());
@@ -2000,8 +2019,8 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     let runtime = snapshot.child("runtime").unwrap_or(&Json::Null);
     let scanned = matches!(runtime.child("variants"), Some(Json::List(_)));
     let families = [
-        ("nexus", t.text("Standard Runtime")),
-        ("nexus-cachyos", t.text("CachyOS Runtime")),
+        ("nexus", t.t("native.standard_runtime_f315959711")),
+        ("nexus-cachyos", t.t("native.cachyos_runtime_81a5eb9b26")),
     ].into_iter().map(|(id, title)| {
         let state = runtime.items("managedFamilies").iter().find(|item| item.text("id") == Some(id));
         let installed = state.and_then(|item| item.child("installed")).filter(|item| item.text("id") == Some(id))
@@ -2427,12 +2446,7 @@ fn paint_overlays(ctrl: &mut Controller, ui: &App) {
             gamescope_args: tools.gamescope_args.clone().into(),
             launch_options: tools.launch_options.clone().into(),
         });
-        let name = match draft.runtime.as_str() {
-            "default" => t.t("runtime.family_standard_default"),
-            "nexus" => "Standard".into(),
-            "nexus-cachyos" => "CachyOS".into(),
-            other => other.to_owned(),
-        };
+        let name = snapshot::game_runtime_label(&draft.runtime, &t);
         let current_runtime_verified=ctrl.detail.runtime_ready==Some(true)&&ctrl.detail_runtime_current()
             &&ctrl.dialog.as_ref().is_some_and(|dialog|dialog.target==ctrl.detail.id)
             &&snapshot::game(ctrl.snapshot(),&ctrl.detail.id).is_some_and(|game|game.runtime.as_deref()==Some(draft.runtime.as_str()));
@@ -2456,7 +2470,7 @@ fn paint_overlays(ctrl: &mut Controller, ui: &App) {
         let scanning = draft.locale_loading();
         let locale = if scanning { t.text("Reading package languages…") }
             else if draft.locale.is_empty() { t.t("settings.system_language") }
-            else { snapshot::game_locale_label(&draft.locale) };
+            else { snapshot::game_locale_label(&draft.locale, &t) };
         let mut locale_options:Vec<slint::SharedString>=ctrl.game_locale_options().into_iter().filter(|(key,_,_)|!key.starts_with(':')).map(|(_,label,_)|label.into()).collect();
         if !locale_options.iter().any(|label|label.as_str()==locale){locale_options.push(locale.clone().into());}
         ui.set_game_settings_locale_options(sync_model(ui.get_game_settings_locale_options(),locale_options));
@@ -2562,7 +2576,7 @@ fn paint_overlays(ctrl: &mut Controller, ui: &App) {
                 let free=package_bytes(row,"availableBytes").map(snapshot::size_text).unwrap_or_else(||t.text("Unavailable"));
                 let available=row.bool_or("available",false);
                 let capacity=if available{format!("{}: {free}",t.text("Free space"))}else{t.t("offline.header")};
-                let title=t.text(row.text("name").unwrap_or("Game library"));
+                let title=library_display_name(id, row.text("name"), &t);
                 let detail=format!("{}\n{capacity}",row.text("path").unwrap_or(""));
                 if id==selected {location_name=title.clone();location_detail=detail.clone();}
                 rows.push(crate::generated::InstallContentRow{content_id:id.into(),title:title.into(),detail:detail.into(),checked:id==selected,enabled:available});

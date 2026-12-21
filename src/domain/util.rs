@@ -56,10 +56,10 @@ pub fn is_newer_version(candidate: &str, current: &str) -> bool {
 }
 
 /// `runtimeFamilyLabels` (shared/runtime-selection.ts).
-pub fn runtime_family_label(id: &str) -> String {
+pub fn runtime_family_label(id: &str, t: &crate::i18n::Lang) -> String {
     match id {
-        "nexus" => "Nexus runtime".to_string(),
-        "nexus-cachyos" => "CachyOS runtime".to_string(),
+        "nexus" => t.t("ui.nexus_runtime_9578a00"),
+        "nexus-cachyos" => t.t("runtime.cachyos_title"),
         other => other.to_string(),
     }
 }
