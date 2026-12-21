@@ -1488,7 +1488,7 @@ impl Controller {
         }
     }
     fn begin_signin_browser(&mut self,ui:&App,args:Vec<Value>) {
-        match crate::platform::browser_chooser::Chooser::start() {
+        match crate::platform::browser_chooser::Chooser::start(&self.lang) {
             Ok(chooser)=>self.browser_chooser=Some((chooser,args)),
             Err(_)=>self.toast(ui,"error",&self.lang.text("The native application chooser could not start.")),
         }

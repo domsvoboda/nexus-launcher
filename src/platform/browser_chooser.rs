@@ -1,9 +1,10 @@
 //! System KDE dialog (GTK fallback) for installed sign-in adapters.
 //! Neither picker opens a URL, runs a desktop Exec line, or changes defaults.
-use nix::fcntl::{FcntlArg, OFlag, fcntl};
-use serde_json::{Value, json};
+use crate::i18n::Lang;
+use nix::fcntl::{fcntl, FcntlArg, OFlag};
+use serde_json::{json, Value};
 use std::{
-    ffi::{CString, c_char, c_void},
+    ffi::{c_char, c_void, CString},
     fs::{File, OpenOptions},
     io::{self, Read, Write},
     os::{
@@ -18,6 +19,7 @@ use std::{
 
 const KDIALOG: &str = "/usr/bin/kdialog";
 const PICKER_MODE: &str = "NEXUS_BROWSER_PICKER_KDE";
+const PICKER_LANGUAGE: &str = "NEXUS_BROWSER_PICKER_LANGUAGE";
 const MAX_REPLY: u64 = 16_384;
 const MAX_KDE_CHOICES: usize = 3_000;
 const KDE_CHOICES: &[u8] = b"nexus-kde-v1 ";
@@ -57,7 +59,7 @@ pub(crate) struct Chooser {
     picker: Picker,
 }
 impl Chooser {
-    pub(crate) fn start() -> io::Result<Self> {
+    pub(crate) fn start(lang: &Lang) -> io::Result<Self> {
         let picker = picker(
             std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref(),
             kdialog().is_ok(),
@@ -66,6 +68,7 @@ impl Chooser {
         command
             .arg("--native-browser-picker")
             .env_clear()
+            .env(PICKER_LANGUAGE, lang.code())
             .env(
                 "PATH",
                 std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()),
@@ -146,7 +149,33 @@ impl Drop for Chooser {
     }
 }
 
+struct Labels {
+    title: String,
+    empty: String,
+    prompt: String,
+    cancel: String,
+    select: String,
+}
+
+impl Labels {
+    fn new(lang: &Lang) -> Self {
+        Self {
+            title: lang.t("auth.picker_title"),
+            empty: lang.t("auth.picker_empty"),
+            prompt: lang.t("auth.picker_prompt"),
+            cancel: lang.t("ui.cancel_19766ed"),
+            select: lang.t("auth.picker_select"),
+        }
+    }
+
+    fn gtk_button(text: &str) -> Result<CString, ()> {
+        CString::new(format!("_{}", text.replace('_', "__"))).map_err(|_| ())
+    }
+}
+
 pub(crate) fn entry() -> i32 {
+    let code = crate::i18n::resolve(std::env::var(PICKER_LANGUAGE).ok().as_deref(), &[]);
+    let labels = Labels::new(&Lang::new(&code));
     if std::env::var(PICKER_MODE).as_deref() == Ok("1") {
         let rows = crate::core_login_browser::picker_options();
         let choices = rows.iter().map(|(_, key)| key).collect::<Vec<_>>();
@@ -174,7 +203,10 @@ pub(crate) fn entry() -> i32 {
             let _ = command
                 .arg0(KDIALOG)
                 .env_remove(PICKER_MODE)
-                .args(kde_args(&rows))
+                .env_remove(PICKER_LANGUAGE)
+                // KDialog also supplies standard toolkit buttons.
+                .env("LANGUAGE", code.replace('-', "_"))
+                .args(kde_args(&rows, &labels))
                 .exec();
         }
         // Only a failed exec (no KDE window ever started) can go to GTK.
@@ -182,7 +214,7 @@ pub(crate) fn entry() -> i32 {
             return 2;
         }
     }
-    match unsafe { native() } {
+    match unsafe { native(&labels) } {
         Ok(Some(id)) => {
             println!("{}", json!({"selected":id}));
             0
@@ -198,15 +230,20 @@ pub(crate) fn entry() -> i32 {
     }
 }
 
-fn kde_args(rows: &[(String, String)]) -> Vec<&str> {
-    let mut args = vec!["--title", "Choose sign-in browser"];
+fn kde_args<'a>(rows: &'a [(String, String)], labels: &'a Labels) -> Vec<&'a str> {
+    let mut args = vec!["--title", labels.title.as_str()];
     if rows.is_empty() {
-        args.extend([
-            "--sorry",
-            "No supported sign-in browser found. Install Firefox (native, Snap or Flatpak).",
-        ]);
+        args.extend(["--sorry", &labels.empty]);
     } else {
-        args.extend(["--menu", "Choose an installed sign-in browser.", "--"]);
+        args.extend([
+            "--ok-label",
+            &labels.select,
+            "--cancel-label",
+            &labels.cancel,
+            "--menu",
+            &labels.prompt,
+            "--",
+        ]);
         for (label, id) in rows {
             args.extend([id.as_str(), label.as_str()]);
         }
@@ -274,7 +311,12 @@ fn decode_gtk(raw: &[u8]) -> Result<Option<String>, &'static str> {
 
 // GTK is optional and dynamically loaded from the installed system. Keeping it
 // in a separate process avoids mixing GTK and Slint event loops or bundling GTK.
-unsafe fn native() -> Result<Option<String>, ()> {
+unsafe fn native(labels: &Labels) -> Result<Option<String>, ()> {
+    let window_title = CString::new(labels.title.as_str()).map_err(|_| ())?;
+    let empty = CString::new(labels.empty.as_str()).map_err(|_| ())?;
+    let prompt = CString::new(labels.prompt.as_str()).map_err(|_| ())?;
+    let cancel = Labels::gtk_button(&labels.cancel)?;
+    let select = Labels::gtk_button(&labels.select)?;
     // GTK registers GLib types/callbacks: retain it until this helper exits.
     let lib =
         std::mem::ManuallyDrop::new(libloading::Library::new("libgtk-3.so.0").map_err(|_| ())?);
@@ -343,7 +385,7 @@ unsafe fn native() -> Result<Option<String>, ()> {
     if dialog.is_null() {
         return Err(());
     }
-    title(dialog, b"Choose sign-in browser\0".as_ptr().cast());
+    title(dialog, window_title.as_ptr());
     modal(dialog, 1);
     size(dialog, 480, 140);
     let rows = crate::core_login_browser::picker_options();
@@ -353,28 +395,12 @@ unsafe fn native() -> Result<Option<String>, ()> {
         return Err(());
     }
     let area = content(dialog);
-    button(dialog, b"_Cancel\0".as_ptr().cast(), -6);
+    button(dialog, cancel.as_ptr(), -6);
     if rows.is_empty() {
-        pack(
-            area,
-            label(
-                b"No supported sign-in browser found. Install Firefox (native, Snap or Flatpak).\0"
-                    .as_ptr()
-                    .cast(),
-            ),
-            0,
-            0,
-            10,
-        );
+        pack(area, label(empty.as_ptr()), 0, 0, 10);
         pack(area, chooser, 0, 0, 0);
     } else {
-        pack(
-            area,
-            label(b"Choose an installed sign-in browser.\0".as_ptr().cast()),
-            0,
-            0,
-            10,
-        );
+        pack(area, label(prompt.as_ptr()), 0, 0, 10);
         pack(area, chooser, 0, 0, 6);
         for (name, _) in &rows {
             append(
@@ -383,7 +409,7 @@ unsafe fn native() -> Result<Option<String>, ()> {
             );
         }
         set_active(chooser, 0);
-        button(dialog, b"_Select\0".as_ptr().cast(), -5);
+        button(dialog, select.as_ptr(), -5);
     }
     show_all(dialog);
     let response = run(dialog);
@@ -414,15 +440,20 @@ mod tests {
 
     #[test]
     fn kde_menu_passes_only_choices_not_browser_commands() {
+        let labels = Labels::new(&Lang::new("en"));
         let rows = [
             ("Firefox (Snap)".into(), "snap:firefox".into()),
             ("Firefox".into(), "native:firefox:0".into()),
         ];
         assert_eq!(
-            kde_args(&rows),
+            kde_args(&rows, &labels),
             [
                 "--title",
                 "Choose sign-in browser",
+                "--ok-label",
+                "Select",
+                "--cancel-label",
+                "Cancel",
                 "--menu",
                 "Choose an installed sign-in browser.",
                 "--",
@@ -432,7 +463,60 @@ mod tests {
                 "Firefox"
             ]
         );
-        assert_eq!(kde_args(&[])[2], "--sorry");
+        assert_eq!(kde_args(&[], &labels)[2], "--sorry");
+    }
+
+    #[test]
+    fn picker_labels_follow_ui_language_and_fall_back_per_key() {
+        for (code, title, cancel, select) in [
+            (
+                "pl-PL",
+                "Wybierz przeglądarkę do logowania",
+                "_Anuluj",
+                "_Wybierz",
+            ),
+            ("en", "Choose sign-in browser", "_Cancel", "_Select"),
+            ("fi", "Choose sign-in browser", "_Cancel", "_Select"),
+            ("unknown", "Choose sign-in browser", "_Cancel", "_Select"),
+        ] {
+            let labels = Labels::new(&Lang::new(code));
+            let rows = [("Firefox".into(), "snap:firefox".into())];
+            let menu = kde_args(&rows, &labels);
+            assert_eq!(menu[1], title);
+            assert_eq!(menu[3], &select[1..]);
+            assert_eq!(menu[5], &cancel[1..]);
+            assert_eq!(
+                menu[7],
+                if code == "pl-PL" {
+                    "Wybierz zainstalowaną przeglądarkę do logowania."
+                } else {
+                    "Choose an installed sign-in browser."
+                }
+            );
+            assert_eq!(
+                kde_args(&[], &labels)[3],
+                if code == "pl-PL" {
+                    "Nie znaleziono obsługiwanej przeglądarki do logowania. Zainstaluj Firefoksa (w wersji natywnej, Snap lub Flatpak)."
+                } else {
+                    "No supported sign-in browser found. Install Firefox (native, Snap or Flatpak)."
+                }
+            );
+            assert_eq!(
+                Labels::gtk_button(&labels.cancel)
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
+                cancel
+            );
+            assert_eq!(
+                Labels::gtk_button(&labels.select)
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
+                select
+            );
+        }
+        assert!(Labels::gtk_button("x\0y").is_err());
     }
 
     #[test]
