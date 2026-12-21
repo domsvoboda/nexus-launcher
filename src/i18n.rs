@@ -405,6 +405,14 @@ mod tests {
     }
 
     #[test]
+    fn steam_missing_profile_message_is_localized() {
+        let original = "No Steam profile found. Open Steam, sign in, then try again.";
+        assert_eq!(Lang::new("en").text(original), original);
+        assert_eq!(Lang::new("pl-PL").text(original),
+            "Nie znaleziono profilu Steam. Uruchom Steam, zaloguj się i spróbuj ponownie.");
+    }
+
+    #[test]
     fn polish_ui_labels_and_offline_error() {
         let pl = Lang::new("pl-PL");
         assert_eq!(pl.t("ui.cancel_19766ed"), "Anuluj");

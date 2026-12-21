@@ -175,6 +175,7 @@
   "native._invited_you_to_open_friends_to_accept_8dc0050": "Zaproszenie do gry {{game}} od: {{sender}}. Otwórz sekcję „Znajomi”, aby je przyjąć.",
   "native.add_for_signed_in_account_e3a55d8": "Dodaj dla zalogowanego konta",
   "native.choose_an_existing_profile_to_avoid_creating_a_d_4425771": "Wybierz istniejący profil, aby uniknąć utworzenia duplikatu na tym koncie.",
+  "native.no_steam_profile_found_open_steam_sign_in_bcfba0d690": "Nie znaleziono profilu Steam. Uruchom Steam, zaloguj się i spróbuj ponownie.",
   "native.choose_steam_profile_2d7055a": "Wybierz profil Steam",
   "native.content_download_complete_89636f4": "Zakończono pobieranie zawartości",
   "native.download_complete_2063789": "Pobieranie zakończone",

@@ -290,6 +290,7 @@
   "native._invited_you_to_open_friends_to_accept_8dc0050": "{{sender}} invited you to {{game}}. Open Friends to accept.",
   "native.add_for_signed_in_account_e3a55d8": "Add for signed-in account",
   "native.choose_an_existing_profile_to_avoid_creating_a_d_4425771": "Choose an existing profile to avoid creating a duplicate in that account.",
+  "native.no_steam_profile_found_open_steam_sign_in_bcfba0d690": "No Steam profile found. Open Steam, sign in, then try again.",
   "native.choose_steam_profile_2d7055a": "Choose Steam profile",
   "native.content_download_complete_89636f4": "Content download complete",
   "native.download_complete_2063789": "Download complete",
