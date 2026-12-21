@@ -42,7 +42,7 @@ pub struct Catalogs {
 
 struct MessageIndex {
     exact: BTreeMap<String, String>,
-    templates: Vec<(String, Vec<String>, String)>,
+    templates: Vec<(String, Vec<String>, regex::Regex)>,
 }
 
 static CATALOGS: OnceLock<Catalogs> = OnceLock::new();
@@ -59,15 +59,8 @@ fn parse(text: &str) -> BTreeMap<String, String> {
     out
 }
 
-fn escape(pattern: &str) -> String {
-    let mut out = String::new();
-    for ch in pattern.chars() {
-        if ".*+?()[]{}|^$\\".contains(ch) {
-            out.push('\\');
-        }
-        out.push(ch);
-    }
-    out
+fn escape(literal: &str) -> String {
+    regex::escape(literal).replace(',', "[,\u{2014}]")
 }
 
 fn catalogs() -> &'static Catalogs {
@@ -102,11 +95,35 @@ fn catalogs() -> &'static Catalogs {
                 if !rest.is_empty() {
                     built.push_str(&escape(&rest.replace('\u{2014}', ",")));
                 }
-                templates.push((key.clone(), names, built));
+                templates.push((key.clone(), names, anchored(&built)));
             } else {
                 exact.entry(text.replace('\u{2014}', ",")).or_insert_with(|| key.clone());
             }
         }
+        // Existing IPC spellings share one source and translation. Never
+        // fuzzy-match arbitrary names or alter the protocol to normalize them.
+        for (alias, key) in [
+            ("Cloud saves need attention.", "cloud.warning_title"),
+            ("Enter a message of 1–256 characters", "native.enter_a_message_of_1_256_characters_7fbf07f750"),
+            ("Nexus backend", "native.nexus_backend_f1ea5b26bb"),
+            ("Preparing installation…", "native.preparing_installation_4e05732bf9"),
+            ("That Xbox Party is no longer active on this account", "social.party_error_624225a728"),
+            ("The backend returned an unreadable offline-permission status", "message.the_backend_returned_an_unreadable_offline_permission_6d5b666"),
+            ("Xbox returned a different Party", "social.party_error_4d6ef52c17"),
+            ("Wait for the current component update to finish", "message.wait_for_the_current_component_update_to_finish_c85dbe0535"),
+            ("The native backend could not be verified", "message.the_native_backend_could_not_be_verified_4d097f9618"),
+            ("Native Party audio could not start", "message.native_party_audio_could_not_start_94aa43f362"),
+            ("The desktop display is unavailable", "message.the_desktop_display_is_unavailable_43bcfa9bd3"),
+            ("The launcher profile changed", "message.the_launcher_profile_changed_dd231ad6e2"),
+            ("Desktop HOME is unavailable", "message.desktop_home_is_unavailable_44d8f66ef2"),
+        ] {
+            exact.entry(alias.into()).or_insert_with(|| key.into());
+        }
+        // Prefer "Invite to {{game}}" over "Invite {{name}}" and similar
+        // overlaps. Equal patterns retain the deterministic catalog order.
+        templates.sort_by_key(|(_, names, pattern)| {
+            std::cmp::Reverse(pattern.as_str().len() - names.len() * "(.+?)".len())
+        });
         Catalogs { by_language, messages: MessageIndex { exact, templates } }
     })
 }
@@ -244,52 +261,25 @@ pub fn message(language: &str, text: &str) -> String {
         return t(language, key, &[]);
     }
     for (key, names, pattern) in &catalogs.messages.templates {
-        if let Some(values) = capture(pattern, &normalized) {
+        if let Some(values) = capture(pattern, text) {
             if values.len() != names.len() {
                 continue;
             }
-            let pairs: Vec<(&str, &str)> = names.iter().map(String::as_str).zip(values.iter().map(String::as_str)).collect();
+            let pairs: Vec<(&str, &str)> = names.iter().map(String::as_str).zip(values).collect();
             return t(language, key, &pairs);
         }
     }
     text.to_string()
 }
 
-/// Anchored placeholder matcher: literal runs must match exactly and a `(.+?)`
-/// group matches at least one character (regex `.+?` semantics for a whole
-/// string match).
-fn capture(pattern: &str, text: &str) -> Option<Vec<String>> {
-    let mut literals = Vec::new();
-    let mut current = String::new();
-    let mut rest = pattern;
-    while let Some(index) = rest.find("(.+?)") {
-        current.push_str(&rest[..index]);
-        literals.push(std::mem::take(&mut current));
-        rest = &rest[index + 5..];
-    }
-    current.push_str(rest);
-    literals.push(current);
-    let mut out = Vec::new();
-    let mut cursor = text;
-    for (index, literal) in literals.iter().enumerate() {
-        if index == literals.len() - 1 {
-            if cursor == literal {
-                return Some(out);
-            }
-            return None;
-        }
-        let gap = if literal.is_empty() {
-            cursor.chars().next()?.len_utf8()
-        } else {
-            cursor.find(literal.as_str())?
-        };
-        if gap == 0 {
-            return None;
-        }
-        out.push(cursor[..gap].to_string());
-        cursor = &cursor[gap + literal.len()..];
-    }
-    None
+/// Only escaped catalog literals and generated capture groups enter this pattern.
+fn anchored(pattern: &str) -> regex::Regex {
+    regex::Regex::new(&format!(r"\A{pattern}\z")).expect("valid escaped message template")
+}
+
+fn capture<'a>(pattern: &regex::Regex, text: &'a str) -> Option<Vec<&'a str>> {
+    let groups = pattern.captures(text)?;
+    groups.iter().skip(1).map(|group| group.map(|value| value.as_str())).collect()
 }
 
 /// Per-render handle: one language for catalog lookups and message
@@ -538,10 +528,34 @@ mod tests {
     #[test]
     fn empty_literal_consumes_one_unicode_character_or_rejects_empty_input() {
         for character in ["A", "é", "导", "🎮"] {
-            assert_eq!(capture("(.+?)", character), Some(vec![character.to_string()]));
+            assert_eq!(capture(&anchored("(.+?)"), character), Some(vec![character]));
         }
-        assert_eq!(capture("(.+?)", ""), None);
-        assert_eq!(capture("(.+?)(.+?)", "导"), None);
+        assert_eq!(capture(&anchored("(.+?)"), ""), None);
+        assert_eq!(capture(&anchored("(.+?)(.+?)"), "导"), None);
+    }
+
+    #[test]
+    fn ipc_aliases_resolve_without_duplicate_catalog_entries() {
+        let index = catalogs();
+        for key in index.messages.exact.values() {
+            assert!(index.by_language["en"].contains_key(key), "{key}");
+        }
+        assert_eq!(message("uk", "Cloud saves need attention."), "Хмарні збереження вимагають уваги");
+        assert_eq!(message("en", "Preparing installation…"), "Preparing installation");
+    }
+
+    #[test]
+    fn ipc_templates_preserve_unicode_arguments_and_match_literal_punctuation() {
+        assert_eq!(message("uk", "Remove Legends 🎮?"), "Видалити Legends 🎮?");
+        assert_eq!(message("uk", "Remove Halo \u{2014} Legends?"), "Видалити Halo \u{2014} Legends?");
+        assert_eq!(message("uk", "Remove Legends!"), "Remove Legends!");
+        assert_eq!(message("uk", "Before Remove Legends?"), "Before Remove Legends?");
+        assert_eq!(message("pl-PL", "Invite to Legends"),
+                   t("pl-PL", "friends.invite_to", &[("game", "Legends")]));
+        assert_eq!(message("pl-PL", "Changes left in this 30-day period: 1 of 3."),
+                   "Pozostałe zmiany w tym okresie 30-dniowym: 1 z 3.");
+        assert_eq!(message("pl-PL", "Requires backend 0.2 and launcher 0.6 or newer."),
+                   "Wymaga backendu 0.2 i launchera 0.6 lub nowszych.");
     }
 
     #[test]

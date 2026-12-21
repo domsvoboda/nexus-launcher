@@ -11,11 +11,13 @@ from urllib.parse import urlencode
 
 
 TAGS = 'cs de en es fi fr it ja nl pl-PL pt-BR ru sv uk zh-CN zh-Hant'.split()
+TOLGEE_TAGS = {'fi': 'fi-FI', 'zh-CN': 'zh-Hans'}
+NATIVE_FILES = {remote + '.json': local + '.json' for local, remote in TOLGEE_TAGS.items()}
 HOST = 'app.tolgee.io'
 ROUTE = '/v2/projects/36162/export?' + urlencode(dict(
     format='JSON_I18NEXT', messageFormat='I18NEXT', structureDelimiter='',
     fileStructureTemplate='ns-{namespace}/{languageTag}.{extension}',
-    languages=TAGS, supportArrays='false', zip='true',
+    languages=[TOLGEE_TAGS.get(tag, tag) for tag in TAGS], supportArrays='false', zip='true',
     filterState=['TRANSLATED', 'REVIEWED']), doseq=True)
 LIMIT = 12 * 1024 * 1024
 MEMBER = 2 * 1024 * 1024
@@ -69,15 +71,18 @@ def compare(blob, directory):
         named = 0
         for f in files:
             parts = f.filename.split('/')
+            name = NATIVE_FILES.get(parts[-1], parts[-1])
             if (f.orig_filename != f.filename or len(parts) < 2 or not parts[0].startswith('ns-')
-                    or any(p in ('', '.', '..') or '\\' in p for p in parts) or parts[-1] not in expected
+                    or any(p in ('', '.', '..') or '\\' in p for p in parts) or name not in expected
                     or f.file_size > MEMBER
                     or f.compress_type not in (zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED)):
                 raise Problem('Unexpected archive member.')
             if parts[:-1] != ['ns-']:
                 named += 1
                 continue  # never parse or merge named namespace files
-            remote[parts[-1]] = catalog(archive.read(f))  # never extract to disk
+            if name in remote:
+                raise Problem('Conflicting export language aliases.')
+            remote[name] = catalog(archive.read(f))  # never extract to disk
     if not remote.get('en.json'):
         raise Problem('Export did not include nonempty English source.')
     native = {name: catalog((directory / name).read_bytes()) for name in expected}

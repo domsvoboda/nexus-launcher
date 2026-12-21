@@ -50,7 +50,7 @@ fn ui_rects_ready(rects: &[FocusRectDto]) -> bool {
 /// launcher-owned English string).
 fn text_or(lang: &Lang, code: &str, message: &str) -> String {
     if code == "UNSUPPORTED" {
-        return format!("Operation not implemented yet");
+        return lang.t("ui.operation_not_implemented");
     }
     lang.text(message)
 }
@@ -989,7 +989,7 @@ impl Controller {
             dialog.busy=false;
             dialog.confirm=None;
             dialog.cancel=self.lang.text("Close");
-            dialog.title=self.lang.text("Installation");
+            dialog.title=self.lang.t("ui.installation");
             dialog.detail=self.lang.text("The launcher disconnected before confirming the installation. Check Downloads before trying again.");
         }
     }
@@ -1508,7 +1508,7 @@ impl Controller {
         }
         match self.send(ui,wire,crate::domain::wire::SET_SIGNIN_BROWSER,vec![json!(browser)],"signin-browser") {
             Ok(request)=>self.signin_after_browser=Some((request,args)),
-            Err(reason)=>self.toast(ui,"error",&reason),
+            Err(reason)=>self.toast(ui,"error",&self.lang.text(&reason)),
         }
     }
     fn send_account_action(&mut self, ui: &App, wire: &Wire, method: &str) {
@@ -1519,7 +1519,7 @@ impl Controller {
         }
         if method == "account-refresh" { self.check_local_provider(ui, wire); }
         if let Err(error) = self.send(ui, wire, method, Vec::new(), method) {
-            self.toast(ui, "error", &error);
+            self.toast(ui, "error", &self.lang.text(&error));
         }
         self.paint(ui);
     }
@@ -1594,13 +1594,13 @@ impl Controller {
     }
     pub fn send(&mut self, ui: &App, wire: &Wire, method: &str, args: Vec<Value>, label: &str) -> Result<String, String> {
         if !Self::known_channel(method) {
-            return Err(format!("Unknown launcher channel {method}"));
+            return Err(self.lang.t("ui.operation_not_implemented"));
         }
         // A refusal for a method the companion did not declare is only valid
         // once we have seen that companion's capability list; before that the
         // request must reach it and any error comes back typed and truthful.
         if !self.implemented.is_empty() && !self.implemented(method) {
-            let message = format!("Operation not implemented yet: {method}");
+            let message = self.lang.t("ui.operation_not_implemented");
             self.toast(ui, "error", &message);
             return Err(message);
         }
@@ -1748,7 +1748,7 @@ impl Controller {
     fn begin_runtime_chooser(&mut self,ui:&App,family:&str){
         let root=self.runtime_import_root();let purpose=match family{"root" if self.can_choose_runtime_root()=>ChooserPurpose::NativeRuntimeRoot,"nexus" if self.can_import_runtime()=>ChooserPurpose::RuntimeImportStandard,"nexus-cachyos" if self.can_import_runtime()=>ChooserPurpose::RuntimeImportCachyos,_=>return};
         self.begin_chooser(ui,purpose,None);
-        if let Some((id,actual))=self.pending_chooser.filter(|(_,p)|*p==purpose){let _=actual;self.runtime_chooser=Some((id,family.into(),root));self.runtime_import_choice=None;self.dialog=Some(DialogState{kind:"runtime-folder-pick".into(),target:family.into(),title:self.lang.text(if family=="root"{"Choose runtime folder"}else{"Choose local runtime build output"}),detail:self.lang.text("Use the system folder dialog. Local import requires candidate.json, the matching binary/source archives and both checksums. No files have been imported."),cancel:self.lang.t("ui.cancel_2ce02b7"),confirm:None,danger:None,busy:true});}
+        if let Some((id,actual))=self.pending_chooser.filter(|(_,p)|*p==purpose){let _=actual;self.runtime_chooser=Some((id,family.into(),root));self.runtime_import_choice=None;self.dialog=Some(DialogState{kind:"runtime-folder-pick".into(),target:family.into(),title:self.lang.text(if family=="root"{"Choose runtime folder"}else{"Choose local runtime build output"}),detail:self.lang.text("Use the system folder dialog. Local import requires candidate.json, the matching binary/source archives and both checksums. No files have been imported."),cancel:self.lang.t("ui.cancel_19766ed"),confirm:None,danger:None,busy:true});}
         self.paint(ui);
     }
     fn take_runtime_selection(&mut self,id:u64)->Option<(String,Option<String>)>{let (owner,family,root)=self.runtime_chooser.take()?;if owner!=id{self.runtime_chooser=Some((owner,family,root));return None;}if self.page!="settings"||self.runtime_import_root()!=root||!self.dialog.as_ref().is_some_and(|d|d.kind=="runtime-folder-pick"&&d.target==family){return None;}Some((family,root))}
@@ -1766,10 +1766,10 @@ impl Controller {
             Err(reason)=>self.toast(ui,"error",&self.lang.text(&reason)),
         }self.paint(ui);
     }
-    fn steam_options(result:&Value)->Option<(String,Vec<(String,String,bool)>)>{
+    fn steam_options(result:&Value, lang:&Lang)->Option<(String,Vec<(String,String,bool)>)>{
         let ticket=result["ticket"].as_str().filter(|s|s.len()==36&&s.bytes().all(|b|b.is_ascii_hexdigit()||b==b'-'))?;
         let rows=result["choices"].as_array().filter(|v|!v.is_empty()&&v.len()<=129)?;let mut options=Vec::new();let mut keys=std::collections::HashSet::new();
-        for row in rows{let key=row["key"].as_str().filter(|s|!s.is_empty()&&s.len()<=80&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'))?;let label=row["label"].as_str().filter(|s|!s.trim().is_empty()&&s.len()<=180&&!s.chars().any(char::is_control))?;if !keys.insert(key){return None;}options.push((key.to_owned(),label.to_owned(),false));}
+        for row in rows{let key=row["key"].as_str().filter(|s|!s.is_empty()&&s.len()<=80&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'))?;let label=row["label"].as_str().filter(|s|!s.trim().is_empty()&&s.len()<=180&&!s.chars().any(char::is_control))?;if !keys.insert(key){return None;}options.push((key.to_owned(),lang.text(label),false));}
         Some((ticket.to_owned(),options))
     }
     fn take_steam_choice(&mut self,scope:&str)->Option<String>{
@@ -1978,7 +1978,7 @@ impl Controller {
             let Some((_,args))=self.signin_after_browser.take().filter(|(request,_)|request==id) else {return;};
             if ok && self.current_signin_scope(&args) {
                 let purpose=if matches!(args.first(),Some(Value::Bool(true))) {"login-player"}else{"login"};
-                if let Err(reason)=self.send(ui,wire,"login",args,purpose) {self.toast(ui,"error",&reason);}
+                if let Err(reason)=self.send(ui,wire,"login",args,purpose) {self.toast(ui,"error",&self.lang.text(&reason));}
             } else if ok {
                 self.toast(ui,"error",&self.lang.text("The active accounts changed before player sign-in."));
             } else {
@@ -2180,7 +2180,7 @@ impl Controller {
             let mut confirm = None;
             if verified && self.implemented("component-updates-retry") {
                 if let Some((item, name, committed)) = plan.filter(|plan|plan.text("scope")!=Some("backend") || !snapshot::component_plan_expired(plan))
-                    .and_then(|plan| Self::retry_component(plan, result)) {
+                    .and_then(|plan| Self::retry_component(plan, result, &self.lang)) {
                     let action = self.lang.text(if committed { "Verify activation" } else { "Retry component" });
                     detail = format!("{action}: {name}\n\n{detail}");
                     self.component_update_retry = Some(item);
@@ -2678,7 +2678,7 @@ impl Controller {
             self.dialog=None;
             if !ok{let reason=error.and_then(|e|e.get("message")).and_then(Value::as_str).unwrap_or("Steam did not confirm this shortcut.");self.toast(ui,"error",&self.lang.text(reason));}
             else if method=="prepare-steam-shortcut"{
-                if let Some((ticket,options))=Self::steam_options(result){
+                if let Some((ticket,options))=Self::steam_options(result,&self.lang){
                     self.steam_choice=Some((id.to_owned(),ticket));let scope=format!("steam-target:{id}");
                     if options.len()==1{let ticket=self.take_steam_choice(&scope).unwrap();self.send_steam_choice(ui,wire,ticket,&options[0].0);}else{self.picker=Some(PickerState{kind:scope,title:self.lang.text("Choose Steam destination"),options});}
                 }else{self.toast(ui,"error",&self.lang.text("Steam returned an invalid destination choice."));}
@@ -2936,7 +2936,7 @@ impl Controller {
             let code = error.and_then(|value| value.get("code")).and_then(Value::as_str).unwrap_or("ERROR");
             let message = error.and_then(|value| value.get("message")).and_then(Value::as_str).unwrap_or("The companion reported an error.");
             let truth = match code {
-                "UNSUPPORTED" => format!("Operation not implemented yet: {method}"),
+                "UNSUPPORTED" => self.lang.t("ui.operation_not_implemented"),
                 _ => self.lang.text(message),
             };
             match method.as_str() {
@@ -4409,7 +4409,7 @@ impl Controller {
             }
             "library-stop-updates" if ready && self.can_stop_game_update_check() => {
                 if let Err(error) = self.send(ui, wire, "stop-game-update-check", Vec::new(), "stop-updates") {
-                    self.toast(ui, "error", &error);
+                    self.toast(ui, "error", &self.lang.text(&error));
                 }
                 self.paint(ui);
             }
@@ -4475,7 +4475,8 @@ impl Controller {
                 (_,"deferred") => self.lang.t("ui.unavailable_ca18449"),
                 _ => continue,
             };
-            let label: String = label.chars().take(112).collect();
+            let raw_label: String = label.chars().take(112).collect();
+            let label = if raw_label.is_empty() { self.lang.t("native.component") } else { self.lang.text(&raw_label) };
             let version = |key| item.text(key).filter(|v| v.len() <= 80 && !v.chars().any(char::is_control));
             let versions = match (version("currentVersion"), version("targetVersion")) {
                 (Some(current), Some(target)) if current != target => format!(" ({current} → {target})"),
@@ -4573,7 +4574,7 @@ impl Controller {
             | (Some("runtime"), Some("runtime-nexus" | "runtime-nexus-cachyos")) | (Some("launcher"), Some("launcher")))
     }
 
-    fn retry_component(plan: &Json, result: &Value) -> Option<(String, String, bool)> {
+    fn retry_component(plan: &Json, result: &Value, lang: &Lang) -> Option<(String, String, bool)> {
         let planned = plan.items("items");
         let result = Json::from_value(result);
         let items = result.items("items");
@@ -4590,7 +4591,8 @@ impl Controller {
         };
         let row = planned.iter().find(|row| row.text("id") == Some(id) && row.text("state") == Some("ready")
             && Self::supported_component(row))?;
-        let title = row.text("label").unwrap_or(id).chars().filter(|ch| !ch.is_control()).take(112).collect();
+        let title = row.text("label").unwrap_or(id).chars().filter(|ch| !ch.is_control()).take(112).collect::<String>();
+        let title = if title.is_empty() { lang.t("native.component") } else { lang.text(&title) };
         Some((id.to_owned(), title, committed))
     }
 
@@ -4600,8 +4602,9 @@ impl Controller {
         let mut lines = Vec::new();
         for item in result.items("items").iter().take(12) {
             let Some(id) = item.text("id") else { continue };
-            let label: String = planned.iter().find(|row| row.text("id") == Some(id)).and_then(|row| row.text("label"))
+            let raw_label: String = planned.iter().find(|row| row.text("id") == Some(id)).and_then(|row| row.text("label"))
                 .unwrap_or(id).chars().filter(|ch| !ch.is_control()).take(112).collect();
+            let label = if raw_label.is_empty() { self.lang.t("native.component") } else { self.lang.text(&raw_label) };
             let outcome = match item.text("outcome") {
                 Some("updated") => self.lang.text("Updated"),
                 Some("unchanged") => self.lang.t("updates.unchanged"),
@@ -4981,7 +4984,7 @@ impl Controller {
             } else { None };
             if let Some((method, arg)) = request {
                 if let Err(error) = self.send(ui, wire, method, vec![arg], "library-filters") {
-                    self.toast(ui, "error", &error);
+                    self.toast(ui, "error", &self.lang.text(&error));
                 }
             }
         }
@@ -7219,7 +7222,7 @@ impl Controller {
                 let current=captured.as_ref().and_then(|args|args.first()).and_then(Value::as_str)
                     .and_then(|target|self.saved_player_args(method,target));
                 if let Some(args)=current.filter(|args|Some(args)==captured.as_ref()) {
-                    if let Err(message)=self.send(ui,wire,method,args,method) {self.toast(ui,"error",&message);}
+                    if let Err(message)=self.send(ui,wire,method,args,method) {self.toast(ui,"error",&self.lang.text(&message));}
                 } else {self.toast(ui,"error",&self.lang.t("native.the_player_list_changed_check_it_again_97d922d1ab"));}
                 self.paint(ui);
             }
@@ -7793,7 +7796,7 @@ impl Controller {
             match outcome{
                 Outcome::Selected(path) if connected&&self.companion_note.is_empty()=>{
                     if family=="root"{match self.send(ui,wire,"update-settings",vec![json!({"runtimeRoot":path})],"runtime-root"){Ok(request)=>{if let Some(d)=self.dialog.as_mut(){d.kind="runtime-root-saving".into();d.target=request;d.detail=self.lang.text("Saving the selected runtime folder. No runtime has been installed.");}},Err(e)=>{self.dialog=None;self.toast(ui,"error",&self.lang.text(&e));}}}
-                    else if let Some(root)=root{self.runtime_import_choice=Some((family.clone(),path.clone(),root));self.dialog=Some(DialogState{kind:"runtime-import-confirm".into(),target:family.clone(),title:self.lang.text("Import local runtime"),detail:format!("{}\n\n{}\n\n{}",if family=="nexus-cachyos"{"CachyOS"}else{"Standard"},path,self.lang.text("Only a local diagnostic, non-promotable build output is accepted. This explicitly selects a verified release for this family, not another family. Games, prefixes, saves and global runtime selection stay in place.")),cancel:self.lang.t("ui.cancel_2ce02b7"),confirm:Some(self.lang.text("Import")),danger:None,busy:false});}
+                    else if let Some(root)=root{self.runtime_import_choice=Some((family.clone(),path.clone(),root));self.dialog=Some(DialogState{kind:"runtime-import-confirm".into(),target:family.clone(),title:self.lang.text("Import local runtime"),detail:format!("{}\n\n{}\n\n{}",if family=="nexus-cachyos"{"CachyOS"}else{"Standard"},path,self.lang.text("Only a local diagnostic, non-promotable build output is accepted. This explicitly selects a verified release for this family, not another family. Games, prefixes, saves and global runtime selection stay in place.")),cancel:self.lang.t("ui.cancel_19766ed"),confirm:Some(self.lang.text("Import")),danger:None,busy:false});}
                 },Outcome::Cancelled=>self.dialog=None,Outcome::NoSelection=>{self.dialog=None;self.toast(ui,"info",&self.lang.text("No runtime folder was selected."));},Outcome::Failed(e)=>{self.dialog=None;self.toast(ui,"error",&self.lang.text(&e));},Outcome::Selected(_)=>{self.dialog=None;self.toast(ui,"error",&self.lang.text("The launcher companion is not connected."));}
             }self.paint(ui);return;
         }
@@ -8186,7 +8189,7 @@ mod steam_chooser_tests{
     }
     #[test]
     fn steam_choices_reject_duplicate_destinations_and_unconfirmed_success_values(){
-        let option=json!({"ticket":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","choices":[{"key":"live","label":"Active Steam account"}]});assert!(Controller::steam_options(&option).is_some());let mut duplicate=option.clone();duplicate["choices"].as_array_mut().unwrap().push(option["choices"][0].clone());assert!(Controller::steam_options(&duplicate).is_none());assert!(Controller::steam_uri_valid(&json!(crate::steam_shortcuts::uri(0x80000001))));for value in [json!(true),json!("steam://rungameid/0"),json!("https://example.invalid"),Value::Null]{assert!(!Controller::steam_uri_valid(&value));}
+        let option=json!({"ticket":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","choices":[{"key":"reuse-abc","label":"Use existing Steam profile 12345"},{"key":"live","label":"Add for the currently signed-in Steam account"}]});let (_,options)=Controller::steam_options(&option,&Lang::new("en")).unwrap();assert_eq!(options[0].1,"Use existing Steam profile 12345");assert_eq!(options[1].1,"Add for the currently signed-in Steam account");let mut duplicate=option.clone();duplicate["choices"].as_array_mut().unwrap().push(option["choices"][0].clone());assert!(Controller::steam_options(&duplicate,&Lang::new("en")).is_none());assert!(Controller::steam_uri_valid(&json!(crate::steam_shortcuts::uri(0x80000001))));for value in [json!(true),json!("steam://rungameid/0"),json!("https://example.invalid"),Value::Null]{assert!(!Controller::steam_uri_valid(&value));}
     }
 }
 

@@ -284,6 +284,7 @@ impl Controller {
         self.advance_pop_chats(ui, wire, true);
     }
     fn paint_pop_chat_identity(&mut self, peer: &str, view: &DesktopChat) {
+        view.set_chat_title(self.lang.t("ui.chat_window_title").into());
         let rows = self
             .social
             .friends

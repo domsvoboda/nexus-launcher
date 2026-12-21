@@ -44,6 +44,18 @@ class Compare(unittest.TestCase):
         self.assertEqual(rows['cs']['new_or_raw_different_on_raw_equal_english'], 1)
         self.assertEqual(rows['de']['status'], 'not exported')
 
+    def test_project_language_aliases_do_not_merge_conflicts(self):
+        files = {f.name: f.read_bytes() for f in (ROOT / 'locales').glob('*.json')}
+        files['fi-FI.json'] = files.pop('fi.json')
+        files['zh-Hans.json'] = files.pop('zh-CN.json')
+        report = tc.compare(archive(files), ROOT / 'locales')
+        rows = {r['language']: r for r in report['catalogues']}
+        for tag in ('fi', 'zh-CN', 'zh-Hant', 'uk'):
+            self.assertGreater(rows[tag]['raw_text_equal'], 0)
+        files['fi.json'] = files['fi-FI.json']
+        with self.assertRaises(tc.Problem):
+            tc.compare(archive(files), ROOT / 'locales')
+
     def test_plural_roundtrip_is_raw_difference_not_source_edit(self):
         en = json.loads((ROOT / 'locales/en.json').read_bytes())
         k = next(k for k in en if k.endswith('_one') and '{{count}}' in en[k])
@@ -80,7 +92,7 @@ class Compare(unittest.TestCase):
         self.assertEqual((method, urlsplit(path).path), ('GET', '/v2/projects/36162/export'))
         query = parse_qs(urlsplit(path).query, keep_blank_values=True)
         self.assertEqual(query['filterState'], ['TRANSLATED', 'REVIEWED'])
-        self.assertEqual(query['languages'], tc.TAGS)
+        self.assertEqual(query['languages'], 'cs de en es fi-FI fr it ja nl pl-PL pt-BR ru sv uk zh-Hans zh-Hant'.split())
         self.assertEqual(query['fileStructureTemplate'], ['ns-{namespace}/{languageTag}.{extension}'])
         self.assertEqual(query['structureDelimiter'], [''])
         self.assertNotIn('filterNamespace', query)

@@ -187,11 +187,11 @@ fn run(profile:&PathBuf,market:&str,locale:&str,cancel:&AtomicBool,tx:&mpsc::Sen
                 Settlement::Failed(stage)=>{
                     use crate::core_auth_attempt::Failure;
                     return Err(match stage {
-                        Failure::BrowserOpen=>"Nexus could not open the private sign-in window in the selected browser. [browser-open]",
-                        Failure::BrowserProtocol=>"The private browser connection ended during Microsoft sign-in. [browser-connection]",
-                        Failure::BackendProtocol=>"Nexus Backend did not complete the sign-in exchange. [backend-connection]",
-                        Failure::BackendExit=>"Nexus Backend exited before Microsoft sign-in was confirmed. [backend-exit]",
-                        Failure::Cleanup=>"Nexus could not confirm that the sign-in attempt closed cleanly. [sign-in-cleanup]",
+                        Failure::BrowserOpen=>"Nexus could not open the private sign-in window in the selected browser.",
+                        Failure::BrowserProtocol=>"The private browser connection ended during Microsoft sign-in.",
+                        Failure::BackendProtocol=>"Nexus Backend did not complete the sign-in exchange.",
+                        Failure::BackendExit=>"Nexus Backend exited before Microsoft sign-in was confirmed.",
+                        Failure::Cleanup=>"Nexus could not confirm that the sign-in attempt closed cleanly.",
                     });
                 }
                 Settlement::TransportComplete=>break,

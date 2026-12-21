@@ -392,7 +392,10 @@ impl Controller {
                     pane.person.name = name;
                     pane.status.clear();
                     pane.score = score(&result["gamerscore"])
-                        .map_or_else(String::new, |total| format!("{total} Gamerscore"));
+                        .map_or_else(String::new, |total| {
+                            let total = total.to_string();
+                            lang.t_values("native.gamerscore_value", &[("total", total.as_str())])
+                        });
                     pane.about = clean(&result["bio"], 700);
                     pane.location = clean(&result["location"], 96);
                     visit.history_target = Some(xuid.into());
