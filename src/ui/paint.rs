@@ -1129,6 +1129,25 @@ fn paint_wizard(ctrl: &mut Controller, ui: &App) {
     ui.set_wizard_signin_hint(t.t("ui.signing_in_can_also_be_done_later_from_settings_7753fd0").into());
 }
 
+fn game_release_date(raw: &str) -> Option<chrono::NaiveDate> {
+    // Use the calendar day in the Store's offset, even near midnight.
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .map(|date| date.date_naive())
+        .or_else(|_| raw.parse::<chrono::NaiveDate>())
+        .ok()
+}
+
+#[test]
+fn game_release_date_preserves_store_day_and_rejects_invalid_input() {
+    let day = chrono::NaiveDate::from_ymd_opt(2026, 9, 29);
+    for raw in ["2026-09-29", "2026-09-29T00:01:00+14:00", "2026-09-29T23:59:00-11:00"] {
+        assert_eq!(game_release_date(raw), day);
+    }
+    for raw in ["", "invalid", "2026-02-29", "2026-09-29T25:00:00Z"] {
+        assert_eq!(game_release_date(raw), None);
+    }
+}
+
 /// Game detail (`GameDetails.tsx`). Values come only from the applied
 /// `game-details` / `game-activity` / `game-achievements` replies.
 fn paint_detail(ctrl: &mut Controller, ui: &App) {
@@ -1364,8 +1383,11 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
     };
     let unavailable = t.t("ui.unavailable_ca18449");
     fact(t.t("ui.publisher_2137854"), if publisher.is_empty() { unavailable.clone() } else { publisher.clone() });
-    let release=metadata.text("releaseDate").filter(|date|!date.is_empty()).map(|date|chrono::DateTime::parse_from_rfc3339(date).map(|d|d.format("%b %-d, %Y").to_string()).unwrap_or_else(|_|date.to_owned())).unwrap_or_else(||unavailable.clone());
-    fact(t.t("ui.release_date_bd84924"),release);
+    let release = metadata.text("releaseDate")
+        .and_then(game_release_date)
+        .map(|date| super::release_notes::release_date(date, &t))
+        .unwrap_or_else(|| unavailable.clone());
+    fact(t.t("ui.release_date_bd84924"), release);
     let categories: Vec<&str> = metadata.items("categories").iter().filter_map(Json::as_str).collect();
     fact(t.t("ui.categories_b8b1d89"), if categories.is_empty() { unavailable } else { categories.join(" · ") });
     if detail.metadata.is_some() { fact(t.t("ui.metadata_source_7be21e8"), "Microsoft Store".into()); }
@@ -2111,7 +2133,7 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     ui.set_settings_bandwidth_detail(t.t("ui.limit_the_combined_game_download_speed_across_al_baea745").into());
     ui.set_settings_bandwidth_label(t.t("ui.download_speed_limit_mib_s_1b1cf51").into());
     ui.set_settings_save_bandwidth(t.t("ui.save_download_limit_8abf702").into());
-    ui.set_settings_guide_title("Nexus Overlay".into());
+    ui.set_settings_guide_title(t.t("settings.guide_title").into());
     ui.set_settings_guide_enabled(ctrl.guide_enabled());
     ui.set_settings_guide_state(t.t(if ctrl.guide_open(){"settings.close_overlay"}else{"settings.open_overlay"}).into());
     {

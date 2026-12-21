@@ -1125,6 +1125,8 @@
   "ui.saved_store_accounts_a1c4e72": "Zapisane konta Sklepu",
   "ui.xbox_player_account_021c236": "Konto gracza Xbox",
   "updates.apply": "Zastosuj aktualizacje",
+  "auth.sign_out_unknown_help": "Aktywne konta zostaną wylogowane. Zapisane konta Sklepu mogą pozostać dostępne. Rejestracja urządzenia i uprawnienia offline pozostaną bez zmian.",
+  "auth.sign_out_active_help": "Aktywne konta Sklepu i konta graczy zostaną wylogowane. Zapisane konta Sklepu pozostaną dostępne, dopóki nie usuniesz ich z listy. Rejestracja urządzenia i uprawnienia offline pozostaną bez zmian.",
   "auth.sign_out_all": "Wyloguj wszystkie konta",
   "auth.manage_multiple": "Zarządzaj wieloma kontami",
   "ui.account_in_use_5b09d3f": "W użyciu",
