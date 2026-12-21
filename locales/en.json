@@ -1799,5 +1799,16 @@
   "native.party_audio_output_is_unavailable_check_214b6121e3": "Party audio output is unavailable. Check the system output device, then reconnect to Party.",
   "native.invited_you_to_play_game_e88d19b520": "Invited you to play {{game}}",
   "language.name.cs": "Czech",
-  "social.achievement_unlock_header": "ACHIEVEMENT UNLOCKED"
+  "social.achievement_unlock_header": "ACHIEVEMENT UNLOCKED",
+  "ui.searching": "Searching...",
+  "ui.search_all_games": "Search all games",
+  "social.followers": "Followers",
+  "social.following": "Following",
+  "social.achievement_progress": "{{count}} / {{total}} achievements",
+  "social.achievements_unlocked": "{{count}} achievements unlocked",
+  "social.gamerscore_progress": "{{count}} / {{total}} Gamerscore",
+  "social.gamerscore": "{{count}} Gamerscore",
+  "ui.shader_limit_range": "0.25–1024 GiB, in steps of 0.25 GiB",
+  "offline.permissions_check_failed_retry": "Offline permissions could not be checked. Try again.",
+  "offline.permissions_check_failed": "Offline permissions could not be checked. Check your connection and sign-in, then try again."
 }

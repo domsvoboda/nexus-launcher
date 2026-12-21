@@ -227,7 +227,7 @@ pub fn paint(ctrl: &mut Controller, ui: &App) {
     // overwrite a pending shutdown reason.
     ui.set_quit_label(t.t("ui.loading_nexus_2e92cfd").into());
     ui.set_search_placeholder(t.t("ui.search_games_add_ons_and_your_library_55858e9").into());
-    ui.set_search_label(t.text(if ctrl.global_suggestions_loading(){"Searching..."}else{"Search all games"}).into());
+    ui.set_search_label(t.t(if ctrl.global_suggestions_loading(){"ui.searching"}else{"ui.search_all_games"}).into());
     ui.set_search_loading(ctrl.global_suggestions_loading());
     ui.set_notices_title(t.t("notifications.title").into());
     ui.set_notices_empty(t.t("notifications.empty").into());
@@ -629,9 +629,9 @@ fn paint_social(ctrl: &mut Controller, ui: &App) {
     ui.set_social_profile_avatar(profile_art.clone().unwrap_or_default());ui.set_social_profile_avatar_loaded(profile_art.is_some());
     let bio=profile.and_then(|p|p.text("bio")).unwrap_or("");
     let location=profile.and_then(|p|p.text("location")).unwrap_or("");
-    let counts=[("friends","Friends"),("followers","Followers"),("following","Following")].into_iter().filter_map(|(key,label)|{
+    let counts=[("friends","ui.friends_bd104d1"),("followers","social.followers"),("following","social.following")].into_iter().filter_map(|(key,label)|{
         let value=profile?.child("counts")?.number(key)?;
-        (value.is_finite() && value>=0.0 && value.fract()==0.0).then(||crate::generated::ProfileCount{label:t.text(label).into(),value:format!("{value:.0}").into()})
+        (value.is_finite() && value>=0.0 && value.fract()==0.0).then(||crate::generated::ProfileCount{label:t.t(label).into(),value:format!("{value:.0}").into()})
     }).collect::<Vec<_>>();
     let additional_details=!bio.is_empty() || !location.is_empty() || !counts.is_empty();
     ui.set_social_profile_bio(bio.into());
@@ -657,11 +657,17 @@ fn paint_social(ctrl: &mut Controller, ui: &App) {
             let pattern = match t.code().split('-').next() { Some("en") => "%-d %b %Y, %H:%M", Some("cs" | "sk" | "de") => "%-d. %-m. %Y, %H:%M", _ => "%-d/%-m/%Y, %H:%M" };
             detail.push(format!("{}: {}",t.t("ui.last_played_63abe4e"),last.with_timezone(&chrono::Local).format(pattern)));
         }
-        for (current, total, label, no_total) in [("achievementsUnlocked","achievementsTotal","achievements","achievements unlocked"),("currentGamerscore","totalGamerscore","Gamerscore","Gamerscore")] {
+        for (current, total, progress, no_total) in [
+            ("achievementsUnlocked", "achievementsTotal", "social.achievement_progress", "social.achievements_unlocked"),
+            ("currentGamerscore", "totalGamerscore", "social.gamerscore_progress", "social.gamerscore"),
+        ] {
             let Some(count)=game.number(current).filter(|count|count.is_finite() && *count>=0.0 && count.fract()==0.0) else {continue;};
             let max=game.number(total).filter(|max|*max>0.0 && *max>=count && max.fract()==0.0);
-            if let Some(max)=max {detail.push(format!("{count:.0} / {max:.0} {}",t.text(label)));}
-            else if count>0.0 {detail.push(format!("{count:.0} {}",t.text(no_total)));}
+            if let Some(max) = max {
+                detail.push(t.t_values(progress, &[("count", &format!("{count:.0}")), ("total", &format!("{max:.0}"))]));
+            } else if count > 0.0 {
+                detail.push(t.t_values(no_total, &[("count", &format!("{count:.0}"))]));
+            }
         }
         crate::generated::ProfileGame{title:game.string("name").into(),detail:detail.join("\n").into(),art:art.clone().unwrap_or_default(),loaded:art.is_some()}
     }).collect::<Vec<_>>()).unwrap_or_default();
@@ -2032,6 +2038,7 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     ui.set_settings_shader_title(t.t("ui.shader_cache_d7b5738").into());
     ui.set_settings_shader_detail(t.t("ui.limit_mesa_and_nvidia_driver_caches_per_game_13f5b89").into());
     ui.set_settings_shader_label(t.t("ui.driver_cache_limit_gib_acf77d9").into());
+    ui.set_settings_shader_range(t.t("ui.shader_limit_range").into());
     ui.set_settings_save_shader(t.t("ui.save_cache_limit_a1d0333").into());
     ui.set_settings_bandwidth_title(t.t("native.limit_download_speed_947aae8865").into());
     ui.set_settings_bandwidth_detail(t.t("ui.limit_the_combined_game_download_speed_across_al_baea745").into());

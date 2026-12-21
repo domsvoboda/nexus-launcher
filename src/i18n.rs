@@ -365,6 +365,17 @@ mod tests {
     }
 
     #[test]
+    fn polish_ui_labels_and_offline_error() {
+        let pl = Lang::new("pl-PL");
+        assert_eq!(pl.t("ui.cancel_19766ed"), "Anuluj");
+        assert_eq!(pl.t("ui.searching"), "Wyszukiwanie…");
+        assert_eq!(
+            pl.text("Offline permissions could not be checked. Check your connection and sign-in, then try again."),
+            "Nie udało się sprawdzić uprawnień offline. Sprawdź połączenie z internetem i stan logowania, a następnie spróbuj ponownie."
+        );
+    }
+
+    #[test]
     fn chinese_home_description_survives_message_lookup() {
         let lang = Lang::new("zh-CN");
         let description = lang.t("ui.import_an_existing_xodus_installation_or_install_a7f793f");

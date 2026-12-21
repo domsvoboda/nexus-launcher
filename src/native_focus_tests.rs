@@ -2345,7 +2345,7 @@ fn compiled_home_shows_three_played_games_and_account_opens_expanded_profile() {
         if let Some(ui)=weak.upgrade(){state.borrow_mut().intent(&ui,&wire,"fixture",&crate::domain::connection::Connection::Ready,&action,&target,&value);}
     });
     let game=|id:&str,played:Option<&str>|json!({"id":id,"title":id,"lastPlayed":played,"path":"/inert","installState":"ready"});
-    let snapshot=|games:Vec<serde_json::Value>|json!({"settings":{"firstRunCompleted":true},"games":games,"auth":{"stored":true,"player":"fixture-xbox","playerGamertag":"Fixture Profile"}});
+    let snapshot=|games:Vec<serde_json::Value>|json!({"settings":{"firstRunCompleted":true,"interfaceLanguage":"en"},"games":games,"auth":{"stored":true,"player":"fixture-xbox","playerGamertag":"Fixture Profile"}});
     let visual=std::env::var_os("NEXUS_RECENT_ART_CAPTURE");
     let mut last=game("last",Some("2026-11-24T08:00:00Z"));
     let (second_name, third_name) = ("Age of Empires II: Definitive Edition", "Sniper Ghost Warrior Contracts 2");
@@ -2442,13 +2442,28 @@ fn compiled_home_shows_three_played_games_and_account_opens_expanded_profile() {
     let retry=requests.try_iter().map(|raw|serde_json::from_slice::<serde_json::Value>(&raw[4..]).unwrap())
         .find(|m|m["method"]=="xbox-social-people" && m["args"]==json!(["games","me"])).unwrap();
     ctrl.borrow_mut().response(&ui,&fixture_wire,retry["id"].as_str().unwrap(),true,&json!({"truncated":true,"items":[
-        {"titleId":"30","name":"Xbox Game","lastPlayed":"2026-11-22T12:00:00Z","achievementsUnlocked":0,"achievementsTotal":56,"currentGamerscore":0,"totalGamerscore":1000},
+        {"titleId":"30","name":"Xbox Game","lastPlayed":"2026-11-22T12:00:00Z","achievementsUnlocked":0,"achievementsTotal":164,"currentGamerscore":0,"totalGamerscore":1000},
+        {"titleId":"31","name":"Partial progress","achievementsUnlocked":24,"currentGamerscore":125},
         {"titleId":"32","name":"No progress totals","achievementsUnlocked":0,"achievementsTotal":0}]}),None);frame();
-    assert!(ui.get_social_profile_games_status().contains("first 2"));
-    let model=ui.get_social_profile_games();assert!(model.row_data(0).unwrap().detail.contains("0 / 56 achievements"));
+    assert!(ui.get_social_profile_games_status().contains("first 3"));
+    let model=ui.get_social_profile_games();assert!(model.row_data(0).unwrap().detail.contains("0 / 164 achievements"));
     assert!(model.row_data(0).unwrap().detail.contains("0 / 1000 Gamerscore"));
-    assert!(model.row_data(1).unwrap().detail.is_empty());
+    assert_eq!(model.row_data(1).unwrap().detail, "24 achievements unlocked\n125 Gamerscore");
+    assert!(model.row_data(2).unwrap().detail.is_empty());
     assert!(ctrl.borrow().registry.rect(9447).is_none());
+
+    other["settings"]["interfaceLanguage"] = json!("pl-PL");
+    ctrl.borrow_mut().apply_snapshot(&ui, &other);
+    frame();
+    assert_eq!(ui.get_search_label(), "Szukaj we wszystkich grach");
+    assert_eq!(ui.get_settings_shader_range(), "Zakres: 0,25–1024 GiB, krok: 0,25 GiB. Wpisz liczbę z kropką, np. 0.25.");
+    let counts = ui.get_social_profile_counts();
+    assert_eq!(counts.row_data(1).unwrap().label, "Obserwujący");
+    assert_eq!(counts.row_data(2).unwrap().label, "Obserwowani");
+    let model = ui.get_social_profile_games();
+    assert!(model.row_data(0).unwrap().detail.ends_with("Osiągnięcia: 0 / 164\n0 / 1000 Gamerscore"));
+    assert_eq!(model.row_data(1).unwrap().detail, "Odblokowane osiągnięcia: 24\n125 Gamerscore");
+    assert!(model.row_data(2).unwrap().detail.is_empty());
     let mut other_store=other.clone();other_store["auth"]["username"]=json!("another-store-same-player");
     ctrl.borrow_mut().apply_snapshot(&ui,&other_store);frame();
     assert_eq!(ui.get_social_profile_counts().row_count(),0);

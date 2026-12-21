@@ -1797,5 +1797,16 @@
   "native.change_shortcut_908fd5139a": "Zmień skrót",
   "native.new_xbox_message_bfb8d5e211": "Nowa wiadomość Xbox",
   "native.decline_friend_request_c1c04cb0a3": "Odrzuć zaproszenie do znajomych",
-  "native.start_or_join_an_online_lobby_to_enable_5e8428a262": "Utwórz poczekalnię online lub dołącz do niej, aby móc wysyłać zaproszenia."
+  "native.start_or_join_an_online_lobby_to_enable_5e8428a262": "Utwórz poczekalnię online lub dołącz do niej, aby móc wysyłać zaproszenia.",
+  "ui.searching": "Wyszukiwanie…",
+  "ui.search_all_games": "Szukaj we wszystkich grach",
+  "social.followers": "Obserwujący",
+  "social.following": "Obserwowani",
+  "social.achievement_progress": "Osiągnięcia: {{count}} / {{total}}",
+  "social.achievements_unlocked": "Odblokowane osiągnięcia: {{count}}",
+  "social.gamerscore_progress": "{{count}} / {{total}} Gamerscore",
+  "social.gamerscore": "{{count}} Gamerscore",
+  "ui.shader_limit_range": "Zakres: 0,25–1024 GiB, krok: 0,25 GiB. Wpisz liczbę z kropką, np. 0.25.",
+  "offline.permissions_check_failed_retry": "Nie udało się sprawdzić uprawnień offline. Spróbuj ponownie.",
+  "offline.permissions_check_failed": "Nie udało się sprawdzić uprawnień offline. Sprawdź połączenie z internetem i stan logowania, a następnie spróbuj ponownie."
 }

@@ -203,6 +203,7 @@ export component SettingsPage inherits Rectangle {
     in property <string> shader-detail;
     in property <string> shader-label;
     in property <string> save-shader-label;
+    in property <string> shader-range;
     in property <string> bandwidth-title;
     in property <string> bandwidth-detail;
     in property <string> bandwidth-label;
@@ -974,7 +975,7 @@ export component SettingsPage inherits Rectangle {
                             label: root.save-shader-label; enabled: !root.busy && root.shader-enabled && !root.shader-invalid; focus-id: 6151; clicked => { root.save-shader-clicked(); }
                         }
                     }
-                    ErrorText { visible: root.shader-invalid; text: "0.25 – 1024 GiB in steps of 0.25"; }
+                    ErrorText { visible: root.shader-invalid; text: root.shader-range; }
                 }
             }
 
