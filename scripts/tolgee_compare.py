@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 
-TAGS = 'cs de en es fi fr it ja nl pl-PL pt-BR ru sv zh-CN zh-Hant'.split()
+TAGS = 'cs de en es fi fr it ja nl pl-PL pt-BR ru sv uk zh-CN zh-Hant'.split()
 HOST = 'app.tolgee.io'
 ROUTE = '/v2/projects/36162/export?' + urlencode(dict(
     format='JSON_I18NEXT', messageFormat='I18NEXT', structureDelimiter='',

@@ -27,6 +27,7 @@ pub const LANGUAGES: &[(&str, &str)] = &[
     ("pt-BR", catalog!("pt-BR")),
     ("ru", catalog!("ru")),
     ("sv", catalog!("sv")),
+    ("uk", catalog!("uk")),
     ("zh-CN", catalog!("zh-CN")),
     ("zh-Hant", catalog!("zh-Hant")),
 ];
@@ -563,6 +564,15 @@ mod tests {
                 assert_eq!(&t(&czech, key, &[]), english, "{key}");
             }
         }
+    }
+
+    #[test]
+    fn ukrainian_uses_the_reviewed_catalog_and_english_fallback() {
+        let tag = resolve(Some("system"), &["uk-UA".into()]);
+        assert_eq!(tag, "uk");
+        assert_eq!(crate::domain::json::language_display_name(&tag), "українська");
+        assert_eq!(t(&tag, "common.remove_game", &[("game", "Nexus")]), "Видалити Nexus?");
+        assert_eq!(t(&tag, "ui.home_3a78695", &[]), "Home");
     }
 
     #[test]

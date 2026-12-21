@@ -26,7 +26,9 @@ class Compare(unittest.TestCase):
     def test_native_integration(self):
         files = {f.name: f.read_bytes() for f in (ROOT / 'locales').glob('*.json')}
         report = tc.compare(archive(files), ROOT / 'locales')
-        self.assertEqual(len(report['catalogues']), 15)
+        self.assertEqual(len(report['catalogues']), 16)
+        self.assertIn('uk', tc.TAGS)
+        self.assertEqual({row['language'] + '.json' for row in report['catalogues']}, set(files))
         for row in report['catalogues']:
             self.assertEqual(row['raw_text_equal'], len(json.loads(files[row['language'] + '.json'])))
             self.assertEqual(row['raw_text_different'] + row['native_only'] + row['export_only'], 0)

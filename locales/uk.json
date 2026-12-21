@@ -1,0 +1,18 @@
+{
+  "common.remove_game": "Видалити {{game}}?",
+  "auth.passkey_label": "Допомога з ключами доступу у Nexus Launcher",
+  "downloads.progress": "{{state}}, {{percent}}%",
+  "downloads.current": "{{state}} ({{current}} з {{total}})",
+  "auth.window_title": "Вхід в Xodus",
+  "auth.browser": "Продовжити у браузері",
+  "downloads.resume_update": "Продовжити оновлення",
+  "cloud.warning_title": "Хмарні збереження вимагають уваги",
+  "cloud.view_game": "Подивитися гру",
+  "auth.change_player_account": "Змінити обліковий запис гравця",
+  "auth.sign_out_all": "Вийти з усіх облікових записів",
+  "auth.manage_multiple": "Управляти декількома обліковими записами",
+  "auth.store_account": "Обліковий запис Store",
+  "backend.install_from_archive": "Встановити з архіву",
+  "backend.local_installed": "На цьому хості встановлений та підтверджений локальний бекенд, а не опублікований реліз.",
+  "backend.local_build": "Локальна збірка. Не опублікований реліз."
+}

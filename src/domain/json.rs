@@ -155,6 +155,7 @@ pub fn language_display_name(language: &str) -> String {
         "pt-BR" => "português (Brasil)",
         "ru" => "русский",
         "sv" => "svenska",
+        "uk" => "українська",
         "zh-CN" => "中文（简体）",
         "zh-Hant" => "中文（繁體）",
         other => other,
