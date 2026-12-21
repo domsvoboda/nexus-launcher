@@ -5241,8 +5241,8 @@ impl Controller {
         push("content", self.lang.t("ui.manage_content_459a3de"), queueable && has_store && self.library_available()
             && self.implemented("game-content") && game.as_ref().is_some_and(|game| game.ready()), false);
         push("settings", self.lang.t("ui.game_settings_fece860"), self.implemented("update-game"), false);
-        for (action,title) in [("desktop","Add to desktop"),("applications","Add to applications menu")]{
-            push(action,self.lang.text(title),game.as_ref().is_some_and(|game|game.ready())&&self.companion_note.is_empty()&&self.implemented("create-game-shortcut")&&!self.pending.values().any(|method|method=="create-game-shortcut"),false);
+        for (action,title) in [("desktop","ui.create_desktop_shortcut_bf2f4ab"),("applications","ui.add_to_applications_menu_0c0294f")]{
+            push(action,self.lang.t(title),game.as_ref().is_some_and(|game|game.ready())&&self.companion_note.is_empty()&&self.implemented("create-game-shortcut")&&!self.pending.values().any(|method|method=="create-game-shortcut"),false);
         }
         push("steam",self.lang.text("Add to Steam"),game.as_ref().is_some_and(|game|game.ready())&&self.steam_available(),false);
         push("vc", self.lang.t("ui.install_update_vc_79a9f19"), self.can_install_vc(id), false);

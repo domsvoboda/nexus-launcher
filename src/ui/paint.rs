@@ -137,6 +137,39 @@ fn paint_queue_preview(ctrl: &mut Controller, ui: &App, t: &crate::i18n::Lang, s
     ui.set_queue_preview_rows(sync_model(ui.get_queue_preview_rows(), rows));
 }
 
+fn recent_game_detail(t: &crate::i18n::Lang, game: &GameVm) -> String {
+    let Some(time) = game.last_played.as_deref().and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok()) else {
+        return t.t(if game.ready() { "ui.ready_to_play" } else { "ui.in_your_library_b9da1b7" });
+    };
+    match (chrono::Utc::now() - time.with_timezone(&chrono::Utc)).num_days().max(0) {
+        0 => t.t("ui.last_played_today"),
+        1 => t.t("ui.last_played_one_day_ago"),
+        days => t.t_values("ui.last_played_days_ago", &[("days", &days.to_string())]),
+    }
+}
+
+#[test]
+fn recent_game_detail_localizes_elapsed_days_and_missing_history() {
+    let pl = crate::i18n::Lang::new("pl-PL");
+    let en = crate::i18n::Lang::new("en");
+    let mut game = GameVm::from_json(&Json::from_value(&serde_json::json!({"id":"fixture"}))).unwrap();
+    assert_eq!(recent_game_detail(&pl, &game), "W Twojej bibliotece");
+    game.install_state = "ready".into();
+    game.last_played = Some("invalid".into());
+    assert_eq!(recent_game_detail(&pl, &game), "Gotowe do grania");
+    let now = chrono::Utc::now();
+    for (days, polish, english) in [
+        (-1, "Ostatnio grano dzisiaj", "Last played today"),
+        (0, "Ostatnio grano dzisiaj", "Last played today"),
+        (1, "Ostatnio grano: 1 dzień temu", "Last played 1d ago"),
+        (21, "Ostatnio grano: 21 dni temu", "Last played 21d ago"),
+    ] {
+        game.last_played = Some((now - chrono::Duration::days(days)).to_rfc3339());
+        assert_eq!(recent_game_detail(&pl, &game), polish);
+        assert_eq!(recent_game_detail(&en, &game), english);
+    }
+}
+
 pub fn paint(ctrl: &mut Controller, ui: &App) {
     ctrl.pad_mode=ui.get_pad();
     ui.global::<crate::generated::Focus>().set_pad(ctrl.pad_mode);
@@ -202,7 +235,7 @@ pub fn paint(ctrl: &mut Controller, ui: &App) {
         recents.push(RecentRow {
             id: game.id.clone().into(),
             title: game.title.clone().into(),
-            detail: game.last_played.as_deref().and_then(|value|chrono::DateTime::parse_from_rfc3339(value).ok()).map(|time|{let days=(chrono::Utc::now()-time.with_timezone(&chrono::Utc)).num_days().max(0);t.text(&if days==0{"Last played today".to_owned()}else{format!("Last played {days}d ago")})}).unwrap_or_else(||t.text(if game.ready(){"Ready to play"}else{"In your library"})).into(),
+            detail: recent_game_detail(&t, game).into(),
             art: image.clone().unwrap_or_default(),
             loaded: image.is_some(),
             focus_id: 1110 + index as i32,
@@ -258,7 +291,7 @@ pub fn paint(ctrl: &mut Controller, ui: &App) {
         results.push(RecentRow {
             id: game.id.clone().into(),
             title: game.title.clone().into(),
-            detail: game.last_played.as_deref().and_then(|value|chrono::DateTime::parse_from_rfc3339(value).ok()).map(|time|{let days=(chrono::Utc::now()-time.with_timezone(&chrono::Utc)).num_days().max(0);t.text(&if days==0{"Last played today".to_owned()}else{format!("Last played {days}d ago")})}).unwrap_or_else(||t.text(if game.ready(){"Ready to play"}else{"In your library"})).into(),
+            detail: recent_game_detail(&t, game).into(),
             art: image.clone().unwrap_or_default(),
             loaded: image.is_some(),
             focus_id: 14100 + index as i32,
@@ -1989,7 +2022,7 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
             if let Some(error)=review.text("error") {lines.push(t.text(error));}
             if let Some(available)=review.child("available") {
                 if let Some(version)=available.text("version") {
-                    let channel=t.text(if available.text("channel")==Some("prerelease"){"Prerelease"}else{"Stable"});
+                    let channel=t.t(if available.text("channel")==Some("prerelease"){"native.pre_release_a90d2f735a"}else{"runtime.stable"});
                     lines.push(format!("{} · {channel}",t.t_values("runtime.families_available",&[("version",version)])));
                 }
                 if let (false,Some(launcher),Some(backend))=(review.flag("installSupported").unwrap_or(true),available.text("requiresLauncherVersion"),available.text("requiresBackendVersion")) {
@@ -2046,7 +2079,7 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     ui.set_settings_save_bandwidth(t.t("ui.save_download_limit_8abf702").into());
     ui.set_settings_guide_title("Nexus Overlay".into());
     ui.set_settings_guide_enabled(ctrl.guide_enabled());
-    ui.set_settings_guide_state(t.text(if ctrl.guide_open(){"Close overlay"}else{"Open overlay"}).into());
+    ui.set_settings_guide_state(t.t(if ctrl.guide_open(){"settings.close_overlay"}else{"settings.open_overlay"}).into());
     {
         use crate::platform::guide_shortcut::Status;
         let shortcut = &ctrl.guide_shortcut;
@@ -2501,12 +2534,12 @@ fn paint_overlays(ctrl: &mut Controller, ui: &App) {
             }
         };
         if let Some(base)=plan.items("choices").iter().find(|r|r.text("contentId")==Some(content)) {
-            rows.push(crate::generated::InstallContentRow{content_id:content.into(),title:format!("{} ({})",base.text("title").unwrap_or("Base game"),t.text("Required")).into(),detail:package_sizes(base).into(),checked:true,enabled:false});
+            rows.push(crate::generated::InstallContentRow{content_id:content.into(),title:format!("{} ({})",base.text("title").map(str::to_owned).unwrap_or_else(|| t.t("install.base_game")),t.text("Required")).into(),detail:package_sizes(base).into(),checked:true,enabled:false});
             for addon in base.items("addons") {
                 let cid=addon.text("contentId").unwrap_or("");let checked=selected.iter().any(|s|s==cid);
                 let enabled=addon.bool_or("installable",false)&&!cid.is_empty()&&(checked||selected.len()<32);
                 let detail=if addon.bool_or("licenseOnly",false){t.text("No separate download. The game verifies this license.")}else{package_sizes(addon)};
-                rows.push(crate::generated::InstallContentRow{content_id:cid.into(),title:addon.text("title").unwrap_or("Add-on").into(),detail:detail.into(),checked,enabled});
+                rows.push(crate::generated::InstallContentRow{content_id:cid.into(),title:addon.text("title").map(str::to_owned).unwrap_or_else(|| t.t("install.add_on")).into(),detail:detail.into(),checked,enabled});
             }
         }
         let (total,known)=ctrl.install_space();
