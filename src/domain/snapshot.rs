@@ -150,24 +150,27 @@ pub fn runtime_family_installed(snapshot: &Json, family: &str) -> bool {
     })
 }
 
+pub fn game_runtime_label(id: &str, t: &crate::i18n::Lang) -> String {
+    match id {
+        "default" => t.t("runtime.family_standard_default"),
+        "nexus" => t.t("native.standard_runtime_f315959711"),
+        "nexus-cachyos" => t.t("native.cachyos_runtime_81a5eb9b26"),
+        other => other.to_owned(),
+    }
+}
+
 // Source: upstream/src/shared/game-language.ts. These are override options,
 // not a claim that the package provides these translations.
 const GAME_LOCALE_OVERRIDES: &[&str] = &[
     "ar-SA", "bg-BG", "cs-CZ", "da-DK", "de-DE", "el-GR", "en-US", "en-GB", "es-ES", "es-MX", "fi-FI", "fr-FR", "he-IL", "hu-HU", "id-ID", "it-IT", "ja-JP", "ko-KR", "nb-NO", "nl-NL", "pl-PL", "pt-BR", "pt-PT", "ro-RO", "ru-RU", "sk-SK", "sv-SE", "th-TH", "tr-TR", "uk-UA", "vi-VN", "zh-CN", "zh-TW",
 ];
 
-pub fn game_locale_label(locale: &str) -> String {
-    let mut parts = locale.split('-');
-    let language = parts.next().unwrap_or_default().to_ascii_lowercase();
-    let name = match language.as_str() {
-        "ar" => "Arabic", "bg" => "Bulgarian", "cs" => "Czech", "da" => "Danish", "de" => "German",
-        "el" => "Greek", "en" => "English", "es" => "Spanish", "fi" => "Finnish", "fr" => "French",
-        "he" => "Hebrew", "hu" => "Hungarian", "id" => "Indonesian", "it" => "Italian", "ja" => "Japanese",
-        "ko" => "Korean", "nb" => "Norwegian Bokmål", "nl" => "Dutch", "pl" => "Polish", "pt" => "Portuguese",
-        "ro" => "Romanian", "ru" => "Russian", "sk" => "Slovak", "sv" => "Swedish", "th" => "Thai",
-        "tr" => "Turkish", "uk" => "Ukrainian", "vi" => "Vietnamese", "zh" => "Chinese",
-        _ => return locale.to_owned(),
-    };
+pub fn game_locale_label(locale: &str, t: &crate::i18n::Lang) -> String {
+    let language = locale.split('-').next().unwrap_or_default();
+    if !GAME_LOCALE_OVERRIDES.iter().any(|code| code.split('-').next().is_some_and(|id| id.eq_ignore_ascii_case(language))) {
+        return locale.to_owned();
+    }
+    let name = t.t(&format!("language.name.{}", language.to_ascii_lowercase()));
     format!("{name} ({locale})")
 }
 
@@ -177,16 +180,16 @@ pub fn game_locale_choices(locales: &[String], current: &str, t: &crate::i18n::L
     let listed: Vec<_> = locales.iter().filter(|code| !code.is_empty() && !code.starts_with(':') && seen.insert(code.to_ascii_lowercase())).collect();
     if !listed.is_empty() {
         rows.push((":package".into(), t.t("ui.package_listed_languages_df183fc"), false));
-        rows.extend(listed.into_iter().map(|code| (code.clone(), game_locale_label(code), code.eq_ignore_ascii_case(current))));
+        rows.extend(listed.into_iter().map(|code| (code.clone(), game_locale_label(code, t), code.eq_ignore_ascii_case(current))));
     }
     rows.push((":overrides".into(), t.t("ui.language_overrides_support_varies_5d10f28"), false));
     for code in GAME_LOCALE_OVERRIDES {
         if seen.insert(code.to_ascii_lowercase()) {
-            rows.push(((*code).into(), game_locale_label(code), code.eq_ignore_ascii_case(current)));
+            rows.push(((*code).into(), game_locale_label(code, t), code.eq_ignore_ascii_case(current)));
         }
     }
     if !current.is_empty() && !current.starts_with(':') && !seen.contains(&current.to_ascii_lowercase()) {
-        rows.push((current.into(), game_locale_label(current), true));
+        rows.push((current.into(), game_locale_label(current, t), true));
     }
     rows
 }
@@ -798,10 +801,8 @@ pub fn top_status(snapshot: &Json, t: &crate::i18n::Lang) -> Option<(String, Str
                     .unwrap_or("")
                     .trim_start_matches("runtime-")
                     .trim_start_matches("cachyos-");
-                let label = super::util::runtime_family_label(id);
-                let mut entry = t.t_values("home.runtime_update", &[("version", &format!("{label} {version}"))]);
-                entry = entry.trim().to_string();
-                updates.push(entry);
+                let label = super::util::runtime_family_label(id, t);
+                updates.push(format!("{label} {version}").trim().to_string());
             }
         }
     }
@@ -826,6 +827,64 @@ pub fn stamp(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn game_language_names_keep_codes_and_selection() {
+        let pl = crate::i18n::Lang::new("pl-PL");
+        let en = crate::i18n::Lang::new("en");
+        let expected = [
+            ("ar", "Arabic", "Arabski"),
+            ("bg", "Bulgarian", "Bułgarski"),
+            ("cs", "Czech", "Czeski"),
+            ("da", "Danish", "Duński"),
+            ("de", "German", "Niemiecki"),
+            ("el", "Greek", "Grecki"),
+            ("en", "English", "Angielski"),
+            ("es", "Spanish", "Hiszpański"),
+            ("fi", "Finnish", "Fiński"),
+            ("fr", "French", "Francuski"),
+            ("he", "Hebrew", "Hebrajski"),
+            ("hu", "Hungarian", "Węgierski"),
+            ("id", "Indonesian", "Indonezyjski"),
+            ("it", "Italian", "Włoski"),
+            ("ja", "Japanese", "Japoński"),
+            ("ko", "Korean", "Koreański"),
+            ("nb", "Norwegian Bokmål", "Norweski bokmål"),
+            ("nl", "Dutch", "Niderlandzki"),
+            ("pl", "Polish", "Polski"),
+            ("pt", "Portuguese", "Portugalski"),
+            ("ro", "Romanian", "Rumuński"),
+            ("ru", "Russian", "Rosyjski"),
+            ("sk", "Slovak", "Słowacki"),
+            ("sv", "Swedish", "Szwedzki"),
+            ("th", "Thai", "Tajski"),
+            ("tr", "Turkish", "Turecki"),
+            ("uk", "Ukrainian", "Ukraiński"),
+            ("vi", "Vietnamese", "Wietnamski"),
+            ("zh", "Chinese", "Chiński"),
+        ];
+        for (code, english, polish) in expected {
+            assert_eq!(game_locale_label(code, &en), format!("{english} ({code})"));
+            assert_eq!(game_locale_label(code, &pl), format!("{polish} ({code})"));
+        }
+        let options = game_locale_choices(&["EN-ca".into(), "en-CA".into()], "en-CA", &pl);
+        assert_eq!(options.iter().filter(|row| row.2).count(), 1);
+        assert!(options.contains(&("EN-ca".into(), "Angielski (EN-ca)".into(), true)));
+        assert_eq!(game_locale_label("sr-Latn-RS", &pl), "sr-Latn-RS");
+    }
+
+    #[test]
+    fn runtime_badge_localizes_known_families_only() {
+        let pl = crate::i18n::Lang::new("pl-PL");
+        let data = parse(&serde_json::json!({"runtime":{"managedFamilies":[
+            {"id":"nexus","installed":{},"updateAvailable":true,"available":{"version":"runtime-12"}},
+            {"id":"nexus-cachyos","installed":{},"updateAvailable":true,"available":{"version":"cachyos-10"}}
+        ]}}));
+        let (_, text) = top_status(&data, &pl).unwrap();
+        assert!(text.contains("Środowisko uruchomieniowe Nexus 12"));
+        assert!(text.contains("Środowisko uruchomieniowe CachyOS 10"));
+        assert_eq!(crate::domain::util::runtime_family_label("custom", &pl), "custom");
+    }
+
     #[test]
     fn native_component_badge_only_reports_ready_unconsumed_updates_or_restart() {
         let lang=crate::i18n::Lang::new("en");

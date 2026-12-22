@@ -206,6 +206,26 @@ mod install_flow_tests {
         ctrl.game_settings.as_mut().unwrap().save_request=Some("pending".into());assert_eq!(ctrl.game_setting_key_for_label("game-runtime",&standard[0].1),None);
     }
     #[test]
+    fn localized_game_runtime_labels_round_trip_without_changing_family_ids() {
+        let mut ctrl = Controller::new(Lang::new("pl-PL"));
+        ctrl.snapshot = snapshot::parse(&json!({"runtime":{"variants":[{"id":"nexus"},{"id":"nexus-cachyos"}]}}));
+        ctrl.game_settings = Some(GameSettingsDraft {
+            title: "Fixture".into(), locale: String::new(), runtime: "nexus".into(), runtime_at_open: "nexus".into(),
+            cloud_saves_disabled: false, cloud_saves_disabled_at_open: false, launch_tools: Default::default(),
+            tools_at_open: Default::default(), package_locales: vec![], locale_request: None, save_request: None,
+        });
+        for (id, label) in [
+            ("default", "Standardowe (domyślne)"),
+            ("nexus", "Standardowe środowisko uruchomieniowe"),
+            ("nexus-cachyos", "Środowisko uruchomieniowe CachyOS"),
+        ] {
+            assert_eq!(ctrl.game_setting_key_for_label("game-runtime", label).as_deref(), Some(id));
+        }
+        assert_eq!(ctrl.component_label("Standard runtime".into()), "Standardowe środowisko uruchomieniowe");
+        assert_eq!(ctrl.component_label("Nexus Backend".into()), "Nexus Backend");
+    }
+
+    #[test]
     fn store_access_batches_keep_previous_visible_access_and_reset_on_account_change() {
         let mut ctrl=Controller::new(Lang::new("en"));
         ctrl.snapshot=Json::from_value(&json!({"auth":{"stored":true,"running":false,"username":"fixture"},"credentialStore":{"provider":"portable"},"settings":{"market":"CZ"}}));
@@ -288,6 +308,8 @@ pub struct Controller {
     backend_bootstrap_pending: bool,
     activity_cache: Vec<(ActivityKey,std::time::Instant,Json)>,
     home_feed_requests: [Option<(String,Option<String>)>;2],
+    store_search_request: Option<String>,
+    store_browse_request: Option<String>,
     home_feed_next: [Option<std::time::Instant>;2],
     shelf_windows: [(usize,usize);2],
     pub(crate) store_art_rows:(usize,usize),
@@ -857,6 +879,8 @@ impl Controller {
             backend_bootstrap_pending: false,
             activity_cache: Vec::new(),
             home_feed_requests: [None,None],
+            store_search_request: None,
+            store_browse_request: None,
             home_feed_next:[None,None],
             shelf_windows:[(0,7);2],
             store_art_rows:(0,3),
@@ -1042,7 +1066,7 @@ impl Controller {
             self.store_load_featured(ui,wire,false);
         }
         if self.page == "store" {
-            self.store_load_featured(ui, wire, false);
+            self.ensure_store_catalog(ui, wire);
         }
         self.ensure_library(ui, wire);
     }
@@ -1710,7 +1734,7 @@ impl Controller {
         if !self.can_install_runtime_release(family) {return;}
         let Some((view, args)) = self.runtime_install_request(family) else {return;};
         if view.text("planId").is_some() {
-            let name = self.lang.text(if family=="nexus" {"Standard Runtime"} else {"CachyOS Runtime"});
+            let name = snapshot::game_runtime_label(family, &self.lang);
             let version = view.child("available").and_then(|available| available.text("version"));
             let version_line = match (view.text("currentVersion"), version) {
                 (Some(current), Some(target)) => format!("{name}: {current} → {target}"),
@@ -1862,6 +1886,17 @@ impl Controller {
     pub fn response(&mut self, ui: &App, wire: &Wire, id: &str, ok: bool, result: &Value, error: Option<&Value>) {
         let method = self.pending.remove(id).unwrap_or_default();
         let label = self.pending_labels.remove(id).unwrap_or_default();
+        // Search and browse replies have a single owner, for both success and
+        // failure. A superseded page may not clear the new owner's spinner.
+        let owner = match (method.as_str(), label.as_str()) {
+            ("catalog-search", "search" | "search-more") => Some(&mut self.store_search_request),
+            ("catalog-browse", "browse") => Some(&mut self.store_browse_request),
+            _ => None,
+        };
+        if let Some(owner) = owner {
+            if owner.as_deref() != Some(id) { return; }
+            *owner = None;
+        }
         if label=="startup-components" {self.paint(ui);return;}
         if matches!(label.as_str(), overlay_controller::GUIDE_RELATIONSHIP_READ | overlay_controller::GUIDE_RELATIONSHIP_WRITE) {self.guide_relationship_reply(ui,wire,&label,id,ok,result);return;}
         if label == overlay_controller::DIRECTORY_REPLY {self.guide_directory_reply(id,ok,result);return;}
@@ -1904,7 +1939,7 @@ impl Controller {
                 } else if art.attempts == 1 && error.is_some_and(|value|value["code"] == "CATALOG_BUSY") {
                     art.retry_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(400));
                 }
-                self.remember_warm_home();
+                self.remember_warm_art();
                 self.paint(ui);
                 self.refresh_home_runtime(ui, wire);
                 self.refresh_recent_art(ui, wire);
@@ -1916,7 +1951,7 @@ impl Controller {
                 let (_, owner) = self.home_history_request.take().unwrap();
                 if Self::home_history_owner(&self.snapshot).as_deref() == Some(&owner) && ok && result["items"].is_array() {
                     self.home_history = Some((owner, Json::from_value(&result["items"])));
-                    self.remember_warm_home();
+                    self.remember_warm_history();
                     self.paint(ui);
                     self.refresh_home_runtime(ui, wire);
                     self.refresh_home_art(ui, wire);
@@ -2092,7 +2127,7 @@ impl Controller {
             if !self.dialog.as_ref().is_some_and(|d|d.kind=="parity-review"&&d.target==id){return;}
             self.dialog=None;
             if ok && result["family"]==label && result["review"].as_str().is_some_and(|s|crate::core_backend_release::hex(s,64)) {
-                let name=if label=="nexus"{"Standard"}else{"CachyOS"};
+                let name=snapshot::game_runtime_label(&label, &self.lang);
                 let build=|k:&str|result[k].as_str().filter(|s|crate::core_backend_release::hex(s,64)).map(|s|&s[..12]).unwrap_or("?");
                 let explanation=self.lang.t("native.only_this_runtime_family_changes_games_sav_1a9368b6af");
                 self.dialog=Some(DialogState{kind:"runtime-rollback-confirm".into(),target:json!([label,result["review"]]).to_string(),title:self.lang.t("native.return_to_the_previous_runtime_bda20d346e"),detail:format!("{name}: {} → {}\n\n{explanation}",build("current"),build("previous")),cancel:self.lang.t("ui.cancel_19766ed"),confirm:Some(self.lang.t("native.roll_back_931f703d15")),danger:None,busy:false});
@@ -2182,6 +2217,7 @@ impl Controller {
                 if let Some((item, name, committed)) = plan.filter(|plan|plan.text("scope")!=Some("backend") || !snapshot::component_plan_expired(plan))
                     .and_then(|plan| Self::retry_component(plan, result, &self.lang)) {
                     let action = self.lang.text(if committed { "Verify activation" } else { "Retry component" });
+                    let name = self.component_label(name);
                     detail = format!("{action}: {name}\n\n{detail}");
                     self.component_update_retry = Some(item);
                     confirm = Some(action);
@@ -2822,7 +2858,7 @@ impl Controller {
                 dialog.busy = false;
                 if was_deleting {dialog.danger=None;self.cancel_delete_review=None;}
                 let detail = error.and_then(|data| data.get("message")).and_then(Value::as_str).unwrap_or("Could not cancel this download.");
-                dialog.detail = self.lang.text(detail);
+                dialog.detail = self.lang.download_error(detail);
             }
             self.paint(ui);
             return;
@@ -3045,7 +3081,9 @@ impl Controller {
                 // Core returns Settings directly, not an AppSnapshot. Apply a
                 // committed preference before a subsequent window close.
                 if let Some(settings) = result.as_object().map(|_| result) {
-                    let previous_scale = SettingsVm::from_json(&self.snapshot).interface_scale;
+                    let previous_settings = SettingsVm::from_json(&self.snapshot);
+                    let previous_market = self.ui_catalog_market();
+                    let previous_language = self.lang.code().to_owned();
                     let mut clone = self.snapshot.clone();
                     clone.set("settings", Some(Json::from_value(settings)));
                     self.invalidate_achievement_language(&clone);
@@ -3068,11 +3106,16 @@ impl Controller {
                         self.toast(ui, "success", &self.lang.t("ui.settings_saved_ae493e2"));
                     }
                     self.apply_language();
+                    if previous_market != self.ui_catalog_market() || previous_language != self.lang.code()
+                        || previous_settings.market != SettingsVm::from_json(&self.snapshot).market {
+                        self.invalidate_catalog_scope();
+                        self.initial_pending = true;
+                    }
                     if label == "save-interface" {
                         let updated = SettingsVm::from_json(&self.snapshot);
                         self.settings.interface_language = updated.interface_language;
                         self.settings.interface_scale = updated.interface_scale;
-                        let message = if updated.interface_scale != previous_scale {
+                        let message = if updated.interface_scale != previous_settings.interface_scale {
                             self.lang.t("native.saved_reopen_nexus_to_apply_the_interface_c545e97254")
                         } else {
                             self.lang.t("ui.settings_saved_ae493e2")
@@ -3242,6 +3285,8 @@ impl Controller {
         self.snapshot_attempts = 0;
         let first_snapshot = !self.has_snapshot;
         let previous_settings = SettingsVm::from_json(&self.snapshot);
+        let previous_market = self.ui_catalog_market();
+        let previous_language = self.lang.code().to_owned();
         let next = Json::from_value(value);
         let before_auth=AuthVm::from_json(&self.snapshot);
         let next_auth=AuthVm::from_json(&next);
@@ -3283,7 +3328,8 @@ impl Controller {
             || !Self::same_content_target(&self.snapshot,&next,&self.content.game_id)) {
             self.content = ContentState::default();
         }
-        if Self::home_history_owner(&self.snapshot) != Self::home_history_owner(&next) {
+        let history_owner_changed = Self::home_history_owner(&self.snapshot) != Self::home_history_owner(&next);
+        if history_owner_changed {
             self.social.friends=None;
             self.social.inbox=None;
             self.party_reads = PartyReads::default();
@@ -3294,6 +3340,7 @@ impl Controller {
             self.home_history = None;
             self.home_history_request = None;
             self.home_history_next = None;
+            self.recent_art.clear();
         }
         let previous_party=self.snapshot.child("partyVoice").and_then(|v|v.text("phase"));
         let next_party=next.child("partyVoice").and_then(|v|v.text("phase"));
@@ -3312,8 +3359,6 @@ impl Controller {
         let party_invite_outcome=if same_party && Self::home_history_owner(&self.snapshot)==Self::home_history_owner(&next)
             && old_voice.is_some_and(|v|v.bool_or("invitePending",false)) {new_voice.and_then(|v|v.flag("inviteResult"))} else {None};
         self.game_invites.sync(&next);
-        let history_scope_changed=Self::home_history_owner(&self.snapshot)!=Self::home_history_owner(&next)
-            || previous_settings.market!=SettingsVm::from_json(&next).market;
         let backend_activated=self.snapshot.text("backendBootstrap")!=Some("ready") && next.text("backendBootstrap")==Some("ready");
         let previous_cloud=self.detail_cloud.for_game(&self.snapshot,&self.detail.id);
         let cloud_scope_changed=self.detail_cloud.update(&next);
@@ -3324,14 +3369,14 @@ impl Controller {
         self.snapshot = next;
         self.invalidate_prepared_download_delete();
         self.sync_chat_invite_mailbox();
-        if first_snapshot || previous_settings.market!=SettingsVm::from_json(&self.snapshot).market {
-            self.home_feed_requests=[None,None];self.home_feed_next=[None,None];
-            self.store.featured=None;self.store.featured_loading=false;self.store.featured_error=None;
-            self.store.browse=None;self.store.browse_loading=false;self.store.browse_error=None;
-            self.gamepass=GamepassState::default();
-            self.restore_home_feeds();
+        self.apply_language();
+        let market_changed = previous_market != self.ui_catalog_market();
+        if first_snapshot || market_changed || previous_language != self.lang.code()
+            || previous_settings.market != SettingsVm::from_json(&self.snapshot).market {
+            self.invalidate_catalog_scope();
+        } else if history_owner_changed {
+            self.restore_warm_home();
         }
-        if history_scope_changed {self.restore_warm_home();}
         if let Some(confirmed)=party_invite_outcome {
             let message=if confirmed{self.lang.t("native.party_invitation_sent_5fe3a73c84")}
                 else{self.lang.t("native.xbox_did_not_confirm_sending_the_party_inv_7c4b9a64f8")};
@@ -3345,7 +3390,6 @@ impl Controller {
         // The host drains multiple Core frames before initial() runs. A
         // second snapshot must not cancel the pending startup account read.
         self.backend_bootstrap_pending |= first_snapshot || backend_activated;
-        self.apply_language();
         // Source `reconcileSettingsDraft`: refresh the draft only while the form
         // is untouched or the snapshot value changed since the last load.
         let settings = SettingsVm::from_json(&self.snapshot);
@@ -3471,7 +3515,7 @@ impl Controller {
         let settings = SettingsVm::from_json(&self.snapshot);
         self.language_preference = settings.interface_language.clone();
         let resolved = crate::i18n::resolve_local(Some(&settings.interface_language));
-        self.lang = Lang::new(&resolved);
+        if resolved != self.lang.code() { self.lang = Lang::new(&resolved); }
     }
 
     // ----------------------------------------------------------------- intents
@@ -3543,8 +3587,7 @@ impl Controller {
             self.refresh_home_art(ui, wire);
         }
         if page == "store" {
-            self.store_load_featured(ui, wire, false);
-            self.start_store_continuation(ui,wire);
+            self.ensure_store_catalog(ui, wire);
         }
         if page == "downloads" { self.refresh_home_art(ui, wire); }
         if page == "home" {
@@ -4461,6 +4504,14 @@ impl Controller {
             && self.dialog.is_none() && self.picker.is_none()
     }
 
+    fn component_label(&self, label: String) -> String {
+        match label.as_str() {
+            "Standard runtime" => self.lang.t("runtime.standard_title"),
+            "CachyOS runtime" => self.lang.t("runtime.cachyos_title"),
+            _ => label,
+        }
+    }
+
     fn show_component_plan(&mut self, ui:&App, plan:Json) {
         if self.page!="settings" || self.dialog.is_some() || self.picker.is_some() {return;}
         let applicable = self.can_apply_component_plan(&plan);
@@ -4484,6 +4535,7 @@ impl Controller {
                 (_, Some(target)) => format!(" ({target})"),
                 _ => String::new(),
             };
+            let label = self.component_label(label);
             lines.push(format!("{label}: {status}{versions}"));
         }
         if lines.is_empty() { lines.push(self.lang.text("No component update results are available.")); }
@@ -4616,6 +4668,7 @@ impl Controller {
                 Some("committed-needs-attention") => self.lang.text("Applied, needs attention"),
                 _ => self.lang.text("Result could not be verified"),
             };
+            let label = self.component_label(label);
             let mut line = format!("{label}: {outcome}");
             if let Some(message) = item.text("message") {
                 let message: String = message.chars().filter(|ch| !ch.is_control()).take(320).collect();
@@ -4649,7 +4702,7 @@ impl Controller {
             status.child("backend").filter(|b|b.child("plan").and_then(|p|p.text("id"))==Some(plan_id))?
         };
         let phase: String = section.text("phase")?.chars().filter(|ch| !ch.is_control()).take(112).collect();
-        (!phase.is_empty()).then_some(phase)
+        (!phase.is_empty()).then(|| self.component_label(phase))
     }
 
     pub(crate) fn parallel_draft(&self) -> Option<i64> {
@@ -5019,6 +5072,22 @@ impl Controller {
     }
     // ---------------------------------------------------------------- store
 
+    fn ensure_store_catalog(&mut self, ui: &App, wire: &Wire) {
+        if !self.has_snapshot || !self.companion_note.is_empty() { return; }
+        if self.recent_collection_open {
+            self.gamepass_load(ui, wire, false);
+            return;
+        }
+        if self.store.search_query.is_empty() {
+            self.store_load_featured(ui, wire, false);
+            self.start_store_continuation(ui, wire);
+        } else if !self.store.searching && self.store.search.is_none() && self.store.search_error.is_none()
+            && self.implemented("catalog-search") {
+            let query = self.store.search_query.clone();
+            self.store_search(ui, wire, &query);
+        }
+    }
+
     fn store_load_featured(&mut self, ui: &App, wire: &Wire, force: bool) {
         self.load_home_feed(ui,wire,0,force);
     }
@@ -5078,7 +5147,8 @@ impl Controller {
             Some(cursor) => vec![json!(cursor)],
             None => Vec::new(),
         };
-        if self.send(ui, wire, "catalog-browse", args, "browse").is_err() {
+        self.store_browse_request = self.send(ui, wire, "catalog-browse", args, "browse").ok();
+        if self.store_browse_request.is_none() {
             self.store.browse_loading = false;
         }
         self.paint(ui);
@@ -5091,20 +5161,22 @@ impl Controller {
         self.store.searching = true;
         self.store.search_error = None;
         self.store.search = None;
-        if self.send(ui, wire, "catalog-search", vec![json!(query)], "search").is_err() {
+        self.store_search_request = self.send(ui, wire, "catalog-search", vec![json!(query)], "search").ok();
+        if self.store_search_request.is_none() {
             self.store.searching = false;
         }
         self.paint(ui);
     }
 
     fn store_load_more(&mut self, ui: &App, wire: &Wire) {
-        if self.store.searching||self.store.browse_loading{return;}
         let search_mode = self.store.search.is_some() || self.store.searching;
         if search_mode {
+            if self.store.searching { return; }
             let Some(page) = self.store.search.clone() else { return };
             let (Some(cursor), true) = (page.text("cursor").map(str::to_string), page.bool_or("hasMore", false)) else { return };
             let query = self.store.search_query.clone();
-            if self.send(ui, wire, "catalog-search", vec![json!(query), json!(cursor)], "search-more").is_err() {return;}
+            self.store_search_request = self.send(ui, wire, "catalog-search", vec![json!(query), json!(cursor)], "search-more").ok();
+            if self.store_search_request.is_none() {return;}
             self.store.searching=true;
             self.paint(ui);
         } else {
@@ -5294,8 +5366,8 @@ impl Controller {
         push("content", self.lang.t("ui.manage_content_459a3de"), queueable && has_store && self.library_available()
             && self.implemented("game-content") && game.as_ref().is_some_and(|game| game.ready()), false);
         push("settings", self.lang.t("ui.game_settings_fece860"), self.implemented("update-game"), false);
-        for (action,title) in [("desktop","Add to desktop"),("applications","Add to applications menu")]{
-            push(action,self.lang.text(title),game.as_ref().is_some_and(|game|game.ready())&&self.companion_note.is_empty()&&self.implemented("create-game-shortcut")&&!self.pending.values().any(|method|method=="create-game-shortcut"),false);
+        for (action,title) in [("desktop","ui.create_desktop_shortcut_bf2f4ab"),("applications","ui.add_to_applications_menu_0c0294f")]{
+            push(action,self.lang.t(title),game.as_ref().is_some_and(|game|game.ready())&&self.companion_note.is_empty()&&self.implemented("create-game-shortcut")&&!self.pending.values().any(|method|method=="create-game-shortcut"),false);
         }
         push("steam",self.lang.text("Add to Steam"),game.as_ref().is_some_and(|game|game.ready())&&self.steam_available(),false);
         push("vc", self.lang.t("ui.install_update_vc_79a9f19"), self.can_install_vc(id), false);
@@ -6189,7 +6261,8 @@ impl Controller {
         }
     }
     fn start_store_continuation(&mut self,ui:&App,wire:&Wire) {
-        if self.page=="store" && !self.recent_collection_open && self.implemented("catalog-browse") && self.store.browse_error.is_none()
+        if self.page=="store" && !self.recent_collection_open && self.store.search_query.is_empty()
+            && self.implemented("catalog-browse") && self.store.browse_error.is_none()
             && self.store.browse.as_ref().is_some_and(|p|p.items("products").is_empty()&&p.text("cursor").is_some()) {
             self.store_load_browse(ui,wire);
         }
@@ -7656,9 +7729,9 @@ impl Controller {
     pub(crate) fn game_runtime_options(&self)->Vec<(String,String,bool)>{
         let Some(draft)=self.game_settings.as_ref()else{return Vec::new()};
         if self.game_runtime_uses_import_origin() { return Vec::new(); }
-        let mut options=vec![("default".into(),self.lang.t("runtime.family_standard_default"),draft.runtime=="default")];
-        if snapshot::runtime_family_installed(&self.snapshot,"nexus-cachyos"){options.push(("nexus-cachyos".into(),"CachyOS".into(),draft.runtime=="nexus-cachyos"));}
-        if draft.runtime=="nexus"&&snapshot::runtime_family_installed(&self.snapshot,"nexus"){options.push(("nexus".into(),"Standard".into(),true));}options
+        let mut options=vec![("default".into(),snapshot::game_runtime_label("default", &self.lang),draft.runtime=="default")];
+        if snapshot::runtime_family_installed(&self.snapshot,"nexus-cachyos"){options.push(("nexus-cachyos".into(),snapshot::game_runtime_label("nexus-cachyos", &self.lang),draft.runtime=="nexus-cachyos"));}
+        if draft.runtime=="nexus"&&snapshot::runtime_family_installed(&self.snapshot,"nexus"){options.push(("nexus".into(),snapshot::game_runtime_label("nexus", &self.lang),true));}options
     }
     fn game_setting_key_for_label(&self,kind:&str,label:&str)->Option<String>{
         if self.game_settings.as_ref().is_none_or(|draft|draft.save_request.is_some()||kind=="game-locale"&&draft.locale_loading())||kind=="game-runtime"&&self.runtime_choices_loading(){return None;}
@@ -7796,7 +7869,7 @@ impl Controller {
             match outcome{
                 Outcome::Selected(path) if connected&&self.companion_note.is_empty()=>{
                     if family=="root"{match self.send(ui,wire,"update-settings",vec![json!({"runtimeRoot":path})],"runtime-root"){Ok(request)=>{if let Some(d)=self.dialog.as_mut(){d.kind="runtime-root-saving".into();d.target=request;d.detail=self.lang.text("Saving the selected runtime folder. No runtime has been installed.");}},Err(e)=>{self.dialog=None;self.toast(ui,"error",&self.lang.text(&e));}}}
-                    else if let Some(root)=root{self.runtime_import_choice=Some((family.clone(),path.clone(),root));self.dialog=Some(DialogState{kind:"runtime-import-confirm".into(),target:family.clone(),title:self.lang.text("Import local runtime"),detail:format!("{}\n\n{}\n\n{}",if family=="nexus-cachyos"{"CachyOS"}else{"Standard"},path,self.lang.text("Only a local diagnostic, non-promotable build output is accepted. This explicitly selects a verified release for this family, not another family. Games, prefixes, saves and global runtime selection stay in place.")),cancel:self.lang.t("ui.cancel_19766ed"),confirm:Some(self.lang.text("Import")),danger:None,busy:false});}
+                    else if let Some(root)=root{self.runtime_import_choice=Some((family.clone(),path.clone(),root));self.dialog=Some(DialogState{kind:"runtime-import-confirm".into(),target:family.clone(),title:self.lang.text("Import local runtime"),detail:format!("{}\n\n{}\n\n{}",snapshot::game_runtime_label(&family,&self.lang),path,self.lang.text("Only a local diagnostic, non-promotable build output is accepted. This explicitly selects a verified release for this family, not another family. Games, prefixes, saves and global runtime selection stay in place.")),cancel:self.lang.t("ui.cancel_19766ed"),confirm:Some(self.lang.text("Import")),danger:None,busy:false});}
                 },Outcome::Cancelled=>self.dialog=None,Outcome::NoSelection=>{self.dialog=None;self.toast(ui,"info",&self.lang.text("No runtime folder was selected."));},Outcome::Failed(e)=>{self.dialog=None;self.toast(ui,"error",&self.lang.text(&e));},Outcome::Selected(_)=>{self.dialog=None;self.toast(ui,"error",&self.lang.text("The launcher companion is not connected."));}
             }self.paint(ui);return;
         }

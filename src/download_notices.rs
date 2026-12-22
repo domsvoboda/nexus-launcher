@@ -111,7 +111,7 @@ impl Desktop {
         Some((
             lang.text(heading),
             if event["kind"]=="content" {format!("{game}. {}",lang.t("native.restart_the_game_if_it_is_running_25ddf1afef"))}
-            else {lang.text(&format!("{game} has finished downloading."))},
+            else {lang.t_values("native._has_finished_downloading_de94bd2", &[("game", game)])},
         ))
     }
 }
