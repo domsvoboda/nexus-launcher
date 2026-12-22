@@ -188,11 +188,15 @@ pub(crate) fn fetch_metadata(ids: &[&str], market: &str) -> io::Result<Vec<Value
     fetch_metadata_mode(ids, market, DEFAULT_LANGUAGES, false)
 }
 
-fn detail_languages(language: &str) -> String {
+pub(crate) fn detail_languages(language: &str) -> String {
     match crate::game_locale::windows(language).map(|locale| locale.to_ascii_lowercase()) {
         Ok(locale) if locale != "en-us" => format!("{locale},{DEFAULT_LANGUAGES}"),
         _ => DEFAULT_LANGUAGES.to_owned(),
     }
+}
+
+fn metadata_cache_key(market: &str, languages: &str, id: &str) -> (String, String, String) {
+    (market.to_owned(), languages.to_owned(), id.to_owned())
 }
 
 fn products_url(ids: &[&str], market: &str, languages: &str) -> io::Result<Url> {
@@ -241,11 +245,11 @@ pub(crate) fn metadata(ids:&[&str],market:&str)->io::Result<Vec<Value>>{Ok(resol
 // Store editions are often wrappers, not the downloadable base product.
 // Resolve the same bounded official bundle graph as the original launcher.
 pub(crate) fn resolved_metadata(ids:&[&str],market:&str)->io::Result<Vec<Value>>{
-    resolved_metadata_mode(ids, market, false)
+    resolved_metadata_mode(ids, market, DEFAULT_LANGUAGES, false)
 }
 
-fn resolved_metadata_mode(ids:&[&str],market:&str,parallel:bool)->io::Result<Vec<Value>>{
-    let mut roots = catalog_metadata_mode(ids, market, parallel)?;
+pub(crate) fn resolved_metadata_mode(ids:&[&str],market:&str,languages:&str,parallel:bool)->io::Result<Vec<Value>>{
+    let mut roots = catalog_metadata_with_languages(ids, market, languages, parallel)?;
     resolve_bundle_support(&mut roots, market, parallel);
     Ok(roots)
 }
@@ -328,12 +332,12 @@ fn catalog_metadata_mode(ids:&[&str],market:&str,parallel:bool)->io::Result<Vec<
     catalog_metadata_with_languages(ids, market, DEFAULT_LANGUAGES, parallel)
 }
 
-fn catalog_metadata_with_languages(ids: &[&str], market: &str, languages: &str, parallel: bool) -> io::Result<Vec<Value>> {
+pub(crate) fn catalog_metadata_with_languages(ids: &[&str], market: &str, languages: &str, parallel: bool) -> io::Result<Vec<Value>> {
     use std::sync::{Mutex,OnceLock};use std::time::Instant;
     type Cache=HashMap<(String,String,String),(Instant,Value)>;
     static CACHE:OnceLock<Mutex<Cache>>=OnceLock::new();
     if ids.len()>PAGE||!market_code(market)||ids.iter().any(|id|!product_id(id)){return Err(catalog_error());}
-    let key = |id: &str| (market.to_owned(), languages.to_owned(), id.to_owned());
+    let key = |id: &str| metadata_cache_key(market, languages, id);
     let cache=CACHE.get_or_init(||Mutex::new(HashMap::new()));let now=Instant::now();let mut found=HashMap::new();
     {let locked=cache.lock().map_err(|_|catalog_error())?;
         for id in ids{if let Some((_,value))=locked.get(&key(id)).filter(|(at,_)|now.duration_since(*at)<Duration::from_secs(600)){found.insert((*id).to_owned(),value.clone());}}
@@ -503,7 +507,7 @@ impl Library {
             if self.recent_ids.is_none() { self.recent_ids = Some(recent::fetch(&proof.market)?); }
             self.recent_ids.as_deref().unwrap_or_default()
         } else { &[] };
-        let mut result = page(proof, self.generation, request, order, |ids,market|resolved_metadata_mode(ids,market,parallel))?;
+        let mut result = page(proof, self.generation, request, order, |ids,market|resolved_metadata_mode(ids,market,DEFAULT_LANGUAGES,parallel))?;
         bundles::add_library_members(&mut result,proof,Utc::now(),|ids,market|catalog_metadata_mode(ids,market,parallel));
         if proof.expiry <= DateTime::<Utc>::from(SystemTime::now()) {
             self.clear();
@@ -596,9 +600,23 @@ mod tests {
     }
 
     #[test]
+    fn catalog_metadata_cache_separates_language_market_and_product() {
+        let key = |market, language, id| metadata_cache_key(market, &detail_languages(language), id);
+        let id = "C2KDNLT2H7DM";
+        let mut cache = HashMap::new();
+        cache.insert(key("CZ", "en", id), "English");
+        cache.insert(key("CZ", "pl-PL", id), "Polski");
+        assert_eq!(cache[&key("CZ", "en", id)], "English");
+        assert_eq!(cache[&key("CZ", "pl-PL", id)], "Polski");
+        assert!(!cache.contains_key(&key("PL", "pl-PL", id)));
+        assert!(!cache.contains_key(&key("CZ", "en", "AAA000000001")));
+    }
+
+    #[test]
     fn game_detail_uses_interface_locale_without_changing_the_store_market() {
         for (locale, expected) in [
             ("en", "en-us,neutral"),
+            ("pl-PL", "pl-pl,en-us,neutral"),
             ("cs", "cs-cz,en-us,neutral"),
             ("es", "es-es,en-us,neutral"),
             ("pt-BR", "pt-br,en-us,neutral"),
