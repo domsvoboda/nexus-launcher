@@ -525,6 +525,7 @@
   "ui.install_the_prebuilt_nexus_backend_bd247cd": "ビルド済みのNexusバックエンドをインストール",
   "ui.see_all_d7a8c44": "すべて表示",
   "social.games_shared_by_xbox_307e6c": "件のゲーム（Xboxが共有しているゲーム）。",
+  "social.truncated_game_history": "Xbox が共有しているゲームのうち、最初の {{count}} 件を表示しています。",
   "social.party_error_7c7a607124": "Xboxパーティーのメディアがリセットされました。",
   "social.guide_session_ended": "Nexus Overlayのセッションが終了しました。ゲームから開き直してください。",
   "notifications.title": "通知",

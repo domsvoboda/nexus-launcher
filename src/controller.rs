@@ -1288,13 +1288,13 @@ impl Controller {
         if desired!=enable || self.dialog.is_some() {return;}
         let status=self.offline_permissions.result.as_ref().unwrap();
         let limit=match (status["maxToggles"].as_u64().filter(|n|*n>0),status["periodDays"].as_u64().filter(|n|*n>0&&*n!=365)) {
-            (Some(count),Some(days))=>self.lang.t_values("offline.limit_days_other",&[("count",&count.to_string()),("days",&days.to_string())]),
-            (Some(count),_)=>self.lang.t_values("offline.limit_year_other",&[("count",&count.to_string())]),
+            (Some(count),Some(days))=>self.lang.t_count("offline.limit_days",count,&[("days",&days.to_string())]),
+            (Some(count),_)=>self.lang.t_count("offline.limit_year",count,&[]),
             _=>self.lang.t("offline.limit_unknown"),
         };
         let after=match status["remainingToggles"].as_u64() {
             Some(1)=>self.lang.t("offline.last_change"),
-            Some(n) if n>1=>self.lang.t_values("offline.changes_left_other",&[("count",&(n-1).to_string())]),
+            Some(n) if n>1=>self.lang.t_count("offline.changes_left",n-1,&[]),
             _=>String::new(),
         };
         let detail=if enable {self.lang.t("offline.enable_message")} else {

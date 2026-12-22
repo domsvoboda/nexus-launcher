@@ -978,6 +978,7 @@
   "social.no_games_shared_by_this_player_282d02": "No games shared by this player.",
   "social.showing_the_first_7e92a4": "Showing the first",
   "social.games_shared_by_xbox_307e6c": "games shared by Xbox.",
+  "social.truncated_game_history": "Showing the first {{count}} games shared by Xbox.",
   "social.xbox_social_9dd063": "Social",
   "social.open_xbox_social_desktop_window_and_party_audio_2fb371": "Open Social desktop window and party audio",
   "social.open_xbox_social_window_940467": "Open Social window",

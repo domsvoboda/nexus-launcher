@@ -672,7 +672,7 @@ fn paint_social(ctrl: &mut Controller, ui: &App) {
     } else if active_profile && history.is_empty() {
         t.t("social.no_games_shared_by_this_player_282d02")
     } else if social.profile_games.as_ref().is_some_and(|games|games.flag("truncated")==Some(true)) {
-        format!("{} {} {}",t.t("social.showing_the_first_7e92a4"),history.len(),t.t("social.games_shared_by_xbox_307e6c"))
+        t.t_values("social.truncated_game_history", &[("count", &history.len().to_string())])
     } else {String::new()}.into());
     ui.set_social_profile_games(model(history));
 
@@ -1016,20 +1016,20 @@ fn paint_offline_permissions(ctrl:&Controller,ui:&App,t:&crate::i18n::Lang) {
     let quota=status.map(|row|{
         let count=|key|row[key].as_u64().filter(|n|*n<=10_000);
         let days=count("periodDays").filter(|days|*days>0 && *days!=365).map(|days|days.to_string());
-        let max=count("maxToggles").filter(|max|*max>0).map(|max|max.to_string());
+        let max=count("maxToggles").filter(|max|*max>0);
         let next=row["nextChangeAt"].as_str().and_then(|date|chrono::DateTime::parse_from_rfc3339(date).ok())
             .map(|date|date.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string());
-        match (count("remainingToggles"),days.as_deref(),max.as_deref(),next.as_deref()) {
+        match (count("remainingToggles"),days.as_deref(),max,next.as_deref()) {
             (Some(0),Some(days),_,Some(date))=>t.t_values("message.you_have_used_every_change_for_this_cd98b78",&[("days",days),("date",date)]),
             (Some(0),None,_,Some(date))=>t.t_values("message.you_have_used_every_change_for_this_d9c16e9",&[("date",date)]),
             (Some(0),Some(days),_,None)=>t.t_values("message.you_have_used_every_change_for_this_ad01041",&[("days",days)]),
             (Some(0),_,_,_)=>t.t("message.you_have_used_every_change_for_this_484928d"),
-            (Some(remaining),Some(days),Some(max),_)=>t.t_values("message.changes_left_in_this_day_period_of_95e484e",&[("days",days),("remaining",&remaining.to_string()),("max",max)]),
-            (Some(remaining),None,Some(max),_)=>t.t_values("message.changes_left_this_year_of_5c74aad",&[("remaining",&remaining.to_string()),("max",max)]),
+            (Some(remaining),Some(days),Some(max),_)=>t.t_values("message.changes_left_in_this_day_period_of_95e484e",&[("days",days),("remaining",&remaining.to_string()),("max",&max.to_string())]),
+            (Some(remaining),None,Some(max),_)=>t.t_values("message.changes_left_this_year_of_5c74aad",&[("remaining",&remaining.to_string()),("max",&max.to_string())]),
             (Some(remaining),Some(days),None,_)=>t.t_values("message.changes_left_in_this_day_period_10bace0",&[("days",days),("remaining",&remaining.to_string())]),
             (Some(remaining),_,_,_)=>t.t_values("message.changes_left_this_year_ff06332",&[("remaining",&remaining.to_string())]),
-            (None,Some(days),Some(max),_)=>t.t_values("offline.limit_days_other",&[("count",max),("days",days)]),
-            (None,None,Some(max),_)=>t.t_values("offline.limit_year_other",&[("count",max)]),
+            (None,Some(days),Some(max),_)=>t.t_count("offline.limit_days",max,&[("days",days)]),
+            (None,None,Some(max),_)=>t.t_count("offline.limit_year",max,&[]),
             _=>t.t("offline.limit_unknown"),
         }
     }).unwrap_or_default();
