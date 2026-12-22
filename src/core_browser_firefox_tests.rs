@@ -33,6 +33,7 @@ fn fixture() -> (FirefoxPipe, TcpStream) {
             binding: Some("binding".into()),
             version: "fixture".into(),
             main_realm: None,
+            zen: false,
         },
         peer,
     )
@@ -147,20 +148,58 @@ fn translated_headers_preserve_cookie_parts_and_redirect_attribution() {
 #[test]
 #[ignore = "requires installed Firefox; local document only, no account or Microsoft"]
 fn actual_rust_firefox_preload_headers_unique_realm_and_clean_close() {
-    real_firefox_round_trip(crate::core_login_browser::test_native_firefox());
+    real_firefox_round_trip(crate::core_login_browser::test_native_firefox(), false);
 }
 
 #[test]
 #[ignore = "requires installed Firefox Snap and snapd; local document only, no account"]
 fn actual_firefox_snap_private_profile_and_clean_close() {
     assert!(crate::core_login_browser::picker_options().iter().any(|(_,id)|id==crate::core_login_browser::SNAP_FIREFOX));
-    real_firefox_round_trip(crate::core_login_browser::test_snap("snap:firefox"));
+    real_firefox_round_trip(crate::core_login_browser::test_snap("snap:firefox"), false);
 }
 
-fn real_firefox_round_trip(launch:Launch) {
+#[test]
+#[ignore = "requires installed Zen Flatpak and a desktop session; local document only"]
+fn actual_zen_flatpak_private_profile_and_clean_close() {
+    let (_, key) = crate::core_login_browser::picker_options()
+        .into_iter()
+        .find(|(_, key)| key.split(':').nth(2) == Some("app.zen_browser.zen"))
+        .expect("Zen Flatpak missing from picker");
+    let app = crate::core_browser_flatpak::resolve(&key).unwrap();
+    real_firefox_round_trip(Launch::Flatpak(app), true);
+}
+
+#[test]
+#[ignore = "requires official Zen binary and a desktop session; local document only"]
+fn actual_zen_native_private_profile_and_clean_close() {
+    let binary = std::env::var_os("NEXUS_ZEN_BINARY").expect("explicit Zen binary");
+    real_firefox_round_trip(Launch::Native { path: binary.into(), id: "zen" }, true);
+}
+
+#[test]
+fn startup_roots_must_be_blank_unique_and_bounded() {
+    let roots = json!({"contexts":[{"context":"placeholder","url":"about:blank"},{"context":"owned","url":"about:blank"}]});
+    assert_eq!(blank_roots(&roots, MAX_ZEN_STARTUP_TABS).unwrap(), ["placeholder", "owned"]);
+    assert!(blank_roots(&roots, 1).is_err());
+    let mut invalid = roots.clone();
+    invalid["contexts"][0]["url"] = json!("about:home");
+    assert!(blank_roots(&invalid, MAX_ZEN_STARTUP_TABS).is_err());
+    invalid["contexts"][0] = roots["contexts"][1].clone();
+    assert!(blank_roots(&invalid, MAX_ZEN_STARTUP_TABS).is_err());
+    assert!(blank_roots(&json!({"contexts":[]}), MAX_ZEN_STARTUP_TABS).is_err());
+}
+
+fn real_firefox_round_trip(launch:Launch, graphical:bool) {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").unwrap();
     let scratch = crate::core_login::scratch_for_browser(Path::new(&runtime),&launch).unwrap();
-    let firefox = FirefoxPipe::headless(scratch.path(), &launch).unwrap();
+    let firefox = if graphical {
+        let desktop: Vec<_> = ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]
+            .into_iter().filter_map(|key| std::env::var(key).ok().map(|value| (key, value))).collect();
+        let refs: Vec<_> = desktop.iter().map(|(key, value)| (*key, value.as_str())).collect();
+        FirefoxPipe::spawn(scratch.path(), &refs, &launch).unwrap()
+    } else {
+        FirefoxPipe::headless(scratch.path(), &launch).unwrap()
+    };
     assert!(scratch.path().join("profile/.parentlock").is_file());
     let mut pipe = BrowserPipe::Firefox(firefox);
     assert!(

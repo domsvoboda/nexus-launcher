@@ -66,13 +66,16 @@ pub(crate) struct Login {
     worker:Option<thread::JoinHandle<()>>,
 }
 impl Login {
-    pub(crate) fn start(profile:&Path,market:&str,id:&str,intent:Intent)->io::Result<Self> {
+    pub(crate) fn start(profile:&Path,market:&str,language:&str,id:&str,intent:Intent)->io::Result<Self> {
         if !available(profile) {return Err(io::Error::other("Choose an installed supported sign-in browser"));}
         let profile=profile.to_owned();let market=market.to_owned();
+        let locale=crate::game_locale::windows(language)
+            .map(|value| value.to_string())
+            .unwrap_or_else(|_| "en-US".to_owned());
         let cancel=Arc::new(AtomicBool::new(false));let stop=cancel.clone();
         let (tx,receiver)=mpsc::channel();
         let worker=thread::Builder::new().name("store-signin".into()).spawn(move||{
-            let result=run(&profile,&market,&stop,&tx,&intent);
+            let result=run(&profile,&market,&locale,&stop,&tx,&intent);
             let (library,result,account)=match result {
                 Ok(done)=>(done.library,Ok(done.payload),done.account),
                 Err(note)=>(None,Err(note),None),
@@ -143,7 +146,7 @@ pub(crate) fn scratch_for_browser(runtime:&Path,browser:&crate::core_login_brows
         tempfile::Builder::new().prefix("nx-").permissions(std::fs::Permissions::from_mode(0o700)).tempdir_in(app)
     }
 }
-fn run(profile:&PathBuf,market:&str,cancel:&AtomicBool,tx:&mpsc::Sender<Event>,intent:&Intent)->Result<Completed,&'static str> {
+fn run(profile:&PathBuf,market:&str,locale:&str,cancel:&AtomicBool,tx:&mpsc::Sender<Event>,intent:&Intent)->Result<Completed,&'static str> {
     let browser=crate::core_login_browser::resolve(profile).map_err(|_|"The selected sign-in browser is unavailable.")?;
     // Chromium's process-singleton socket is AF_UNIX and must fit sun_path.
     // The isolated source/profile paths are too long, including for TMPDIR.
@@ -158,9 +161,9 @@ fn run(profile:&PathBuf,market:&str,cancel:&AtomicBool,tx:&mpsc::Sender<Event>,i
     }
     if cancel.load(Ordering::Acquire){return Err("Sign-in cancelled.");}
     let signer=match intent {
-        Intent::Player(expected)=>Signer::start_player(profile,expected,cancel),
-        Intent::Store(true)=>Signer::start_reauthentication(profile),
-        Intent::Store(false)=>Signer::start(profile),
+        Intent::Player(expected)=>Signer::start_player(profile,expected,cancel,locale),
+        Intent::Store(true)=>Signer::start_reauthentication(profile,locale,cancel),
+        Intent::Store(false)=>Signer::start(profile,locale,cancel),
     }.map_err(|e|if e.kind()==io::ErrorKind::AlreadyExists {
         "This profile already has a Store account. Use Refresh status."
     }else if e.kind()==io::ErrorKind::Interrupted {"Sign-in cancelled."}
@@ -184,11 +187,11 @@ fn run(profile:&PathBuf,market:&str,cancel:&AtomicBool,tx:&mpsc::Sender<Event>,i
                 Settlement::Failed(stage)=>{
                     use crate::core_auth_attempt::Failure;
                     return Err(match stage {
-                        Failure::BrowserOpen=>"Nexus could not open the private sign-in window in the selected browser. [browser-open]",
-                        Failure::BrowserProtocol=>"The private browser connection ended during Microsoft sign-in. [browser-connection]",
-                        Failure::BackendProtocol=>"Nexus Backend did not complete the sign-in exchange. [backend-connection]",
-                        Failure::BackendExit=>"Nexus Backend exited before Microsoft sign-in was confirmed. [backend-exit]",
-                        Failure::Cleanup=>"Nexus could not confirm that the sign-in attempt closed cleanly. [sign-in-cleanup]",
+                        Failure::BrowserOpen=>"Nexus could not open the private sign-in window in the selected browser.",
+                        Failure::BrowserProtocol=>"The private browser connection ended during Microsoft sign-in.",
+                        Failure::BackendProtocol=>"Nexus Backend did not complete the sign-in exchange.",
+                        Failure::BackendExit=>"Nexus Backend exited before Microsoft sign-in was confirmed.",
+                        Failure::Cleanup=>"Nexus could not confirm that the sign-in attempt closed cleanly.",
                     });
                 }
                 Settlement::TransportComplete=>break,

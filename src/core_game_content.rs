@@ -129,9 +129,9 @@ fn read(
     let installed = installed_products(profile, saved, id, owner)?;
     let market = crate::core_entitlements::effective_market(configured)
         .ok_or_else(|| invalid("Choose a Store market before checking content"))?;
-    let proof_for_browse = || {
+    let proof_for_browse = |ids: &[&str]| {
         use crate::core_entitlements::VerifyError;
-        let (proof, binding) = crate::core_entitlements::display_proof(profile, configured, !observe_only, || cancel.load(Ordering::Acquire))
+        let (proof, binding) = crate::core_entitlements::store_display_proof(profile, configured, ids, !observe_only, || cancel.load(Ordering::Acquire))
             .map_err(|error| if error == VerifyError::ProfileBusy {
                 io::Error::new(io::ErrorKind::WouldBlock, "Add-on licenses cannot be refreshed while the launcher profile is busy.")
             } else { invalid("Current add-on licenses could not be verified.") })?;
@@ -140,9 +140,9 @@ fn read(
         }
         Ok((proof, binding))
     };
-    let (proof, binding) = proof_for_browse()?;
+    let (proof, binding) = proof_for_browse(&[])?;
     check(&cancel)?;
-    let discovery = crate::core_content_catalog::discover_content(
+    let mut discovery = crate::core_content_catalog::discover_content(
         &base,
         saved["offerProductId"].as_str(),
         &installed,
@@ -150,10 +150,33 @@ fn read(
         cancel.clone(),
     )?;
     check(&cancel)?;
+    // Preserve the normal feed when the optional public reverse lookup is unavailable.
+    let managed = matches!(target, Some((_, false)));
+    if managed {
+        let _ = discovery.include_downloads(cancel.clone());
+        check(&cancel)?;
+    }
     // Network discovery can outlive the initial entitlement snapshot. Re-query the
     // real SDK, never turn bundle membership into a grant or reuse expired rights.
-    let (current, current_binding) = proof_for_browse()?;
+    let ids = if managed { discovery.download_checks(&proof) } else { Vec::new() };
+    let mut batches = ids.chunks(32);
+    let (mut current, current_binding) = proof_for_browse(batches.next().unwrap_or_default())?;
     if binding != current_binding { return Err(invalid("The Store session changed during add-on discovery")); }
+    for batch in batches {
+        check(&cancel)?;
+        let (extra, extra_binding) = proof_for_browse(batch)?;
+        if binding != extra_binding || current.account != extra.account || current.market != extra.market {
+            return Err(invalid("The Store session changed during add-on discovery"));
+        }
+        // Each response includes the feed. Keep only the requested direct checks,
+        // never extending the lifetime of the earliest observation.
+        current.expiry = current.expiry.min(extra.expiry);
+        for &id in batch {
+            if let Some(entry) = extra.entries.get(id) {
+                current.entries.insert(id.to_owned(), *entry);
+            }
+        }
+    }
     check(&cancel)?;
     let mut items = discovery.items(&current, &installed)?;
     let target=target.filter(|key|queued_target(profile,id).as_ref().ok()==Some(key));

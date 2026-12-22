@@ -121,7 +121,7 @@ fn main() {
     std::fs::create_dir_all(&out).expect("create the locale output directory");
     let locales = package_dir.join("locales");
     for language in [
-        "cs", "de", "en", "es", "fi", "fr", "it", "ja", "nl", "pl-PL", "pt-BR", "ru", "sv", "zh-CN", "zh-Hant",
+        "cs", "de", "en", "es", "fi", "fr", "it", "ja", "nl", "pl-PL", "pt-BR", "ru", "sv", "uk", "zh-CN", "zh-Hant",
     ] {
         let source = locales.join(format!("{language}.json"));
         println!("cargo:rerun-if-changed={}", source.display());

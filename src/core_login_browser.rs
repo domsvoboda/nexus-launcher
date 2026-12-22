@@ -6,16 +6,20 @@ use serde_json::{json,Value};
 use crate::core::{beneath,invalid,profile_directory};
 const PREF:&str=".nexus-signin-browser-v1";
 #[derive(Clone,Debug,PartialEq,Eq)]
-pub(crate) enum Launch {Native(PathBuf),Flatpak(crate::core_browser_flatpak::Flatpak),Snap(&'static Snap)}
-impl From<PathBuf> for Launch {fn from(path:PathBuf)->Self {Self::Native(path)}}
+pub(crate) enum Launch {Native {path:PathBuf,id:&'static str},Flatpak(crate::core_browser_flatpak::Flatpak),Snap(&'static Snap)}
 impl Launch {
  pub(crate) fn is_firefox(&self)->bool {
   match self {
    Self::Flatpak(app)=>crate::core_browser_flatpak::firefox(&app.app),
    Self::Snap(app)=>app.key==SNAP_FIREFOX,
-   Self::Native(path)=>BROWSERS.iter().filter(|b|matches!(b.id,"firefox"|"librewolf"|"zen"|"floorp"|"waterfox"))
-    .any(|b|b.paths.iter().any(|raw|Path::new(raw)==path||Path::new(raw).canonicalize().ok().as_ref()==Some(path))),
+   Self::Native{id,..}=>matches!(*id,"firefox"|"librewolf"|"zen"|"floorp"|"waterfox"),
   }
+ }
+ pub(crate) fn disables_vivaldi_ui(&self)->bool {
+  matches!(self,Self::Native{id,..} if *id=="vivaldi")||matches!(self,Self::Snap(app) if app.package=="vivaldi")
+ }
+ pub(crate) fn uses_brave_origin_free_start(&self)->bool {
+  matches!(self, Self::Native{id,..} if matches!(*id,"brave-origin"|"brave-origin-beta"|"brave-origin-nightly"))
  }
 }
 fn native_key(key:&str)->Option<(&'static Browser,Option<usize>)> {
@@ -52,13 +56,18 @@ fn resolve_key(key:&str)->io::Result<Launch> {
  }
  let (browser,index)=native_key(key).filter(|(b,_)|b.supported).ok_or_else(||invalid("Unsupported sign-in browser"))?;
  let path=match index {Some(index)=>candidate(browser.paths[index]),None=>executable(browser)};
- path.map(Launch::Native).ok_or_else(||invalid("The selected browser is not installed"))
+ path.map(|path|Launch::Native{path,id:browser.id}).ok_or_else(||invalid("The selected browser is not installed"))
 }
 struct Browser {id:&'static str,label:&'static str,paths:&'static [&'static str],supported:bool}
 const BROWSERS:&[Browser]=&[
  Browser{id:"chromium",label:"Chromium",paths:&["/usr/bin/chromium","/usr/bin/chromium-browser"],supported:true},
  Browser{id:"chrome",label:"Google Chrome",paths:&["/usr/bin/google-chrome-stable","/usr/bin/google-chrome"],supported:true},
  Browser{id:"brave",label:"Brave",paths:&["/usr/bin/brave-browser","/usr/bin/brave"],supported:true},
+ // The official packages share the `brave-origin` alternatives link. Use
+ // each package's own executable to keep the selection and process exact.
+ Browser{id:"brave-origin",label:"Brave Origin",paths:&["/opt/brave.com/brave-origin/brave"],supported:true},
+ Browser{id:"brave-origin-beta",label:"Brave Origin Beta",paths:&["/opt/brave.com/brave-origin-beta/brave"],supported:true},
+ Browser{id:"brave-origin-nightly",label:"Brave Origin Nightly",paths:&["/opt/brave.com/brave-origin-nightly/brave"],supported:true},
  Browser{id:"edge",label:"Microsoft Edge",paths:&["/usr/bin/microsoft-edge-stable","/usr/bin/microsoft-edge"],supported:true},
  Browser{id:"vivaldi",label:"Vivaldi",paths:&["/usr/bin/vivaldi-stable","/usr/bin/vivaldi"],supported:true},
  Browser{id:"opera",label:"Opera",paths:&["/usr/bin/opera","/usr/lib/opera/opera"],supported:true},
@@ -137,7 +146,9 @@ pub(crate) fn test_snap(key:&str)->Launch {Launch::Snap(SNAPS.iter().find(|a|a.k
 #[cfg(test)]
 pub(crate) fn test_native_firefox()->Launch {resolve_key("firefox").expect("requires a supported native Firefox installation, not a Snap wrapper")}
 #[cfg(test)]
-pub(crate) fn test_browser()->Option<PathBuf> {BROWSERS.iter().filter(|b|b.supported).find_map(executable)}
+pub(crate) fn test_native_brave_origin()->Launch {resolve_key("brave-origin").expect("requires official native Brave Origin")}
+#[cfg(test)]
+pub(crate) fn test_browser()->Option<Launch> {BROWSERS.iter().filter(|b|b.supported).find_map(|b|executable(b).map(|path|Launch::Native{path,id:b.id}))}
 pub(crate) fn resolve(profile:&Path)->io::Result<Launch> {
  let id=choice(profile).ok_or_else(||invalid("Choose an installed sign-in browser"))?;
  resolve_key(&id)
@@ -187,7 +198,19 @@ mod tests {
   assert!(native_key("native:chrome:999").is_none());assert!(native_key("native:unknown:0").is_none());
   let (browser,index)=native_key("native:chrome:1").unwrap();assert_eq!(index,Some(1));
   if candidate(browser.paths[1]).is_none()&&executable(browser).is_some(){assert!(resolve_key("native:chrome:1").is_err());}
-  for (i,raw) in browser.paths.iter().enumerate(){if let Some(path)=candidate(raw){assert_eq!(resolve_key(&format!("native:chrome:{i}")).unwrap(),Launch::Native(path));}}
+  for (i,raw) in browser.paths.iter().enumerate(){if let Some(path)=candidate(raw){assert_eq!(resolve_key(&format!("native:chrome:{i}")).unwrap(),Launch::Native{path,id:"chrome"});}}
+ }
+ #[test]
+ fn brave_origin_channels_have_separate_package_identities() {
+  for id in ["brave-origin","brave-origin-beta","brave-origin-nightly"] {
+   let key=format!("native:{id}:0");
+   let (browser,index)=native_key(&key).unwrap();
+   assert_eq!(index,Some(0));
+   assert_eq!(browser.paths,&[format!("/opt/brave.com/{id}/brave").as_str()]);
+   assert!(!known_key(&format!("native:{id}:1")));
+   let installed=candidate(browser.paths[0]);
+   assert_eq!(resolve_key(&key).ok(),installed.map(|path|Launch::Native{path,id}));
+  }
  }
  #[test]
  fn selection_is_explicit_fixed_and_never_uses_the_bundle_or_a_foreign_command() {
@@ -195,9 +218,20 @@ mod tests {
   assert!(choice(&p).is_none()&&resolve(&p).is_err());assert!(!p.exists());
   assert!(save(&p,"/bin/sh").is_err()&&save(&p,"chrome --user-data-dir=/home").is_err()&&save(&p,"unknown-browser").is_err());assert!(!p.exists());
   let Some(browser)=BROWSERS.iter().find(|b|b.supported&&executable(b).is_some()) else {return};
-  save(&p,browser.id).unwrap();assert_eq!(choice(&p).as_deref(),Some(browser.id));assert_eq!(resolve(&p).unwrap(),Launch::Native(executable(browser).unwrap()));
+  save(&p,browser.id).unwrap();assert_eq!(choice(&p).as_deref(),Some(browser.id));assert_eq!(resolve(&p).unwrap(),Launch::Native{path:executable(browser).unwrap(),id:browser.id});
   assert!(!p.join("portable-sdk").exists()&&!p.join(".nexus-setup-v1").exists());
   let pref=p.join(PREF);fs::remove_file(&pref).unwrap();let outside=slot.path().join("outside");fs::write(&outside,b"untouched").unwrap();
   std::os::unix::fs::symlink(&outside,&pref).unwrap();assert!(save(&p,browser.id).is_err());assert_eq!(fs::read(outside).unwrap(),b"untouched");
+ }
+ #[test]
+ fn native_vivaldi_disables_its_extension_ui_for_the_private_pipe() {
+  let vivaldi=Launch::Native{path:PathBuf::from("/opt/vivaldi/vivaldi"),id:"vivaldi"};
+  assert!(vivaldi.disables_vivaldi_ui());
+  assert!(!vivaldi.is_firefox());
+  for id in ["chrome","chromium","brave","edge","opera","firefox","zen"] {
+   assert!(!Launch::Native{path:PathBuf::from("/tmp/unused"),id}.disables_vivaldi_ui());
+  }
+  assert!(crate::core_login_browser::test_snap("snap:vivaldi").disables_vivaldi_ui());
+  assert!(!crate::core_login_browser::test_snap("snap:chromium").disables_vivaldi_ui());
  }
 }

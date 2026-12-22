@@ -1,5 +1,5 @@
-//! Read-only review for the Remove dialog. A completed receipt proves the
-//! directory identity, not which files still belong to the downloaded payload.
+//! Confirm the exact installation directory, not a snapshot of its contents.
+//! Legacy checkpoint adoption still requires a separate read-only inventory.
 use crate::{
     core::{beneath, descend, invalid, profile_directory},
     core_install_state::evidence::mount_id,
@@ -10,7 +10,6 @@ pub(crate) use trash::forward as forward_trash_home;
 
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeSet,
     fs::{self, File, Metadata, OpenOptions},
     io,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
@@ -150,7 +149,6 @@ struct Target {
     owner: u32,
     folder: File,
     parent: crate::core_game_libraries::Location,
-    receipt: Value,
     game: Value,
     path: PathBuf,
     addons: usize,
@@ -232,7 +230,6 @@ fn target(profile: &Path, id: &str) -> io::Result<(Value, Option<Target>)> {
         owner,
         folder: target,
         parent: owner_boundary,
-        receipt,
         game: game.clone(),
         path: path.to_owned(),
         addons,
@@ -243,139 +240,22 @@ fn target(profile: &Path, id: &str) -> io::Result<(Value, Option<Target>)> {
 pub(crate) fn preview(profile: &Path, id: &str) -> io::Result<Value> {
     if let Some(game)=imported_game(profile,id)? {
         let mut result=json!({"id":id,"path":game["path"],"kind":"library-only"});
-        if let Ok(FolderReview{totals,token,..})=imported_folder(profile,&game) {
-            result["kind"]="imported-inventory".into();result["packageEvidence"]="matches".into();
-            result["files"]=totals.files.into();result["logicalBytes"]=totals.bytes.into();result["separateAddOns"]=0.into();
-            result["deleteReview"]=token.into();
+        if let Ok(folder) = imported_folder(profile, &game) {
+            result["kind"] = "installation-folder".into();
+            result["deleteReview"] = folder.token.into();
         }
         return Ok(result);
     }
     let (mut result, target) = target(profile, id)?;
-    let Some(target) = target else {
-        return Ok(result);
-    };
-    let totals = match Scan::inventory(&target.folder, target.owner) {
-        Ok(totals) => totals,
-        // The library-only action does not touch the installation folder.
-        // Do not turn an inventory/permission refusal into a broken Remove dialog.
-        Err(_) => return Ok(result),
-    };
-    if fs::read_link(beneath(&target.folder))? != target.path {
-        return Err(invalid("The installation directory changed during review"));
-    }
-    result["kind"] = "managed-inventory".into();
-    result["files"] = totals.files.into();
-    result["logicalBytes"] = totals.bytes.into();
-    result["separateAddOns"] = target.addons.into();
-    if let Some(saved) = target.receipt.get("installPayload") {
-        let executable = target.game["executable"]
-            .as_str()
-            .ok_or_else(|| invalid("The installed executable is unavailable"))?;
-        match crate::core_install_state::evidence::trash_files(
-            &target.folder,
-            target.owner,
-            executable,
-            saved,
-            false,
-        ) {
-            Ok(mut files) => {
-                result["packageEvidence"] = "matches".into();
-                files.insert(LOCK.into());
-                if target.addons == 0
-                    && no_foreign_tree(&target.folder, target.owner, files).is_ok()
-                    && target.lock().is_ok()
-                {
-                    result["deleteReview"] = target.review()?;
-                }
-            }
-            Err(_) => result["packageEvidence"] = "unverified".into(),
+    if let Some(target) = target {
+        if target.addons == 0 && target.lock().is_ok() {
+            result["kind"] = "installation-folder".into();
+            result["deleteReview"] = target.review()?;
         }
     }
     Ok(result)
 }
 
-fn no_foreign_tree(root: &File, owner: u32, mut files: BTreeSet<String>) -> io::Result<()> {
-    let reject = || {
-        invalid("This folder contains unrecorded files or user data. Only library removal is available.")
-    };
-    let mut directories = BTreeSet::new();
-    for file in &files {
-        for part in file.split('/') {
-            if protected_name(part)
-            {
-                return Err(reject());
-            }
-        }
-        for parent in Path::new(file)
-            .ancestors()
-            .skip(1)
-            .filter(|p| !p.as_os_str().is_empty())
-        {
-            directories.insert(parent.to_str().ok_or_else(reject)?.to_owned());
-        }
-    }
-    let mount = mount_id(root)?;
-    fn walk(
-        dir: &File,
-        prefix: &str,
-        owner: u32,
-        mount: u64,
-        files: &mut BTreeSet<String>,
-        dirs: &mut BTreeSet<String>,
-        until: Instant,
-    ) -> io::Result<()> {
-        let reject = || {
-            invalid("This folder contains unrecorded files or user data. Only library removal is available.")
-        };
-        if prefix.split('/').count() > 40 || mount_id(dir)? != mount {
-            return Err(reject());
-        }
-        let before = Stamp::of(&dir.metadata()?);
-        for entry in fs::read_dir(beneath(dir))? {
-            if Instant::now() >= until {
-                return Err(reject());
-            }
-            let name = entry?.file_name();
-            let name = name.to_str().ok_or_else(reject)?;
-            let path = if prefix.is_empty() {
-                name.into()
-            } else {
-                format!("{prefix}/{name}")
-            };
-            let info = fs::symlink_metadata(beneath(dir).join(name))?;
-            if info.is_dir() && dirs.remove(&path) {
-                let child = descend(dir.try_clone()?, Path::new(name), Some(owner))?;
-                if Stamp::of(&child.metadata()?) != Stamp::of(&info) {
-                    return Err(reject());
-                }
-                walk(&child, &path, owner, mount, files, dirs, until)?;
-            } else if !(info.is_file()
-                && info.nlink() == 1
-                && info.uid() == owner
-                && files.remove(&path))
-            {
-                return Err(reject());
-            }
-        }
-        if Stamp::of(&dir.metadata()?) != before {
-            return Err(reject());
-        }
-        Ok(())
-    }
-    walk(
-        root,
-        "",
-        owner,
-        mount,
-        &mut files,
-        &mut directories,
-        Instant::now() + Duration::from_secs(5),
-    )?;
-    if !files.is_empty() || !directories.is_empty() {
-        return Err(reject());
-    }
-    Ok(())
-}
 impl Target {
     fn review(&self) -> io::Result<Value> {
         let id = self.game["id"]
@@ -407,20 +287,6 @@ impl Target {
         })?;
         Ok(lock)
     }
-    fn package_tree(&self, verify_tails: bool) -> io::Result<()> {
-        let executable = self.game["executable"]
-            .as_str()
-            .ok_or_else(|| invalid("The installed executable is unavailable"))?;
-        let mut files = crate::core_install_state::evidence::trash_files(
-            &self.folder,
-            self.owner,
-            executable,
-            &self.receipt["installPayload"],
-            verify_tails,
-        )?;
-        files.insert(LOCK.into());
-        no_foreign_tree(&self.folder, self.owner, files)
-    }
 }
 
 fn protected_name(name:&str)->bool {
@@ -432,7 +298,7 @@ fn imported_game(profile:&Path,id:&str)->io::Result<Option<Value>> {
     Ok(crate::core::snapshot_including_hidden(profile)?["games"].as_array().into_iter().flatten()
         .find(|row|row["id"]==id&&row["origin"]=="import").cloned())
 }
-struct FolderReview {path:PathBuf, parent:File, folder:File, leaf:String, owner:u32, totals:Totals, token:String, proof:u64}
+struct FolderReview {path:PathBuf, parent:File, folder:File, leaf:String, token:String}
 fn reviewed_folder(path:PathBuf,folder:File,owner:u32)->io::Result<FolderReview> {
     let parent_path=path.parent().ok_or_else(||invalid("Choose a game folder, not a storage root"))?;
     let parent=descend(crate::core::directory(Path::new("/"))?,parent_path.strip_prefix("/").map_err(|_|invalid("Invalid game folder"))?,None)?;
@@ -442,9 +308,11 @@ fn reviewed_folder(path:PathBuf,folder:File,owner:u32)->io::Result<FolderReview>
         || fs::read_link(beneath(&folder))?!=path || fs::read_link(beneath(&parent))?!=parent_path {
         return Err(invalid("The game folder is shared, mounted separately, or changed during review"));
     }
-    let (totals,proof)=Scan::review(&folder,owner,true)?;
-    let token=format!("{}:{}:{}:{}",meta.dev(),meta.ino(),meta.mtime(),proof);
-    Ok(FolderReview{path,parent,folder,leaf,owner,totals,token,proof})
+    use std::hash::{Hash, Hasher};
+    let mut location = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut location);
+    let token=format!("{}:{}:{}:{}",meta.dev(),meta.ino(),mount_id(&folder)?,location.finish());
+    Ok(FolderReview{path,parent,folder,leaf,token})
 }
 fn imported_folder(profile:&Path,game:&Value)->io::Result<FolderReview> {
     let path=absolute(&game["path"]).ok_or_else(||invalid("The imported installation has no folder"))?.to_owned();
@@ -469,13 +337,11 @@ fn imported_folder(profile:&Path,game:&Value)->io::Result<FolderReview> {
 }
 impl FolderReview {
     fn delete(&self)->io::Result<()> {
-        delete_owned(&self.parent,&self.folder,&self.leaf,&self.path,||{
-            if Scan::review(&self.folder,self.owner,true)?.1!=self.proof {return Err(invalid("The selected folder changed"));}
-            Ok(())
-        })
+        delete_owned(&self.parent,&self.folder,&self.leaf,&self.path,||Ok(()))
     }
 }
 pub(crate) const DOWNLOAD_OPTIONS:&str="download-cancel-options";
+#[cfg(test)]
 pub(crate) const DOWNLOAD_PROTECTED:&str="This folder may contain saves or personal files. The files will be kept.";
 pub(crate) fn download_options(profile:&Path,id:&str,path:&str,dismiss:bool,delete:bool)->Value {
     let mut options=json!({"id":id,"path":path});
@@ -501,12 +367,7 @@ pub(crate) fn download_delete_options(profile:&Path,id:&str)->io::Result<(PathBu
 fn review_download_folder(profile:&Path,id:&str)->io::Result<(FolderReview,String)> {
     let owner=fs::metadata("/proc/self")?.uid();
     let (path,folder,stamp)=download_target(profile,id)?;
-    // The receipt alone proves which directory belongs to the transfer,
-    // not that its current contents can be erased. Use the same inventory
-    // guard as the final operation before offering the destructive action.
-    let preview=reviewed_folder(path,folder,owner).map_err(|error|{
-        if error.to_string()==PROTECTED_FOLDER {invalid(DOWNLOAD_PROTECTED)}else{error}
-    })?;
+    let preview=reviewed_folder(path,folder,owner)?;
     Ok((preview,stamp))
 }
 fn download_target(profile:&Path,id:&str)->io::Result<(PathBuf,File,String)> {
@@ -532,9 +393,7 @@ pub(crate) fn delete_download(profile:&Path,id:&str,expected:&str)->io::Result<(
     crate::core_install_state::mark_discarded(&lease,owner,id,&stamp)
 }
 
-/// A stopped, Launcher-created checkpoint can be offered for deletion before
-/// inventory work. Revalidate the exact projected receipt under the lease
-/// and do the existing filesystem review only after explicit confirmation.
+/// Revalidate the exact projected receipt and directory under the lease.
 pub(crate) fn delete_confirmed_checkpoint(profile:&Path,id:&str,expected_path:&Path,epoch:&str)->io::Result<()> {
     let owner=fs::metadata("/proc/self")?.uid();
     let lease=profile_directory(profile,owner)?;
@@ -546,23 +405,40 @@ pub(crate) fn delete_confirmed_checkpoint(profile:&Path,id:&str,expected_path:&P
         if crate::core_install_state::receipt_version(&lease,owner,id)?!=stamp {return Err(invalid("The installation record changed"));}
         Ok(())
     };
-    // The full inventory was taken just above, after confirmation. Don't
-    // scan twice before moving the folder; verify the inventory again at
-    // its owned quarantine name, before erasing any of its contents.
-    delete_owned_checked(&target.parent,&target.folder,&target.leaf,&target.path,&binding,||{
-        if Scan::review(&target.folder,owner,true)?.1!=target.proof {return Err(invalid("The selected folder changed"));}
-        binding()
-    })?;
+    delete_owned(&target.parent,&target.folder,&target.leaf,&target.path,binding)?;
     crate::core_install_state::mark_discarded(&lease,owner,id,&stamp)
+}
+
+// All paths below a pinned descriptor are single directory entries. unlink
+// removes a link itself, never its target. Only descend through O_NOFOLLOW
+// directory descriptors on the same mount (including same-device bind mounts).
+fn erase_contents(dir: &File, mount: u64, depth: usize) -> io::Result<()> {
+    if depth > 256 || mount_id(dir)? != mount {
+        return Err(invalid("Cannot delete a mounted or excessively deep directory"));
+    }
+    let base = beneath(dir);
+    for item in fs::read_dir(&base)? {
+        let path = base.join(item?.file_name());
+        match fs::remove_file(&path) {
+            Ok(()) => continue,
+            Err(e) if e.kind() == io::ErrorKind::IsADirectory => (),
+            Err(e) => return Err(e),
+        }
+        let child = crate::core::directory(&path)?;
+        erase_contents(&child, mount, depth + 1)?;
+        let expected = child.metadata()?;
+        let current = fs::symlink_metadata(&path)?;
+        if (expected.dev(), expected.ino()) != (current.dev(), current.ino()) {
+            return Err(invalid("A subdirectory changed during deletion"));
+        }
+        fs::remove_dir(&path)?;
+    }
+    Ok(())
 }
 
 /// Detach the exact inode to an owned, same-mount temporary directory; never
 /// use the desktop Trash and never erase a replacement at the old name.
 fn delete_owned(parent:&File,folder:&File,leaf:&str,path:&Path,recheck:impl Fn()->io::Result<()>)->io::Result<()> {
-    delete_owned_checked(parent,folder,leaf,path,&recheck,&recheck)
-}
-
-fn delete_owned_checked(parent:&File,folder:&File,leaf:&str,path:&Path,before:impl Fn()->io::Result<()>,after:impl Fn()->io::Result<()>)->io::Result<()> {
     let original=folder.metadata()?;
     let same=|name:&Path|crate::core::directory(name).and_then(|dir|dir.metadata())
         .is_ok_and(|m|(m.dev(),m.ino())==(original.dev(),original.ino()));
@@ -571,7 +447,7 @@ fn delete_owned_checked(parent:&File,folder:&File,leaf:&str,path:&Path,before:im
         || !same(&source) || fs::read_link(beneath(folder))?!=path || mount_id(parent)?!=mount_id(folder)? {
         return Err(invalid("The installation changed before deletion. No files were erased."));
     }
-    before()?;
+    recheck()?;
     let quarantine=tempfile::Builder::new().prefix(".nexus-delete-").tempdir_in(beneath(parent))?.keep();
     let moved=quarantine.join("files");
     if let Err(error)=crate::core_runtime_import::rename_new(&source,&moved) {
@@ -580,15 +456,58 @@ fn delete_owned_checked(parent:&File,folder:&File,leaf:&str,path:&Path,before:im
     let restore=||{
         if crate::core_runtime_import::rename_new(&moved,&source).is_ok(){let _=fs::remove_dir(&quarantine);true}else{false}
     };
-    if !same(&moved) || after().is_err() {
+    if !same(&moved) || recheck().is_err() {
         let restored=restore();
         return Err(invalid(if restored{"The folder changed and was restored. No files were erased."}else{"The folder changed. Its files remain in the .nexus-delete folder beside the installation."}));
     }
-    if let Err(error)=fs::remove_dir_all(&moved) {
+    let erase = || -> io::Result<()> {
+        erase_contents(folder, mount_id(parent)?, 0)?;
+        if !same(&moved) { return Err(invalid("The detached installation changed")); }
+        fs::remove_dir(&moved)
+    };
+    if let Err(error)=erase() {
         let restored=restore();
         return Err(io::Error::other(format!("Deletion was incomplete. {} {error}",if restored{"Remaining files are in the original folder."}else{"Remaining files are in the .nexus-delete folder beside the installation."})));
     }
     fs::remove_dir(&quarantine)?;parent.sync_all()
+}
+
+pub(super) enum Removal {
+    Game,
+    Download,
+    Checkpoint(PathBuf),
+}
+
+pub(super) struct Deletion {
+    pub request: String,
+    pub target: String,
+    pub game: bool,
+    worker: Option<std::thread::JoinHandle<io::Result<()>>>,
+}
+
+impl Deletion {
+    pub fn start(profile: &Path, request: &str, target: &str, review: &str, kind: Removal) -> io::Result<Self> {
+        let game = matches!(kind, Removal::Game);
+        let (root, id, token) = (profile.to_owned(), target.to_owned(), review.to_owned());
+        let worker = std::thread::Builder::new().name("nexus-delete".into()).spawn(move || match kind {
+            Removal::Game => delete_files(&root, &id, &token),
+            Removal::Download => delete_download(&root, &id, &token),
+            Removal::Checkpoint(path) => delete_confirmed_checkpoint(&root, &id, &path, &token),
+        })?;
+        Ok(Self { request: request.into(), target: target.into(), game, worker: Some(worker) })
+    }
+
+    pub fn poll(&mut self) -> Option<io::Result<()>> {
+        if !self.worker.as_ref()?.is_finished() { return None; }
+        Some(self.worker.take()?.join().unwrap_or_else(|_| Err(invalid("Deletion did not finish"))))
+    }
+}
+
+impl Drop for Deletion {
+    fn drop(&mut self) {
+        // Core shutdown or a closed IPC connection must not detach a live erase.
+        if let Some(worker) = self.worker.take() { let _ = worker.join(); }
+    }
 }
 
 pub(crate) fn delete_files(profile:&Path,id:&str,expected:&str)->io::Result<()> {
@@ -606,12 +525,12 @@ pub(crate) fn delete_files(profile:&Path,id:&str,expected:&str)->io::Result<()> 
     if target.addons!=0 || target.review()?!=expected {return Err(invalid("Reopen the installation review. Separate add-ons must be kept."));}
     let lock=target.lock()?;
     let stamp=Stamp::of(&lock.metadata()?);
-    target.package_tree(true)?;
     let leaf = Path::new(&target.path).file_name().and_then(|name| name.to_str())
         .ok_or_else(|| invalid("The installation folder name is unavailable"))?;
     delete_owned(&target.parent.dir,&target.folder,leaf,&target.path,||{
         if Stamp::of(&fs::symlink_metadata(beneath(&target.folder).join(LOCK))?)!=stamp {return Err(invalid("The installation lock changed"));}
-        target.package_tree(false)
+        if target.review()? != expected { return Err(invalid("The installation record changed")); }
+        Ok(())
     })
 }
 
@@ -681,7 +600,8 @@ mod tests {
         let (root,profile,path)=deletion_fixture("owned-test");
         let sav=root.path().join("separate-prefix.save");fs::write(&sav,b"untouched").unwrap();
         let review=preview(&profile,"owned-test").unwrap();
-        assert_eq!(review["packageEvidence"],"matches");
+        assert_eq!(review["kind"],"installation-folder");
+        assert!(review.get("files").is_none());
         let token=review["deleteReview"].as_str().unwrap();
         assert!(delete_files(&profile,"owned-test","1:2:3").is_err());assert!(path.exists());
         let lock=File::open(path.join(LOCK)).unwrap();lock.try_lock().unwrap();
@@ -711,14 +631,34 @@ mod tests {
     }
 
     #[test]
-    fn game_removal_refuses_a_stale_review_when_unknown_data_appears() {
+    fn game_removal_erases_confirmed_contents_without_following_links() {
+        let (root,profile,path)=deletion_fixture("owned-test");
+        let review=preview(&profile,"owned-test").unwrap()["deleteReview"].as_str().unwrap().to_owned();
+        let outside=root.path().join("outside");fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("keep"), b"untouched").unwrap();
+        fs::create_dir(path.join("mods")).unwrap();
+        fs::write(path.join("mods/local.save"),b"fixture").unwrap();
+        symlink(&outside,path.join("mods/link")).unwrap();
+        fs::hard_link(outside.join("keep"),path.join("alias")).unwrap();
+        assert_eq!(preview(&profile,"owned-test").unwrap()["deleteReview"],review);
+        delete_files(&profile,"owned-test",&review).unwrap();
+        assert!(!path.exists());
+        assert_eq!(fs::read(outside.join("keep")).unwrap(),b"untouched");
+    }
+
+    #[test]
+    fn game_removal_rejects_replaced_root_and_mount_mismatch() {
         let (_root,profile,path)=deletion_fixture("owned-test");
         let review=preview(&profile,"owned-test").unwrap()["deleteReview"].as_str().unwrap().to_owned();
-        let save=path.join("unexpected.save");fs::write(&save,b"do not delete").unwrap();
-        assert!(preview(&profile,"owned-test").unwrap()["deleteReview"].is_null());
+        let original=path.with_file_name("original");
+        fs::rename(&path,&original).unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("keep"),b"untouched").unwrap();
         assert!(delete_files(&profile,"owned-test",&review).is_err());
-        assert_eq!(fs::read(save).unwrap(),b"do not delete");
-        assert_eq!(fs::read(path.join("Game.exe")).unwrap(),b"MZ inert");
+        let folder=crate::core::directory(&path).unwrap();
+        assert!(erase_contents(&folder,mount_id(&folder).unwrap()+1,0).is_err());
+        assert_eq!(fs::read(path.join("keep")).unwrap(),b"untouched");
+        assert!(original.join("Game.exe").exists());
     }
 
     #[test]
@@ -733,7 +673,9 @@ mod tests {
         assert_eq!(game["installState"],"imported","A manifest-bearing import can be deleted even when it is not playable");
         fs::write(profile.join("launcher-state.json"),serde_json::to_vec(&json!({"games":[game]})).unwrap()).unwrap();
         let save=dir.path().join("prefix.save");fs::write(&save,b"unchanged").unwrap();
-        let review=preview(&profile,&id).unwrap();assert_eq!(review["kind"],"imported-inventory");
+        fs::create_dir(path.join("mods")).unwrap();
+        fs::write(path.join("mods/local.sav"),b"fixture").unwrap();
+        let review=preview(&profile,&id).unwrap();assert_eq!(review["kind"],"installation-folder");
         delete_files(&profile,&id,review["deleteReview"].as_str().unwrap()).unwrap();
         assert!(!path.exists());assert_eq!(fs::read(save).unwrap(),b"unchanged");
         assert!(!crate::core::snapshot(&profile).unwrap()["games"].as_array().unwrap().iter().any(|row|row["id"]==id));
@@ -752,16 +694,9 @@ mod tests {
         let (got,review)=download_delete_options(&profile,"new-install").unwrap();assert_eq!(path,got);
         assert!(delete_download(&profile,"new-install","stale").is_err());
         fs::write(path.join("added.bin"),b"unreviewed late file").unwrap();
-        assert!(delete_download(&profile,"new-install",&review).is_err());
-        assert_eq!(fs::read(path.join("added.bin")).unwrap(),b"unreviewed late file");
-        fs::write(path.join("saved.sav"),b"protected").unwrap();
-        assert_eq!(download_delete_options(&profile,"new-install").unwrap_err().to_string(),DOWNLOAD_PROTECTED);
-        assert!(delete_download(&profile,"new-install",&review).is_err());
-        assert_eq!(fs::read(path.join("saved.sav")).unwrap(),b"protected");
-        let from=path.join("saved.sav");let to=dir.path().join("safe.sav");
-        assert_eq!(from.canonicalize().unwrap(),from);assert_eq!(to.parent().unwrap(),dir.path());
-        fs::rename(from,to).unwrap();
-        let (_,review)=download_delete_options(&profile,"new-install").unwrap();
+        fs::write(path.join("saved.sav"),b"fixture").unwrap();
+        symlink(&other,path.join("redirect")).unwrap();
+        assert_eq!(download_delete_options(&profile,"new-install").unwrap().1,review);
         delete_download(&profile,"new-install",&review).unwrap();
         assert!(!path.exists());assert_eq!(fs::read(other.join("other.bin")).unwrap(),b"untouched");
         assert!(crate::core::snapshot(&profile).unwrap()["downloads"].as_array().unwrap().is_empty());
@@ -788,14 +723,14 @@ mod tests {
         let before=crate::core::snapshot(&profile).unwrap();
         let row=before["downloads"].as_array().unwrap().iter().find(|row|row["id"]==id).unwrap();
         let epoch=row["downloadDeleteReview"].as_str().unwrap().strip_prefix(crate::core_install_state::PREPARED_DELETE_PREFIX).unwrap();
-        assert!(download_delete_options(&profile,id).is_err(),"projection offers the action before any deep review");
-        assert!(delete_confirmed_checkpoint(&profile,id,&path,epoch).is_err(),"final review still protects saves");
+        assert_eq!(download_delete_options(&profile,id).unwrap().0,path);
         assert_eq!(fs::read(&save).unwrap(),b"fixture save");
-        let keep=slot.path().join("outside.sav");fs::rename(save,&keep).unwrap();
+        let keep=slot.path().join("outside.sav");fs::write(&keep,b"fixture save").unwrap();
         assert!(delete_confirmed_checkpoint(&profile,id,&path,"stale").is_err());
         assert!(delete_confirmed_checkpoint(&profile,id,&library.path.join("Other"),epoch).is_err());
         assert_eq!(fs::read(path.join("partial.bin")).unwrap(),b"fixture download");
-        delete_confirmed_checkpoint(&profile,id,&path,epoch).unwrap();
+        let worker=Deletion::start(&profile,"fixture",id,epoch,Removal::Checkpoint(path.clone())).unwrap();
+        drop(worker); // A shutdown waits for the worker rather than abandoning deletion.
         assert!(!path.exists());assert_eq!(fs::read(keep).unwrap(),b"fixture save");
         assert!(crate::core::snapshot(&profile).unwrap()["downloads"].as_array().unwrap().is_empty());
     }
@@ -858,11 +793,8 @@ mod tests {
         let stored = profile.join("rust-install-review-fixture.json");
         let proof = fs::read(&stored).unwrap();
         let review = preview(&profile, "review-fixture").unwrap();
-        assert_eq!(
-            review,
-            json!({"id":"review-fixture","path":path,"kind":"managed-inventory","files":4,
-            "logicalBytes":config.len()+10+10+7,"separateAddOns":0})
-        );
+        assert_eq!(review["path"],json!(path));
+        assert!(review.get("files").is_none() && review.get("logicalBytes").is_none());
         assert_eq!(fs::read(&stored).unwrap(), proof);
         assert_eq!(fs::read(saved).unwrap(), b"keep me");
         assert!(preview(&profile, "../../outside").is_err());
@@ -895,13 +827,13 @@ mod tests {
     }
 
     #[test]
-    fn game_removal_preview_falls_back_to_library_only_when_inventory_is_not_safe() {
+    fn game_removal_preview_does_not_inventory_payload_permissions() {
         let (_root, profile, path) = deletion_fixture("owned-test");
         fs::set_permissions(path.join("Game.exe"), fs::Permissions::from_mode(0o664)).unwrap();
         let review = preview(&profile, "owned-test").unwrap();
-        assert_eq!(review["kind"], "library-only");
+        assert_eq!(review["kind"], "installation-folder");
         assert_eq!(review["path"], json!(path));
-        assert!(review.get("deleteReview").is_none());
+        assert!(review["deleteReview"].is_string());
         assert_eq!(fs::read(path.join("Game.exe")).unwrap(), b"MZ inert");
     }
 }

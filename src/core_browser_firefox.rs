@@ -18,6 +18,7 @@ use std::{
 };
 use tungstenite::{protocol::WebSocketConfig, Message, WebSocket};
 const LIMIT: usize = 2 * 1024 * 1024;
+const MAX_ZEN_STARTUP_TABS: usize = 8;
 fn fault() -> io::Error {
     io::Error::other("The private Firefox channel could not continue")
 }
@@ -26,6 +27,22 @@ fn text(value: &Value) -> io::Result<&str> {
         .as_str()
         .filter(|s| !s.is_empty() && s.len() <= 256)
         .ok_or_else(fault)
+}
+
+fn blank_roots(tree: &Value, limit: usize) -> io::Result<Vec<&str>> {
+    let roots = tree["contexts"].as_array().ok_or_else(fault)?;
+    if roots.is_empty() || roots.len() > limit {
+        return Err(fault());
+    }
+    let mut ids = Vec::with_capacity(roots.len());
+    for root in roots {
+        let id = text(&root["context"])?;
+        if root["url"] != "about:blank" || ids.contains(&id) {
+            return Err(fault());
+        }
+        ids.push(id);
+    }
+    Ok(ids)
 }
 
 struct Process {
@@ -76,6 +93,7 @@ pub(crate) struct FirefoxPipe {
     binding: Option<String>,
     version: String,
     main_realm: Option<String>,
+    zen: bool,
 }
 impl FirefoxPipe {
     pub(crate) fn spawn(
@@ -124,11 +142,12 @@ user_pref("browser.newtabpage.enabled",false);
 user_pref("browser.sessionstore.resume_from_crash",false);
 user_pref("browser.tabs.warnOnClose",false);
 user_pref("browser.download.manager.addToRecentDocs",false);
+user_pref("zen.welcome-screen.seen",true);
 "#,
         )?;
         let mut command = match launch {
             Launch::Snap(_) if !launch.is_firefox() => return Err(fault()),
-            Launch::Native(binary) => Command::new(binary),
+            Launch::Native { path, .. } => Command::new(path),
             Launch::Snap(_) => {
                 // Use the Firefox snap's own confinement and desktop command-chain,
                 // but not its first-run launcher (which imports personal profiles).
@@ -280,6 +299,7 @@ user_pref("browser.download.manager.addToRecentDocs",false);
             binding: None,
             version: String::new(),
             main_realm: None,
+            zen: false,
         };
         // Acquire the single owned session before ANY authentication navigation.
         let session = this.direct("session.new", json!({"capabilities":{}}))?;
@@ -287,12 +307,21 @@ user_pref("browser.download.manager.addToRecentDocs",false);
             .as_str()
             .unwrap_or("")
             .to_owned();
+        this.zen = session["capabilities"]["browserName"] == "zen";
         let tree = this.direct("browsingContext.getTree", json!({"maxDepth":0}))?;
-        let roots = tree["contexts"].as_array().ok_or_else(fault)?;
-        if roots.len() != 1 || roots[0]["url"] != "about:blank" {
-            return Err(fault());
-        }
-        this.context = text(&roots[0]["context"])?.into();
+        let roots = blank_roots(&tree, if this.zen { MAX_ZEN_STARTUP_TABS } else { 1 })?;
+        this.context = if this.zen {
+            // Zen's workspaces create blank placeholders that aren't a sign-in tab.
+            // Open a fresh tab and bind to its returned ID, never to a placeholder.
+            let created = this.direct("browsingContext.create", json!({"type":"tab"}))?;
+            let id = text(&created["context"])?;
+            if roots.contains(&id) {
+                return Err(fault());
+            }
+            id.to_owned()
+        } else {
+            roots[0].to_owned()
+        };
         this.direct("session.subscribe",json!({"events":["script.message","script.realmCreated","script.realmDestroyed",
             "browsingContext.navigationStarted","browsingContext.fragmentNavigated","browsingContext.domContentLoaded",
             "browsingContext.contextCreated","browsingContext.contextDestroyed","network.beforeRequestSent"]}))?;
@@ -549,8 +578,11 @@ user_pref("browser.download.manager.addToRecentDocs",false);
             let r = &message["result"];
             let out = match pending.kind {
                 Kind::Targets => {
-                    let roots = r["contexts"].as_array().ok_or_else(fault)?;
-                    json!({"targetInfos":roots.iter().map(|c|json!({"type":"page","targetId":c["context"],"url":c["url"]})).collect::<Vec<_>>()})
+                    let roots = blank_roots(r, if self.zen { MAX_ZEN_STARTUP_TABS + 1 } else { 1 })?;
+                    if !roots.contains(&self.context.as_str()) {
+                        return Err(fault());
+                    }
+                    json!({"targetInfos":[{"type":"page","targetId":self.context,"url":"about:blank"}]})
                 }
                 Kind::Script => json!({"identifier":text(&r["script"])?}),
                 Kind::Evaluate if r["type"] == "exception" => json!({"exceptionDetails":{}}),
@@ -724,7 +756,7 @@ user_pref("browser.download.manager.addToRecentDocs",false);
     }
     pub(crate) fn close(&mut self) -> io::Result<()> {
         let _ = self.send(None, "Browser.close", json!({}));
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + Duration::from_secs(if self.zen { 2 } else { 8 });
         loop {
             if let Some(status) = self.process.child.try_wait()? {
                 return if status.success() {
@@ -734,6 +766,13 @@ user_pref("browser.download.manager.addToRecentDocs",false);
                 };
             }
             if Instant::now() >= deadline {
+                if self.zen {
+                    // Zen can acknowledge BiDi close without exiting. Reap only
+                    // the child we started with the disposable sign-in profile.
+                    self.process.child.kill()?;
+                    self.process.child.wait()?;
+                    return Ok(());
+                }
                 return Err(fault());
             }
             std::thread::sleep(Duration::from_millis(20));

@@ -400,6 +400,7 @@
   "message.the_backend_returned_no_offline_permission_status_bc5b884": "Aucun statut d'autorisation hors ligne du backend.",
   "settings.guide_off": "Non",
   "social.games_shared_by_xbox_307e6c": "jeux partagés par Xbox.",
+  "social.truncated_game_history": "Les {{count}} premiers jeux partagés par Xbox sont affichés.",
   "social.friend_to_invite_to_xbox_party_8df275": "Ami à inviter dans le groupe Xbox",
   "notifications.refresh_failed": "Impossible d'actualiser les messages. Les notifications déjà chargées restent affichées.",
   "settings.guide_shortcut_unavailable": "Raccourci indisponible. Essayez une autre combinaison.",

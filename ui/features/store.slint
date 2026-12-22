@@ -143,6 +143,9 @@ export component StorePage inherits Rectangle {
 
     callback retry;
     callback load-more-clicked;
+    callback art-window(int,int);
+    property <int> sent-first: -1;
+    property <int> sent-last: -1;
     callback open-product(string);
     callback action-product(string);
 
@@ -157,6 +160,21 @@ export component StorePage inherits Rectangle {
         height: parent.height;
         interactive: false;
         content-height: content-stack.height + 40px;
+        Timer {
+            interval: 64ms;
+            running: root.visible && root.rows.length > 0;
+            triggered => {
+                let step = max(1px, root.card-width + 131px);
+                let top = content.y + product-grid.y + scroll.viewport-y;
+                let first = max(0, min(root.rows.length - 1, Math.floor(-top / step) - 1));
+                let last = max(first, min(root.rows.length - 1, Math.floor((scroll.height - top) / step) + 1));
+                if (first != root.sent-first || last != root.sent-last) {
+                    root.sent-first = first;
+                    root.sent-last = last;
+                    root.art-window(first, last);
+                }
+            }
+        }
         // Dispatch only on a timer turn, never from a layout/change callback.
         Timer { interval:150ms; running:root.visible && root.has-more && !root.page-loading && !root.stalled && root.error == "" && !root.featured-loading && !root.searching && scroll.content-height + scroll.viewport-y <= scroll.height + 300px; triggered => {root.load-more-clicked();} }
         content-stack := Rectangle {

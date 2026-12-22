@@ -1,5 +1,6 @@
 //! System-triggered, read-only previews scoped to the current owned game and Xbox account.
 use super::{Controller, Scope, Value};
+use super::super::game_invite_controller::InviteNoticeReceipt;
 use crate::domain::json::{Fields, Json};
 use crate::native_overlay::{AvatarPixels, Notice, NoticeKind, NoticeWorker};
 use crate::{generated::App, wire::Wire};
@@ -60,6 +61,8 @@ pub(crate) struct GameNotices {
     sender_request: Option<SenderRequest>,
     queued: VecDeque<(Key, Notice)>,
     worker: Option<NoticeWorker>,
+    // Keep this with the worker even if its game scope has already ended.
+    invite_receipt: Option<InviteNoticeReceipt>,
     showing: Option<Key>,
     show: bool,
 }
@@ -458,7 +461,15 @@ impl Controller {
         }
         self.resolve_notice_sender(&req.peer, name);
     }
+    fn remember_presented_game_invite(&mut self) {
+        if self.game_notices.worker.as_ref().is_some_and(NoticeWorker::presented) {
+            if let Some(receipt) = self.game_notices.invite_receipt.take() {
+                self.remember_game_invite_notice(receipt);
+            }
+        }
+    }
     pub(crate) fn advance_game_notices(&mut self, connected: bool, launcher_foreground: bool) {
+        self.remember_presented_game_invite();
         let next = (connected && self.companion_note.is_empty())
             .then(|| owner(&self.snapshot))
             .flatten();
@@ -467,17 +478,6 @@ impl Controller {
             if self.game_notices.owner.is_some() {
                 self.notifications.sync(&self.snapshot);
                 self.notifications.next = Some(Instant::now());
-            }
-        }
-        if self
-            .game_notices
-            .worker
-            .as_ref()
-            .is_some_and(NoticeWorker::presented)
-            && matches!(self.game_notices.showing, Some(Key::Incoming(_)))
-        {
-            if let Some(Key::Incoming(id)) = self.game_notices.showing.take() {
-                self.mark_game_notice_invite(&id);
             }
         }
         let supported = self.guide_display.status.supported();
@@ -495,12 +495,10 @@ impl Controller {
             .as_ref()
             .is_some_and(NoticeWorker::finished)
         {
+            self.remember_presented_game_invite();
+            self.game_notices.invite_receipt = None;
             let worker = self.game_notices.worker.take().unwrap();
-            if let Some(Key::Incoming(id)) = self.game_notices.showing.take() {
-                if worker.presented() {
-                    self.mark_game_notice_invite(&id);
-                }
-            }
+            self.game_notices.showing = None;
             if let Err(error) = worker.reap() {
                 eprintln!("[nexus-game-notice] {error}");
             }
@@ -564,6 +562,10 @@ impl Controller {
                     .and_then(crate::guide_process::GuideProcess::from_json);
                 match NoticeWorker::start(notice, self.guide_display.status, process) {
                     Ok(worker) => {
+                        self.game_notices.invite_receipt = match &key {
+                            Key::Incoming(id) => self.game_invite_notice_receipt(id),
+                            _ => None,
+                        };
                         self.game_notices.showing = Some(key);
                         self.game_notices.worker = Some(worker);
                     }
@@ -736,12 +738,61 @@ mod tests {
         state["gameOperation"]["id"] = "second".into();
         c.snapshot = Json::from_value(&state);
         c.game_invites.sync(&c.snapshot);
-        c.mark_game_notice_invite(id); // Submitted frame, not just a request to render it.
+        c.remember_game_invite_notice(c.game_invite_notice_receipt(id).unwrap()); // Submitted frame, not just a render request.
         c.notify_incoming_invites(|_, _| {
             desktop += 1;
             Some(6)
         });
         assert_eq!(desktop, 1);
+    }
+
+    #[test]
+    fn game_notice_invite_does_not_popup_again_after_game_restart() {
+        const FIRST: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+        const REPLAY: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeef";
+        for desktop in [false, true] {
+            let mut c = fixture();
+            c.implemented.push(crate::core_game_invite::ACCEPT.into());
+            let mut state = game("fixture-store", "first");
+            state["games"] = json!([{"id":"fixture","title":"Inert game"}]);
+            state["gameOperation"]["incomingInvites"] = json!([{
+                "id": FIRST, "noticeId": "0123456789abcdef0123456789abcdef", "sender": "Friend",
+                "expires": Utc::now().timestamp_millis() + 600_000,
+            }]);
+            c.snapshot = Json::from_value(&state);
+            c.game_invites.sync(&c.snapshot);
+            assert_eq!(c.game_notice_invites().len(), 1);
+            let late_receipt = if desktop {
+                c.notify_incoming_invites(|_, _| Some(1));
+                assert!(c.game_notice_invites().is_empty());
+                None
+            } else {
+                c.game_invite_notice_receipt(FIRST)
+            };
+
+            c.game_invites.sync(&Json::from_value(&json!({}))); // Game stopped.
+            state["gameOperation"]["id"] = "second".into();
+            state["gameOperation"]["incomingInvites"][0]["id"] = REPLAY.into();
+            c.snapshot = Json::from_value(&state);
+            c.game_invites.sync(&c.snapshot);
+            if let Some(receipt) = late_receipt {
+                // The old rendering worker can report its final frame after
+                // the new launch has supplied different Join row IDs.
+                c.remember_game_invite_notice(receipt);
+            }
+            assert!(c.game_notice_invites().is_empty());
+            c.notify_incoming_invites(|_, _| panic!("a shown invite must not use desktop fallback after restart"));
+            let rows = c.incoming_invite_rows();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id.as_str(), REPLAY);
+            assert!(rows[0].enabled);
+
+            state["gameOperation"]["incomingInvites"][0]["id"] = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeed".into();
+            state["gameOperation"]["incomingInvites"][0]["noticeId"] = "abcdef0123456789abcdef0123456789".into();
+            c.snapshot = Json::from_value(&state);
+            c.game_invites.sync(&c.snapshot);
+            assert_eq!(c.game_notice_invites().len(), 1);
+        }
     }
     #[test]
     fn game_notice_admits_only_fresh_unread_incoming_and_never_duplicates() {

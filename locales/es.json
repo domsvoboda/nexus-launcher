@@ -366,6 +366,7 @@
   "social.friend_to_invite_to_xbox_party_8df275": "Amigo al que invitar al grupo de Xbox",
   "social.games_d9dae7": "Juegos",
   "social.games_shared_by_xbox_307e6c": "juegos compartidos por Xbox.",
+  "social.truncated_game_history": "Se muestran los primeros {{count}} juegos compartidos por Xbox.",
   "social.guide_closed_unexpectedly": "Nexus Overlay se ha cerrado de forma inesperada. Vuelve a abrir el overlay e inténtalo de nuevo.",
   "social.guide_disconnected": "Nexus Overlay se ha desconectado.",
   "social.guide_game_monitor_unavailable": "Nexus Overlay no ha encontrado la ventana del juego en una pantalla compatible. Mantén el juego abierto e inténtalo de nuevo.",

@@ -2740,7 +2740,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-launcher"
-version = "0.6.2"
+version = "0.6.4"
 dependencies = [
  "arboard",
  "ashpd",
@@ -2751,6 +2751,7 @@ dependencies = [
  "getrandom 0.3.4",
  "httparse",
  "icu_locale",
+ "icu_plurals",
  "image",
  "ksni",
  "libloading",

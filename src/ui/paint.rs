@@ -227,7 +227,7 @@ pub fn paint(ctrl: &mut Controller, ui: &App) {
     // overwrite a pending shutdown reason.
     ui.set_quit_label(t.t("ui.loading_nexus_2e92cfd").into());
     ui.set_search_placeholder(t.t("ui.search_games_add_ons_and_your_library_55858e9").into());
-    ui.set_search_label(t.text(if ctrl.global_suggestions_loading(){"Searching..."}else{"Search all games"}).into());
+    ui.set_search_label(t.t(if ctrl.global_suggestions_loading(){"native.searching_78c9d9f6ac"}else{"native.search_all_games_7d7f39460b"}).into());
     ui.set_search_loading(ctrl.global_suggestions_loading());
     ui.set_notices_title(t.t("notifications.title").into());
     ui.set_notices_empty(t.t("notifications.empty").into());
@@ -296,7 +296,7 @@ pub fn paint(ctrl: &mut Controller, ui: &App) {
     let mut state = String::new();
     let mut tone = "green";
     let mut body = String::new();
-    let mut overline = "NEXUS LAUNCHER".to_string();
+    let mut overline = t.t("ui.hero_overline");
     let mut title = t.t("ui.your_pc_games_brought_together_354f2fc");
     let mut spotlight_art = None;
     if let Some(game) = featured.as_ref() {
@@ -672,7 +672,7 @@ fn paint_social(ctrl: &mut Controller, ui: &App) {
     } else if active_profile && history.is_empty() {
         t.t("social.no_games_shared_by_this_player_282d02")
     } else if social.profile_games.as_ref().is_some_and(|games|games.flag("truncated")==Some(true)) {
-        format!("{} {} {}",t.t("social.showing_the_first_7e92a4"),history.len(),t.t("social.games_shared_by_xbox_307e6c"))
+        t.t_values("social.truncated_game_history", &[("count", &history.len().to_string())])
     } else {String::new()}.into());
     ui.set_social_profile_games(model(history));
 
@@ -729,7 +729,8 @@ fn paint_social(ctrl: &mut Controller, ui: &App) {
     let selected = social.selected.clone();
     let person=social.friends.as_ref().and_then(|friends|friends.items("").iter().find(|person|person.text("xuid")==selected.as_deref()));
     let peer_profile=social.profile.as_ref().filter(|p|p.text("xuid")==selected.as_deref());
-    let peer_name=person.and_then(|p|p.text("gamertag")).or_else(||peer_profile.and_then(|p|p.text("gamertag"))).unwrap_or("Xbox player");
+    let player_fallback = t.t("notifications.player");
+    let peer_name=person.and_then(|p|p.text("gamertag")).or_else(||peer_profile.and_then(|p|p.text("gamertag"))).unwrap_or(&player_fallback);
     ui.set_social_chat_heading(if selected.is_some(){peer_name}else{""}.into());
     ui.set_chat_pop_out_enabled(selected.as_ref().is_some_and(|peer| ctrl.can_pop_chat(peer)));
     ui.set_chat_pop_out_peer(selected.clone().unwrap_or_default().into());
@@ -1015,20 +1016,20 @@ fn paint_offline_permissions(ctrl:&Controller,ui:&App,t:&crate::i18n::Lang) {
     let quota=status.map(|row|{
         let count=|key|row[key].as_u64().filter(|n|*n<=10_000);
         let days=count("periodDays").filter(|days|*days>0 && *days!=365).map(|days|days.to_string());
-        let max=count("maxToggles").filter(|max|*max>0).map(|max|max.to_string());
+        let max=count("maxToggles").filter(|max|*max>0);
         let next=row["nextChangeAt"].as_str().and_then(|date|chrono::DateTime::parse_from_rfc3339(date).ok())
             .map(|date|date.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string());
-        match (count("remainingToggles"),days.as_deref(),max.as_deref(),next.as_deref()) {
+        match (count("remainingToggles"),days.as_deref(),max,next.as_deref()) {
             (Some(0),Some(days),_,Some(date))=>t.t_values("message.you_have_used_every_change_for_this_cd98b78",&[("days",days),("date",date)]),
             (Some(0),None,_,Some(date))=>t.t_values("message.you_have_used_every_change_for_this_d9c16e9",&[("date",date)]),
             (Some(0),Some(days),_,None)=>t.t_values("message.you_have_used_every_change_for_this_ad01041",&[("days",days)]),
             (Some(0),_,_,_)=>t.t("message.you_have_used_every_change_for_this_484928d"),
-            (Some(remaining),Some(days),Some(max),_)=>t.t_values("message.changes_left_in_this_day_period_of_95e484e",&[("days",days),("remaining",&remaining.to_string()),("max",max)]),
-            (Some(remaining),None,Some(max),_)=>t.t_values("message.changes_left_this_year_of_5c74aad",&[("remaining",&remaining.to_string()),("max",max)]),
+            (Some(remaining),Some(days),Some(max),_)=>t.t_values("message.changes_left_in_this_day_period_of_95e484e",&[("days",days),("remaining",&remaining.to_string()),("max",&max.to_string())]),
+            (Some(remaining),None,Some(max),_)=>t.t_values("message.changes_left_this_year_of_5c74aad",&[("remaining",&remaining.to_string()),("max",&max.to_string())]),
             (Some(remaining),Some(days),None,_)=>t.t_values("message.changes_left_in_this_day_period_10bace0",&[("days",days),("remaining",&remaining.to_string())]),
             (Some(remaining),_,_,_)=>t.t_values("message.changes_left_this_year_ff06332",&[("remaining",&remaining.to_string())]),
-            (None,Some(days),Some(max),_)=>t.t_values("offline.limit_days_other",&[("count",max),("days",days)]),
-            (None,None,Some(max),_)=>t.t_values("offline.limit_year_other",&[("count",max)]),
+            (None,Some(days),Some(max),_)=>t.t_count("offline.limit_days",max,&[("days",days)]),
+            (None,None,Some(max),_)=>t.t_count("offline.limit_year",max,&[]),
             _=>t.t("offline.limit_unknown"),
         }
     }).unwrap_or_default();
@@ -1124,7 +1125,8 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
         .or_else(|| product.as_ref().and_then(|product| product.text("heroUrl").or_else(||product.text("posterUrl"))).map(str::to_string));
     let hero = hero_url.as_deref().filter(|url| !url.is_empty())
         .and_then(|url|ctrl.images().request_detail_hero(url, ui.get_detail_hero_aspect()));
-    let backdrop = ctrl.peek_blur(hero_url.as_deref());
+    let backdrop = hero_url.as_deref().filter(|url|!url.is_empty()).and_then(|url|
+        ctrl.images().request(&format!("nexus-detail-blur:{}:{url}",ui.get_detail_hero_aspect().clamp(4,28))));
     ui.set_detail_back_label(match detail.back_to.as_str() {
         "store" => t.t("game.back_to_store"), "home" => t.t("game.back_to_home"),
         "downloads" => t.text("Back to Install Queue"), _ => t.t("ui.my_library_d931dba"),
@@ -1314,7 +1316,7 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
     fact(t.t("ui.release_date_bd84924"),release);
     let categories: Vec<&str> = metadata.items("categories").iter().filter_map(Json::as_str).collect();
     fact(t.t("ui.categories_b8b1d89"), if categories.is_empty() { unavailable } else { categories.join(" · ") });
-    if detail.metadata.is_some() { fact(t.t("ui.metadata_source_7be21e8"), "Microsoft Store".into()); }
+    if detail.metadata.is_some() { fact(t.t("ui.metadata_source_7be21e8"), t.t("ui.microsoft_store")); }
     if let Some(hint) = vc {
         let value = match hint.text("vcStatus") {
             Some("ready") => format!("{} {}", t.text("Ready"), hint.text("vcVersion").unwrap_or("")).trim_end().to_owned(),
@@ -1324,7 +1326,7 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
             Some("not-required") => t.text("Not required"),
             _ => String::new(),
         };
-        fact("Microsoft VC++".into(), value);
+        fact(t.t("ui.microsoft_vc_runtime"), value);
         let elytra = match hint.text("elytraStatus") {
             Some("installed") => t.t("native.installed_in_the_proton_prefix_8a5ccd0b82"),
             Some("install-on-play") => t.t("native.installed_as_needed_on_play_ef0f473ed8"),
@@ -1945,7 +1947,7 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     ui.set_settings_backend_diagnostics_enabled(ctrl.backend_diagnostics_available());
     ui.set_settings_backend_import(t.t("backend.install_from_archive").into());
     ui.set_settings_backend_update(if component_updates {t.t("native.update_c1c1009d3f")} else if backend.available() { t.t("ui.update_backend_bddcd8b") } else { t.t("ui.install_backend_73e7239") }.into());
-    ui.set_settings_runtime_title("Nexus Runtime".into());
+    ui.set_settings_runtime_title(t.t("ui.nexus_runtime_9578a00").into());
     ui.set_settings_runtime_detail(Default::default());
     ui.set_settings_runtime_location_label(t.text("Choose runtime folder").into());
     ui.set_settings_runtime_root_enabled(ctrl.can_choose_runtime_root());
@@ -2032,12 +2034,13 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     ui.set_settings_shader_title(t.t("ui.shader_cache_d7b5738").into());
     ui.set_settings_shader_detail(t.t("ui.limit_mesa_and_nvidia_driver_caches_per_game_13f5b89").into());
     ui.set_settings_shader_label(t.t("ui.driver_cache_limit_gib_acf77d9").into());
+    ui.set_settings_shader_range_hint(t.t("message.shader_cache_limit_must_be_between_0_25_and_1024_bb31894").into());
     ui.set_settings_save_shader(t.t("ui.save_cache_limit_a1d0333").into());
     ui.set_settings_bandwidth_title(t.t("native.limit_download_speed_947aae8865").into());
     ui.set_settings_bandwidth_detail(t.t("ui.limit_the_combined_game_download_speed_across_al_baea745").into());
     ui.set_settings_bandwidth_label(t.t("ui.download_speed_limit_mib_s_1b1cf51").into());
     ui.set_settings_save_bandwidth(t.t("ui.save_download_limit_8abf702").into());
-    ui.set_settings_guide_title("Nexus Overlay".into());
+    ui.set_settings_guide_title(t.t("settings.guide_title").into());
     ui.set_settings_guide_enabled(ctrl.guide_enabled());
     ui.set_settings_guide_state(t.text(if ctrl.guide_open(){"Close overlay"}else{"Open overlay"}).into());
     {
@@ -2162,7 +2165,7 @@ fn paint_store(ctrl: &mut Controller, ui: &App) {
     let state = ctrl.store.clone();
     let collection=ctrl.recent_collection_open;
     ui.set_store_title(if collection{t.text("Recently added to Game Pass")}else{t.t("ui.store_ee7da93")}.into());
-    ui.set_store_source("Microsoft Store".into());
+    ui.set_store_source(t.t("ui.microsoft_store").into());
     ui.set_store_featured_title(t.t("ui.featured_c533caf").into());
     ui.set_store_top_paid_title(t.t("ui.top_paid_games_8040f77").into());
     ui.set_store_loading(if state.searching{t.text("Searching games...")}else{t.t("ui.loading_live_store_collection_20763b0")}.into());
@@ -2194,11 +2197,14 @@ fn paint_store(ctrl: &mut Controller, ui: &App) {
     let mut subtitles = Vec::new();
     let mut art = Vec::new();
     let mut art_loaded = Vec::new();
+    let publisher_fallback=t.t("ui.microsoft_store");
     for product in &featured {
-        let image = ctrl.peek_hero(product.text("heroUrl")).or_else(||ctrl.peek_art(product.text("posterUrl")));
+        let image = if search_mode || ctrl.store_art_rows.0>0 {None} else {
+            ctrl.peek_hero(product.text("heroUrl")).or_else(||ctrl.peek_art(product.text("posterUrl")))
+        };
         ids.push(product.text("productId").unwrap_or("").into());
         titles.push(product.text("title").unwrap_or("").into());
-        let publisher = product.text("publisher").unwrap_or("Microsoft Store");
+        let publisher = product.text("publisher").unwrap_or(publisher_fallback.as_str());
         let support = if product.text("installability") == Some("supported") { t.t("store.verified_pc") } else { t.t("ui.check_package_support_79592da") };
         subtitles.push(format!("{publisher} · {support}").into());
         art_loaded.push(image.is_some());
@@ -2250,7 +2256,10 @@ fn paint_store(ctrl: &mut Controller, ui: &App) {
     let mut rows = Vec::new();
     for (index, product) in products.iter().enumerate() {
         let id = product.text("productId").unwrap_or("");
-        let image = ctrl.peek_art(product.text("posterUrl"));
+        let row=index/(ui.get_store_columns().max(1) as usize);
+        let image=if (ctrl.store_art_rows.0..=ctrl.store_art_rows.1).contains(&row) {
+            product.text("posterUrl").filter(|url|!url.is_empty()).and_then(|url|ctrl.images().request_shelf(&format!("nexus-thumb:{url}")))
+        } else {None};
         let (price, usd) = public_store_price(product, &settings.market);
         let mut price_line = if price.is_empty() { t.t("ui.price_unavailable_6a9e657") } else { price };
         if usd {
@@ -2494,12 +2503,14 @@ fn paint_overlays(ctrl: &mut Controller, ui: &App) {
             }
         };
         if let Some(base)=plan.items("choices").iter().find(|r|r.text("contentId")==Some(content)) {
-            rows.push(crate::generated::InstallContentRow{content_id:content.into(),title:format!("{} ({})",base.text("title").unwrap_or("Base game"),t.text("Required")).into(),detail:package_sizes(base).into(),checked:true,enabled:false});
+            let base_title=base.text("title").map(str::to_owned).unwrap_or_else(||t.t("ui.base_game"));
+            rows.push(crate::generated::InstallContentRow{content_id:content.into(),title:format!("{} ({})",base_title,t.text("Required")).into(),detail:package_sizes(base).into(),checked:true,enabled:false});
             for addon in base.items("addons") {
                 let cid=addon.text("contentId").unwrap_or("");let checked=selected.iter().any(|s|s==cid);
                 let enabled=addon.bool_or("installable",false)&&!cid.is_empty()&&(checked||selected.len()<32);
                 let detail=if addon.bool_or("licenseOnly",false){t.text("No separate download. The game verifies this license.")}else{package_sizes(addon)};
-                rows.push(crate::generated::InstallContentRow{content_id:cid.into(),title:addon.text("title").unwrap_or("Add-on").into(),detail:detail.into(),checked,enabled});
+                let addon_title=addon.text("title").map(str::to_owned).unwrap_or_else(||t.t("ui.add_on"));
+                rows.push(crate::generated::InstallContentRow{content_id:cid.into(),title:addon_title.into(),detail:detail.into(),checked,enabled});
             }
         }
         let (total,known)=ctrl.install_space();
@@ -2663,7 +2674,7 @@ fn paint_library(ctrl: &mut Controller, ui: &App, snapshot: &Json, games: &[Game
     ui.set_library_loading_games(t.t("ui.loading_games_578df84").into());
     ui.set_library_searching_games(t.t("ui.searching_all_library_games_69f22cc").into());
     ui.set_library_has_more(!deferred && state.play_state != "installed" && page.and_then(|page| page.text("cursor")).is_some());
-    let query = state.query.trim().to_lowercase();
+    let matches_title = crate::domain::util::library_title_filter(&state.query);
     let searching = ctrl.library_searching();
     ui.set_library_searching(searching);
     let page_width = ui.get_rendered_width();
@@ -2683,7 +2694,7 @@ fn paint_library(ctrl: &mut Controller, ui: &App, snapshot: &Json, games: &[Game
         .iter()
         .filter(|game| state.play_state != "installable")
         .filter(|game| state.kind == "all" || access_of(game).as_deref() == Some(state.kind.as_str()))
-        .filter(|game| game.title.to_lowercase().contains(&query))
+        .filter(|game| matches_title(&game.title))
         .cloned()
         .collect();
     installed.sort_by(|left, right| left.title.to_lowercase().cmp(&right.title.to_lowercase()));
@@ -2699,7 +2710,7 @@ fn paint_library(ctrl: &mut Controller, ui: &App, snapshot: &Json, games: &[Game
                     !installed_keys.contains(&id) && (install_id.is_empty() || !installed_keys.contains(&install_id))
                 })
                 .filter(|product| crate::domain::util::library_product_matches_play_state(product.text("installability").unwrap_or(""), &state.play_state))
-                .filter(|product| product.text("title").unwrap_or("").to_lowercase().contains(&query))
+                .filter(|product| matches_title(product.text("title").unwrap_or("")))
                 .collect()
         })
         .unwrap_or_default();

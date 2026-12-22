@@ -12,6 +12,90 @@ impl Platform for ScenePlatform{
 }
 
 #[test]
+fn sidebar_tabs_return_from_most_recent_game_detail() {
+    use serde_json::json;
+    use slint::platform::{PointerEventButton, WindowEvent};
+
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform { window: window.clone(), clock: clock.clone() })).unwrap();
+    let ui = crate::generated::App::new().unwrap();
+    window.set_size(PhysicalSize::new(1280, 800));
+    ui.show().unwrap();
+    let ctrl = Rc::new(RefCell::new(Controller::new(crate::i18n::Lang::new("en"))));
+    let (wire, _) = crate::wire::Wire::capturing_for_tests();
+    let c = ctrl.clone();
+    let weak = ui.as_weak();
+    ui.on_intent(move |action, target, value| {
+        if let Some(ui) = weak.upgrade() {
+            c.borrow_mut().intent(&ui, &wire, "inert", &crate::domain::connection::Connection::Ready, &action, &target, &value);
+        }
+    });
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let out = reports.clone();
+    ui.global::<crate::generated::Focus>().on_publish(move |generation, id, layer, x, y, width, height, enabled| {
+        out.borrow_mut().push(FocusRectDto { generation, id, layer, x, y, width, height, enabled });
+    });
+    let pixels = RefCell::new(vec![Rgb8Pixel::default(); 1280 * 800]);
+    let frame = || {
+        for _ in 0..4 {
+            clock.set(clock.get() + Duration::from_millis(20));
+            slint::platform::update_timers_and_animations();
+            window.draw_if_needed(|r| { r.render(&mut pixels.borrow_mut(), 1280); });
+        }
+        let mut c = ctrl.borrow_mut();
+        for rect in reports.borrow_mut().drain(..) { c.publish_geometry(rect); }
+        c.flush_geometry();
+    };
+    let tab_accent = |rect: crate::input::Rect| {
+        let y = ((rect.top + rect.bottom) / 2.) as usize;
+        let x = rect.left as usize + 1;
+        let pixels = pixels.borrow();
+        (pixels[y * 1280 + x], pixels[y * 1280 + x - 5])
+    };
+    let click_at = |x, y| {
+        let position = slint::LogicalPosition::new(x, y);
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+        ui.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+        ui.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+    };
+    let click_tab = |id| {
+        let rect = ctrl.borrow().registry.rect(id).unwrap_or_else(|| panic!("Sidebar tab {id} is not visible"));
+        click_at((rect.left + rect.right) / 2., (rect.top + rect.bottom) / 2.);
+        rect
+    };
+    ctrl.borrow_mut().apply_snapshot(&ui, &json!({"settings":{"firstRunCompleted":true},
+        "games":[{"id":"fixture-game","title":"Installed fixture","path":"/unexecuted/fixture","installState":"ready"}]}));
+    frame();
+
+    let mut stuck = Vec::new();
+    for (page, id) in [("settings", 1104), ("library", 1102), ("downloads", 1003), ("store", 1103), ("home", 1101)] {
+        let tab = click_tab(id);
+        frame();
+        assert_eq!(ui.get_page(), page);
+        assert!(!ui.get_detail_open(), "Switching pages must still close detail");
+        let (active, sidebar) = tab_accent(tab);
+        assert_ne!(active, sidebar, "The visible {page} tab must be highlighted");
+        // The first Most Recent row at this size is mouse-clickable even
+        // when it is omitted from the gamepad focus registry.
+        click_at(100., 320.);
+        frame();
+        assert_eq!(ui.get_page(), page, "Detail must retain its parent page");
+        assert!(ui.get_detail_open(), "Most Recent must open detail on {page}");
+        assert_eq!(ctrl.borrow().detail.id, "fixture-game");
+        let (covered, sidebar) = tab_accent(tab);
+        assert_eq!(covered, sidebar, "{page} must not look active while detail covers it");
+        click_tab(id);
+        frame();
+        assert_eq!(ui.get_page(), page);
+        if ui.get_detail_open() { stuck.push(page); }
+        let (restored, _) = tab_accent(tab);
+        assert_eq!(restored, active, "{page} must regain its highlight on return");
+    }
+    assert!(stuck.is_empty(), "Clicking the parent tab left game details open on {stuck:?}");
+}
+
+#[test]
 fn global_search_enter_shows_store_results_from_game_detail() {
     use serde_json::json;
     use slint::platform::{Key, WindowEvent};
@@ -560,11 +644,12 @@ fn compiled_scene_routes_actual_select_hit_to_its_original_callback(){
     assert!(request_frames.try_recv().is_err(),"Opening only emits the read-only preview");
     if button==8800 {activate(button);frame();}
     let id=req["id"].as_str().unwrap();wire.complete_request(id);
-    ctrl.borrow_mut().response(&ui,&wire,id,true,&serde_json::json!({"id":"library-remove-fixture","path":"/fixture/game","kind":"managed-inventory","files":45,"logicalBytes":1073741824,"separateAddOns":0,"packageEvidence":"matches","deleteReview":"1:2:3:4"}),None);frame();
+    ctrl.borrow_mut().response(&ui,&wire,id,true,&serde_json::json!({"id":"library-remove-fixture","path":"/fixture/game","kind":"installation-folder","deleteReview":"1:2:3:4"}),None);frame();
     if button==8800 {assert!(!ui.get_dialog_open(),"Late preview cannot reopen a cancelled dialog");}
-    else {assert!(ui.get_dialog_detail().contains("1.00 GiB"));assert!(ui.get_dialog_detail().contains("Files: 45"));assert!(request_frames.try_recv().is_err());activate(button);frame();
+    else {assert!(ui.get_dialog_detail().contains("/fixture/game"));assert!(ui.get_dialog_detail().contains("everything inside"));assert!(request_frames.try_recv().is_err());activate(button);frame();
         if button==8840 {
             assert!(ui.get_dialog_title().contains("Permanently delete this game?"));assert!(request_frames.try_recv().is_err());
+            assert!(ui.get_dialog_detail().contains("/fixture/game") && ui.get_dialog_detail().contains("everything inside"));
             activate(8830);frame();
             let req:serde_json::Value=serde_json::from_slice(&request_frames.try_recv().unwrap()[4..]).unwrap();
             assert_eq!(req["method"],crate::core::GAME_DELETE_FILES);assert_eq!(req["args"],serde_json::json!(["library-remove-fixture","1:2:3:4"]));
@@ -974,6 +1059,45 @@ fn quiet_launcher_library_recovers_one_expired_cursor_and_stops_on_failure() {
     let retry=take(json!(["gamepass",null,true,"recent-gamepass"]));
     reply(&mut ctrl,&retry,Value::Null,Some(json!({"code":"LIBRARY_CHANGED"})));
     assert!(ctrl.library.page.is_none());assert!(requests.try_recv().is_err());
+}
+
+#[test]
+fn compiled_library_title_search_matches_installed_and_account_cards() {
+    use serde_json::json;
+    use slint::Model;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform { window, clock })).unwrap();
+    let ui = crate::generated::App::new().unwrap();
+    let (wire, requests) = crate::wire::Wire::capturing_for_tests();
+    let mut ctrl = Controller::new(crate::i18n::Lang::new("en"));
+    ctrl.page = "library".into();
+    ctrl.implemented.push("account-library".into());
+    ctrl.apply_snapshot(&ui, &json!({"settings":{"firstRunCompleted":true,"market":"CZ"},
+        "auth":{"stored":true,"username":"inert"},"credentialStore":{"provider":"portable"},
+        "games":[{"id":"horizon","title":"Forza Horizon 5","path":"/fixture/horizon"}]}));
+    ctrl.settle(&ui, &wire);
+    let request: serde_json::Value = serde_json::from_slice(&requests.try_recv().unwrap()[4..]).unwrap();
+    assert_eq!(request["method"], "account-library");
+    let id = request["id"].as_str().unwrap();
+    wire.complete_request(id);
+    ctrl.response(&ui, &wire, id, true, &json!({"products":[
+        {"productId":"AAA000000001","title":"Farming Simulator 25 (PC)","installability":"supported"},
+        {"productId":"AAA000000002","title":"Farming Simulator 22 (PC)","installability":"supported"}
+    ]}), None);
+    for (query, key) in [("Farming Simulator 2025", "AAA000000001"), ("FS25", "AAA000000001"),
+                         ("Farming 25", "AAA000000001"), ("Forza 5", "horizon")] {
+        ctrl.library.query = query.into();
+        ctrl.paint(&ui);
+        let rows = ui.get_library_rows();
+        assert_eq!(rows.row_count(), 1, "{query}");
+        let cards = rows.row_data(0).unwrap().cards;
+        assert_eq!(cards.row_count(), 1, "{query}");
+        assert_eq!(cards.row_data(0).unwrap().key.as_str(), key);
+    }
+    ctrl.library.play_state = "installable".into();
+    ctrl.paint(&ui);
+    assert_eq!(ui.get_library_rows().row_count(), 0);
 }
 
 #[test]
@@ -4679,6 +4803,19 @@ fn library_install_pointer_and_pad_work_through_both_steps_and_pending_plan() {
     let request=take();assert_eq!(request["method"],"start-install");
     assert_eq!(request["args"][0]["libraryId"],"hdd");
     assert_eq!(request["args"][0]["selectedAddons"],json!([{"productId":"9BBBBBBBBBBB","contentId":ADDON}]));
+    assert_eq!(ui.get_page(),"library");
+    let id=request["id"].as_str().unwrap();
+    wire.complete_request(id);
+    ctrl.borrow_mut().response(&ui,&wire,id,false,&Value::Null,Some(&json!({"message":"Busy"})));
+    frame();
+    assert!(ui.get_install_location_step() && ui.get_dialog_show_confirm());
+    assert_eq!(ui.get_install_location_name(),"HDD_DATA");
+    click(11899);
+    let retry=take();
+    assert_eq!(retry["args"],request["args"]);
+    answer(&retry,json!({"status":"queued","id":"accepted"}));
+    assert_eq!(ui.get_page(),"downloads");
+    assert!(!ui.get_install_location_step() && !ui.get_dialog_open());
 }
 
 #[test]
@@ -5581,4 +5718,88 @@ fn release_notes_compiled_settings_route_filters_reader_and_pad_back() {
     ctrl.borrow_mut().pad_action(&ui, &wire, PadAction::Back);
     assert_eq!(ui.get_page(), "settings");
     assert!(frames.try_recv().is_err(), "reading notes never starts a component operation");
+}
+
+
+#[test]
+fn native_followup_search_and_overlay_labels_reach_scene() {
+    let window = MinimalSoftwareWindow::new(
+        RepaintBufferType::NewBuffer
+    );
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+
+    slint::platform::set_platform(Box::new(ScenePlatform {
+        window: window.clone(),
+        clock,
+    })).unwrap();
+
+    let ui = crate::generated::App::new().unwrap();
+
+    window.set_size(PhysicalSize::new(1280, 900));
+    ui.set_booting(false);
+    ui.show().unwrap();
+
+    for language in ["en", "pl-PL", "cs", "de"] {
+        let lang = crate::i18n::Lang::new(language);
+        let mut ctrl = Controller::new(
+            crate::i18n::Lang::new(language)
+        );
+
+        ctrl.page = "settings".into();
+        ctrl.paint(&ui);
+
+        assert!(!ctrl.global_suggestions_loading());
+
+        assert_eq!(
+            ui.get_search_label().as_str(),
+            lang.t("native.search_all_games_7d7f39460b").as_str(),
+            "{language}"
+        );
+
+        assert_eq!(
+            ui.get_settings_guide_title().as_str(),
+            lang.t("settings.guide_title").as_str(),
+            "{language}"
+        );
+
+        if language == "en" {
+            assert_eq!(
+                ui.get_search_label().as_str(),
+                "Search all games"
+            );
+        }
+
+        ctrl.global_suggest_after =
+            Some(std::time::Instant::now());
+
+        ctrl.paint(&ui);
+
+        assert!(ctrl.global_suggestions_loading());
+        assert!(ui.get_search_loading());
+
+        assert_eq!(
+            ui.get_search_label().as_str(),
+            lang.t("native.searching_78c9d9f6ac").as_str(),
+            "{language}"
+        );
+
+        if language == "en" {
+            assert_eq!(
+                ui.get_search_label().as_str(),
+                "Searching..."
+            );
+        }
+
+        ctrl.global_suggest_after = None;
+        ctrl.paint(&ui);
+
+        assert!(!ctrl.global_suggestions_loading());
+        assert!(!ui.get_search_loading());
+
+        assert_eq!(
+            ui.get_search_label().as_str(),
+            lang.t("native.search_all_games_7d7f39460b").as_str(),
+            "{language}"
+        );
+    }
 }

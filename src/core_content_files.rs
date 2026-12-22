@@ -356,16 +356,17 @@ fn layout(dir: &File, owner: u32, physical: &[String]) -> io::Result<()> {
                     .as_bytes()
                     .get(2)
                     .is_some_and(|c| matches!(c, b'/' | b'\\')));
-        // A leading parent-relative build path is declaration-only, just like
-        // an absolute build path. Never use either as an on-disk coordinate.
+        // A parent-relative build path (including a bare "..") is declaration-only,
+        // just like an absolute build path. Never use either as an on-disk coordinate.
         let mut suffix = source;
         while let Some(rest) = suffix.strip_prefix("../").or_else(|| suffix.strip_prefix("..\\")) {
             suffix = rest;
         }
-        let parent_relative = suffix != source;
-        if parent_relative && (suffix.starts_with(['/', '\\']) || parts(suffix, false)?.is_empty()) {
+        let prefixed_parent = suffix != source;
+        if prefixed_parent && (suffix.starts_with(['/', '\\']) || parts(suffix, false)?.is_empty()) {
             return Err(invalid("Unsupported content source path"));
         }
+        let parent_relative = source == ".." || prefixed_parent;
         let destination = node.attribute("DestinationPath");
         if (host || parent_relative) && destination.is_none_or(str::is_empty) {
             return Err(invalid("Build source requires an explicit destination"));
@@ -536,7 +537,13 @@ fn verify_inner(
         || content.publisher != base.publisher
         || content.dependency.as_deref() != Some(&base.name)
         || !content.allowed.iter().any(|p| p == base_id)
-        || family.is_some_and(|family| !family.starts_with(&format!("{}_", content.name)))
+        // The Store catalog and the package manifest can spell the same name
+        // with different ASCII casing. Still require the whole name before '_'.
+        || family.is_some_and(|family| {
+            family
+                .split_once('_')
+                .is_none_or(|(name, _)| !name.eq_ignore_ascii_case(&content.name))
+        })
     {
         return Err(invalid(
             "Downloaded content does not belong to this base game",
@@ -578,7 +585,7 @@ fn publish_root_configuration(addon: &File, write: impl FnOnce(&mut File) -> io:
 /// Private incoming stages may have only the layout-declared SRC metadata.
 /// Completed legacy/native discovery retains its existing root requirement.
 pub(crate) fn verify_staged(base:&File,addon:&File,owner:u32,base_id:&str,addon_id:&str,family:&str)->io::Result<Value>{verify_inner(base,addon,owner,base_id,addon_id,Some(family),true)}
-/// Native receipts retain their exact package-family admission.
+/// Native receipts retain package-family admission.
 pub(crate) fn verify(
     base: &File,
     addon: &File,
@@ -669,6 +676,77 @@ mod tests {
         fs::write(root.join("layout_00000042-1111-2222-3333-444444444444.xml"), xml)?;
         let dir = crate::core::directory(root)?;
         layout(&dir, dir.metadata()?.uid(), &["MicrosoftGame.config".into()])
+    }
+
+    #[test]
+    fn catalog_family_package_name_ignores_ascii_case_only() {
+        const BASE: &str = "BTC0L0BW6LWC";
+        const ADDON: &str = "9MV44LWL6P4Q";
+        let stage = tempfile::tempdir().unwrap();
+        let base = stage.path().join("base");
+        let addon = stage.path().join("addon");
+        fs::create_dir(&base).unwrap();
+        fs::create_dir(&addon).unwrap();
+        fs::write(base.join("MicrosoftGame.config"), format!(r#"<Game><Identity Name="Fixture.Base" Publisher="CN=Fixture" Version="1.0.0.0"/><StoreId>{BASE}</StoreId></Game>"#)).unwrap();
+        let config = format!(r#"<Game><Identity Name="Fixture.Robocop" Publisher="CN=Fixture" Version="1.0.0.0"/><StoreId>{ADDON}</StoreId><AllowedProducts><AllowedProduct>{BASE}</AllowedProduct></AllowedProducts><DesktopRegistration><MainPackageDependency Name="Fixture.Base"/></DesktopRegistration></Game>"#);
+        fs::write(addon.join("MicrosoftGame.config"), &config).unwrap();
+        let appx = r#"<Package><Identity Name="Fixture.Robocop" Publisher="CN=Fixture" Version="1.0.0.0"/><Dependencies><MainPackageDependency Name="Fixture.Base"/></Dependencies></Package>"#;
+        fs::write(addon.join("appxmanifest.xml"), appx).unwrap();
+        check_dlc(&addon, r#"<Package><FileGroup SourcePath="." DestinationPath="\" Include="MicrosoftGame.config"/></Package>"#).unwrap();
+        let base = crate::core::directory(&base).unwrap();
+        let dir = crate::core::directory(&addon).unwrap();
+        let owner = dir.metadata().unwrap().uid();
+
+        for verify in [verify_staged, verify] {
+            for family in ["Fixture.Robocop_pub", "Fixture.RoboCop_pub"] {
+                assert_eq!(verify(&base, &dir, owner, BASE, ADDON, family).unwrap()["name"], "Fixture.Robocop");
+            }
+            for family in ["Fixture.RoboCopExtra_pub", "Fixture.RoboCop", "Fixture.Spawn_pub"] {
+                assert!(verify(&base, &dir, owner, BASE, ADDON, family).is_err(), "{family}");
+            }
+        }
+
+        fs::write(addon.join("MicrosoftGame.config"), config.replace("Fixture.Base", "Fixture.Other")).unwrap();
+        assert!(verify_staged(&base, &dir, owner, BASE, ADDON, "Fixture.RoboCop_pub").is_err());
+        fs::write(addon.join("MicrosoftGame.config"), config).unwrap();
+        fs::write(addon.join("appxmanifest.xml"), appx.replace("CN=Fixture", "CN=Other")).unwrap();
+        assert!(verify_staged(&base, &dir, owner, BASE, ADDON, "Fixture.RoboCop_pub").is_err());
+    }
+
+    #[test]
+    fn parent_build_source_requires_payload_at_the_package_destination() {
+        // Reduced layout from the Classic Obi-Wan DLC in #722.
+        let stage = tempfile::tempdir().unwrap();
+        let root = stage.path().join("DLC");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("MicrosoftGame.config"), []).unwrap();
+        let payload = "CP_1STPARTYPURCHASE.DAT";
+        let deployed = root.join(payload);
+        fs::write(&deployed, b"deployed payload").unwrap();
+        let xml = r#"<Package>
+          <Chunk Id="Registration">
+            <FileGroup SourcePath="." DestinationPath="\" Include="MicrosoftGame.config"/>
+          </Chunk>
+          <Chunk Id="1000">
+            <FileGroup SourcePath=".." DestinationPath="\" Include="CP_1STPARTYPURCHASE.DAT"/>
+          </Chunk>
+        </Package>"#;
+        check_dlc(&root, xml).unwrap();
+
+        for bad_group in [
+            r#"SourcePath="..""#,
+            r#"SourcePath=".." DestinationPath="""#,
+            r#"SourcePath=".." DestinationPath="..""#,
+            r#"SourcePath="Safe\.." DestinationPath="\""#,
+        ] {
+            let bad_xml = xml.replace(r#"SourcePath=".." DestinationPath="\""#, bad_group);
+            assert!(check_dlc(&root, &bad_xml).is_err(), "{bad_group}");
+        }
+
+        fs::rename(&deployed, stage.path().join(payload)).unwrap();
+        assert!(check_dlc(&root, xml).is_err());
+        std::os::unix::fs::symlink(Path::new("..").join(payload), &deployed).unwrap();
+        assert!(check_dlc(&root, xml).is_err());
     }
 
     #[test]

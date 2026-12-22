@@ -1,6 +1,6 @@
 [package]
 name = "nexus-launcher"
-version = "0.6.2"
+version = "0.6.4"
 edition = "2021"
 publish = false
 # Private accounts/games are runtime data, never build-script inputs or package files.
@@ -41,6 +41,7 @@ chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
 # Same locked ICU 2.4 family already used by the UI, compiled CLDR locale data.
 # Matches Intl.Locale canonicalization/likely subtags without a JS runtime.
 icu_locale = "=2.4.0"
+icu_plurals = "=2.4.0"
 # Already locked through Slint. Render release Markdown as native text, not HTML.
 pulldown-cmark = { version = "=0.13.6", default-features = false }
 roxmltree = "=0.21.2"

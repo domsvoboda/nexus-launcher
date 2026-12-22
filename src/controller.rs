@@ -50,7 +50,7 @@ fn ui_rects_ready(rects: &[FocusRectDto]) -> bool {
 /// launcher-owned English string).
 fn text_or(lang: &Lang, code: &str, message: &str) -> String {
     if code == "UNSUPPORTED" {
-        return format!("Operation not implemented yet");
+        return lang.t("ui.operation_not_implemented");
     }
     lang.text(message)
 }
@@ -140,6 +140,10 @@ mod install_flow_tests {
         data["choices"][0]["addons"][0]["installBytes"]=serde_json::Value::Null;
         ctrl.package_scope.as_mut().unwrap().plan=Json::from_value(&data);
         assert_eq!(ctrl.install_space(),(None,310.0));
+        ctrl.dialog.as_mut().unwrap().busy=true;
+        ctrl.install_ack_lost();
+        let dialog=ctrl.dialog.as_ref().unwrap();
+        assert!(!dialog.busy && dialog.confirm.is_none() && ctrl.package_scope.is_none());
     }
     #[test]
     fn home_catalog_install_requires_current_account_evidence_but_can_preview_unknown_packages(){
@@ -286,6 +290,10 @@ pub struct Controller {
     home_feed_requests: [Option<(String,Option<String>)>;2],
     home_feed_next: [Option<std::time::Instant>;2],
     shelf_windows: [(usize,usize);2],
+    pub(crate) store_art_rows:(usize,usize),
+    art_route:(String,String,String,bool),
+    store_access_due:Option<std::time::Instant>,
+    store_access_batch:Vec<String>,
     pending_labels: HashMap<String, String>,
     pub home_gamepass: Value,
     pub recent_collection_open:bool,
@@ -322,7 +330,7 @@ pub struct Controller {
     pub(crate) cancel_download_deleting: bool,
     remove_game_request: Option<(String, String)>,
     remove_preview_request: Option<(String, String, String)>,
-    remove_delete_review: Option<(String, String)>,
+    remove_delete_review: Option<(String, String, String)>,
     pub detail: DetailState,
     pub(crate) detail_cloud:crate::detail_cloud::History,
     home_runtime: Option<HomeRuntime>,
@@ -851,6 +859,10 @@ impl Controller {
             home_feed_requests: [None,None],
             home_feed_next:[None,None],
             shelf_windows:[(0,7);2],
+            store_art_rows:(0,3),
+            art_route:Default::default(),
+            store_access_due:None,
+            store_access_batch:Vec::new(),
             pending_labels: HashMap::new(),
             home_gamepass: Value::Null,
             recent_collection_open:false,
@@ -969,6 +981,18 @@ impl Controller {
         { use slint::ComponentHandle as _; ui.global::<crate::generated::Focus>() }.set_pad(false);
     }
 
+    fn install_ack_lost(&mut self) {
+        if let Some(dialog)=self.dialog.as_mut().filter(|d| d.kind=="package-location" && d.busy) {
+            self.package_scope=None;
+            dialog.kind="install-unknown".into();
+            dialog.target.clear();
+            dialog.busy=false;
+            dialog.confirm=None;
+            dialog.cancel=self.lang.text("Close");
+            dialog.title=self.lang.t("ui.installation");
+            dialog.detail=self.lang.text("The launcher disconnected before confirming the installation. Check Downloads before trying again.");
+        }
+    }
     pub fn set_connection(&mut self, ui: &App, state: crate::domain::connection::Connection) {
         self.companion_note = match state {
             crate::domain::connection::Connection::Connecting => self.lang.t("ui.loading_nexus_2e92cfd"),
@@ -977,6 +1001,7 @@ impl Controller {
             crate::domain::connection::Connection::Closed => "The private companion is not running. Launcher operations are unavailable.".to_string(),
         };
         if !matches!(state, crate::domain::connection::Connection::Ready) {
+            self.install_ack_lost();
             self.party_reads = PartyReads::default();
             self.startup_account_until = None;
             ui.set_booting(matches!(state, crate::domain::connection::Connection::Connecting) && !self.has_snapshot);
@@ -1040,6 +1065,7 @@ impl Controller {
     /// The OS confirmed the companion process exited. Reported with its real
     /// status: a failed/non-zero exit is not a clean success.
     pub fn companion_exit(&mut self, ui: &App, success: bool, code: Option<i32>) {
+        self.install_ack_lost();
         self.game_invites=Default::default();
         self.runtime_invites=Default::default();
         self.party_reads = PartyReads::default();
@@ -1057,6 +1083,7 @@ impl Controller {
     }
 
     pub fn companion_closed(&mut self, ui: &App, problem: &str) {
+        self.install_ack_lost();
         self.detail_cloud=Default::default();
         self.detail.cloud_expanded=false;
         self.game_invites=Default::default();
@@ -1261,13 +1288,13 @@ impl Controller {
         if desired!=enable || self.dialog.is_some() {return;}
         let status=self.offline_permissions.result.as_ref().unwrap();
         let limit=match (status["maxToggles"].as_u64().filter(|n|*n>0),status["periodDays"].as_u64().filter(|n|*n>0&&*n!=365)) {
-            (Some(count),Some(days))=>self.lang.t_values("offline.limit_days_other",&[("count",&count.to_string()),("days",&days.to_string())]),
-            (Some(count),_)=>self.lang.t_values("offline.limit_year_other",&[("count",&count.to_string())]),
+            (Some(count),Some(days))=>self.lang.t_count("offline.limit_days",count,&[("days",&days.to_string())]),
+            (Some(count),_)=>self.lang.t_count("offline.limit_year",count,&[]),
             _=>self.lang.t("offline.limit_unknown"),
         };
         let after=match status["remainingToggles"].as_u64() {
             Some(1)=>self.lang.t("offline.last_change"),
-            Some(n) if n>1=>self.lang.t_values("offline.changes_left_other",&[("count",&(n-1).to_string())]),
+            Some(n) if n>1=>self.lang.t_count("offline.changes_left",n-1,&[]),
             _=>String::new(),
         };
         let detail=if enable {self.lang.t("offline.enable_message")} else {
@@ -1468,7 +1495,7 @@ impl Controller {
         }
     }
     fn begin_signin_browser(&mut self,ui:&App,args:Vec<Value>) {
-        match crate::platform::browser_chooser::Chooser::start() {
+        match crate::platform::browser_chooser::Chooser::start(self.lang.code()) {
             Ok(chooser)=>self.browser_chooser=Some((chooser,args)),
             Err(_)=>self.toast(ui,"error",&self.lang.text("The native application chooser could not start.")),
         }
@@ -1481,7 +1508,7 @@ impl Controller {
         }
         match self.send(ui,wire,crate::domain::wire::SET_SIGNIN_BROWSER,vec![json!(browser)],"signin-browser") {
             Ok(request)=>self.signin_after_browser=Some((request,args)),
-            Err(reason)=>self.toast(ui,"error",&reason),
+            Err(reason)=>self.toast(ui,"error",&self.lang.text(&reason)),
         }
     }
     fn send_account_action(&mut self, ui: &App, wire: &Wire, method: &str) {
@@ -1492,7 +1519,7 @@ impl Controller {
         }
         if method == "account-refresh" { self.check_local_provider(ui, wire); }
         if let Err(error) = self.send(ui, wire, method, Vec::new(), method) {
-            self.toast(ui, "error", &error);
+            self.toast(ui, "error", &self.lang.text(&error));
         }
         self.paint(ui);
     }
@@ -1567,13 +1594,13 @@ impl Controller {
     }
     pub fn send(&mut self, ui: &App, wire: &Wire, method: &str, args: Vec<Value>, label: &str) -> Result<String, String> {
         if !Self::known_channel(method) {
-            return Err(format!("Unknown launcher channel {method}"));
+            return Err(self.lang.t("ui.operation_not_implemented"));
         }
         // A refusal for a method the companion did not declare is only valid
         // once we have seen that companion's capability list; before that the
         // request must reach it and any error comes back typed and truthful.
         if !self.implemented.is_empty() && !self.implemented(method) {
-            let message = format!("Operation not implemented yet: {method}");
+            let message = self.lang.t("ui.operation_not_implemented");
             self.toast(ui, "error", &message);
             return Err(message);
         }
@@ -1721,7 +1748,7 @@ impl Controller {
     fn begin_runtime_chooser(&mut self,ui:&App,family:&str){
         let root=self.runtime_import_root();let purpose=match family{"root" if self.can_choose_runtime_root()=>ChooserPurpose::NativeRuntimeRoot,"nexus" if self.can_import_runtime()=>ChooserPurpose::RuntimeImportStandard,"nexus-cachyos" if self.can_import_runtime()=>ChooserPurpose::RuntimeImportCachyos,_=>return};
         self.begin_chooser(ui,purpose,None);
-        if let Some((id,actual))=self.pending_chooser.filter(|(_,p)|*p==purpose){let _=actual;self.runtime_chooser=Some((id,family.into(),root));self.runtime_import_choice=None;self.dialog=Some(DialogState{kind:"runtime-folder-pick".into(),target:family.into(),title:self.lang.text(if family=="root"{"Choose runtime folder"}else{"Choose local runtime build output"}),detail:self.lang.text("Use the system folder dialog. Local import requires candidate.json, the matching binary/source archives and both checksums. No files have been imported."),cancel:self.lang.t("ui.cancel_2ce02b7"),confirm:None,danger:None,busy:true});}
+        if let Some((id,actual))=self.pending_chooser.filter(|(_,p)|*p==purpose){let _=actual;self.runtime_chooser=Some((id,family.into(),root));self.runtime_import_choice=None;self.dialog=Some(DialogState{kind:"runtime-folder-pick".into(),target:family.into(),title:self.lang.text(if family=="root"{"Choose runtime folder"}else{"Choose local runtime build output"}),detail:self.lang.text("Use the system folder dialog. Local import requires candidate.json, the matching binary/source archives and both checksums. No files have been imported."),cancel:self.lang.t("ui.cancel_19766ed"),confirm:None,danger:None,busy:true});}
         self.paint(ui);
     }
     fn take_runtime_selection(&mut self,id:u64)->Option<(String,Option<String>)>{let (owner,family,root)=self.runtime_chooser.take()?;if owner!=id{self.runtime_chooser=Some((owner,family,root));return None;}if self.page!="settings"||self.runtime_import_root()!=root||!self.dialog.as_ref().is_some_and(|d|d.kind=="runtime-folder-pick"&&d.target==family){return None;}Some((family,root))}
@@ -1739,10 +1766,10 @@ impl Controller {
             Err(reason)=>self.toast(ui,"error",&self.lang.text(&reason)),
         }self.paint(ui);
     }
-    fn steam_options(result:&Value)->Option<(String,Vec<(String,String,bool)>)>{
+    fn steam_options(result:&Value, lang:&Lang)->Option<(String,Vec<(String,String,bool)>)>{
         let ticket=result["ticket"].as_str().filter(|s|s.len()==36&&s.bytes().all(|b|b.is_ascii_hexdigit()||b==b'-'))?;
         let rows=result["choices"].as_array().filter(|v|!v.is_empty()&&v.len()<=129)?;let mut options=Vec::new();let mut keys=std::collections::HashSet::new();
-        for row in rows{let key=row["key"].as_str().filter(|s|!s.is_empty()&&s.len()<=80&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'))?;let label=row["label"].as_str().filter(|s|!s.trim().is_empty()&&s.len()<=180&&!s.chars().any(char::is_control))?;if !keys.insert(key){return None;}options.push((key.to_owned(),label.to_owned(),false));}
+        for row in rows{let key=row["key"].as_str().filter(|s|!s.is_empty()&&s.len()<=80&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'))?;let label=row["label"].as_str().filter(|s|!s.trim().is_empty()&&s.len()<=180&&!s.chars().any(char::is_control))?;if !keys.insert(key){return None;}options.push((key.to_owned(),lang.text(label),false));}
         Some((ticket.to_owned(),options))
     }
     fn take_steam_choice(&mut self,scope:&str)->Option<String>{
@@ -1951,7 +1978,7 @@ impl Controller {
             let Some((_,args))=self.signin_after_browser.take().filter(|(request,_)|request==id) else {return;};
             if ok && self.current_signin_scope(&args) {
                 let purpose=if matches!(args.first(),Some(Value::Bool(true))) {"login-player"}else{"login"};
-                if let Err(reason)=self.send(ui,wire,"login",args,purpose) {self.toast(ui,"error",&reason);}
+                if let Err(reason)=self.send(ui,wire,"login",args,purpose) {self.toast(ui,"error",&self.lang.text(&reason));}
             } else if ok {
                 self.toast(ui,"error",&self.lang.text("The active accounts changed before player sign-in."));
             } else {
@@ -2103,6 +2130,11 @@ impl Controller {
             if self.store_access_request.as_deref() != Some(id) { return; }
             self.store_access_request = None;
             if ok { self.merge_store_access(result); }
+            else if error.is_some_and(|e|e["retryable"]==true) {
+                let retry=std::time::Instant::now()+std::time::Duration::from_secs(3);
+                for product in &self.store_access_batch { self.store_access_attempts.insert(product.clone(),retry); }
+            }
+            self.store_access_batch.clear();
             self.paint(ui);
             return;
         }
@@ -2148,7 +2180,7 @@ impl Controller {
             let mut confirm = None;
             if verified && self.implemented("component-updates-retry") {
                 if let Some((item, name, committed)) = plan.filter(|plan|plan.text("scope")!=Some("backend") || !snapshot::component_plan_expired(plan))
-                    .and_then(|plan| Self::retry_component(plan, result)) {
+                    .and_then(|plan| Self::retry_component(plan, result, &self.lang)) {
                     let action = self.lang.text(if committed { "Verify activation" } else { "Retry component" });
                     detail = format!("{action}: {name}\n\n{detail}");
                     self.component_update_retry = Some(item);
@@ -2251,6 +2283,13 @@ impl Controller {
             self.paint(ui);return;
         }
         if matches!(method.as_str(), "start-install" | "install-game-content") {
+            if method=="start-install" && self.dialog.as_ref().is_some_and(|d|d.kind=="package-location" && d.busy) {
+                if ok && result["status"]=="queued" {
+                    self.package_scope=None;
+                    self.dialog=None;
+                    self.navigate_live(ui,wire,"downloads");
+                } else if let Some(dialog)=self.dialog.as_mut() { dialog.busy=false; }
+            }
             if !ok {
                 let message = error.and_then(|data| data.get("message")).and_then(Value::as_str).unwrap_or("The installation failed.");
                 self.toast(ui, "error", &self.lang.text(message));
@@ -2639,7 +2678,7 @@ impl Controller {
             self.dialog=None;
             if !ok{let reason=error.and_then(|e|e.get("message")).and_then(Value::as_str).unwrap_or("Steam did not confirm this shortcut.");self.toast(ui,"error",&self.lang.text(reason));}
             else if method=="prepare-steam-shortcut"{
-                if let Some((ticket,options))=Self::steam_options(result){
+                if let Some((ticket,options))=Self::steam_options(result,&self.lang){
                     self.steam_choice=Some((id.to_owned(),ticket));let scope=format!("steam-target:{id}");
                     if options.len()==1{let ticket=self.take_steam_choice(&scope).unwrap();self.send_steam_choice(ui,wire,ticket,&options[0].0);}else{self.picker=Some(PickerState{kind:scope,title:self.lang.text("Choose Steam destination"),options});}
                 }else{self.toast(ui,"error",&self.lang.text("Steam returned an invalid destination choice."));}
@@ -2686,9 +2725,9 @@ impl Controller {
             }
             dialog.kind="remove".into();
             dialog.confirm=Some(self.lang.text("Remove from library"));
-            if delete && ok && result["id"]==target && result["path"]==path && matches!(result["kind"].as_str(),Some("managed-inventory"|"imported-inventory")) && result["packageEvidence"]=="matches" {
+            if delete && ok && result["id"]==target && result["path"]==path && result["kind"]=="installation-folder" {
                 if let Some(review)=result["deleteReview"].as_str().filter(|s|!s.is_empty()&&s.len()<=200&&s.bytes().all(|b|b.is_ascii_digit()||matches!(b,b':'|b'-'))) {
-                    self.remove_delete_review=Some((target.clone(),review.to_owned()));
+                    self.remove_delete_review=Some((target.clone(),path.clone(),review.to_owned()));
                     dialog.danger=Some(self.lang.t("native.delete_files_permanently_529076e407"));
                 }
             }
@@ -2696,26 +2735,7 @@ impl Controller {
             let note=if ok && result["id"]==target && result["path"]==path {
                 match result["kind"].as_str() {
                     Some("library-only")=>self.lang.t("native.this_folder_could_not_be_verified_for_safe_0e2168afa1"),
-                    Some("managed-inventory"|"imported-inventory")=>{
-                        match (result["files"].as_u64(),result["logicalBytes"].as_u64(),result["separateAddOns"].as_u64()) {
-                            (Some(files),Some(size),Some(addons)) if files<=200_000 && size<=4*1024_u64.pow(4) && addons<=128=>{
-                                let size=if size>=1_073_741_824 {format!("{:.2} GiB",size as f64/1_073_741_824.)}
-                                    else if size>=1_048_576 {format!("{:.1} MiB",size as f64/1_048_576.)} else {format!("{size} B")};
-                                let folder=self.lang.t("native.installation_folder_adb878c9b0");
-                                let files_label=self.lang.t("native.files_abc7e98928");
-                                let addons_label=self.lang.t("native.separate_add_ons_not_included_in_this_size_f81b896ae7");
-                                let review=match result["packageEvidence"].as_str() {
-                                    Some("matches") if result["kind"]=="imported-inventory"=>self.lang.t("native.the_imported_game_folder_was_verified_009b3f1424"),
-                                     Some("matches")=>self.lang.t("native.the_installer_s_recorded_files_match_the_i_08bf802cf1"),
-                                    Some("unverified")=>self.lang.t("native.the_installer_s_file_record_could_not_be_c_e1b7dd1142"),
-                                    _=>String::new(),
-                                };
-                                let summary=format!("{folder}: {size} · {files_label}: {files}\n{addons_label}: {addons}");
-                                if review.is_empty() {summary} else {format!("{summary}\n{review}")}
-                            }
-                            _=>fallback,
-                        }
-                    }
+                    Some("installation-folder")=>self.lang.t("native.the_installation_folder_and_its_verified_c_341a752634"),
                     _=>fallback,
                 }
             } else if !ok {
@@ -2765,7 +2785,7 @@ impl Controller {
                     self.cancel_delete_checked=false;
                     let detail=if self.cancel_dismiss_review.is_some(){self.lang.t("native.remove_this_entry_without_deleting_its_fil_8e60715a5f")}
                         else{self.lang.t("native.keep_the_downloaded_files_for_a_later_retr_aef9e8bef5")};
-                    dialog.detail=format!("{detail}\n\n{path}");
+                    dialog.detail=format!("{detail}\n{}\n\n{path}",self.lang.t("native.nexus_will_check_this_folder_before_perman_29b4ee3026"));
                     dialog.danger=Some(self.lang.t("ui.cancel_and_delete_files_57f80d5"));
                     self.cancel_delete_review=Some((label,path.into(),token.into()));
                 }else if let Some(reason)=result["deleteBlocked"].as_str() {
@@ -2916,7 +2936,7 @@ impl Controller {
             let code = error.and_then(|value| value.get("code")).and_then(Value::as_str).unwrap_or("ERROR");
             let message = error.and_then(|value| value.get("message")).and_then(Value::as_str).unwrap_or("The companion reported an error.");
             let truth = match code {
-                "UNSUPPORTED" => format!("Operation not implemented yet: {method}"),
+                "UNSUPPORTED" => self.lang.t("ui.operation_not_implemented"),
                 _ => self.lang.text(message),
             };
             match method.as_str() {
@@ -3229,6 +3249,7 @@ impl Controller {
             || before_auth.running != next_auth.running || previous_settings.market != SettingsVm::from_json(&next).market {
             self.store_access = None;
             self.store_access_attempts.clear();
+            self.store_access_batch.clear();
             self.store_access_request = None;
         }
         if before_auth.username!=next_auth.username || before_auth.stored!=next_auth.stored
@@ -3391,21 +3412,29 @@ impl Controller {
     /// Visible Store products (flattened typed rows), for the bounded
     /// entitlement read.
     pub fn visible_store_products(&self, ui: &App) -> Vec<String> {
-        let rows = ui.get_store_rows();
         let mut out = Vec::new();
-        if self.detail.open && self.detail.kind == "catalog" && self.detail.back_to != "library" {
-            out.push(self.detail.product_id.clone());
-        }
-        if self.page=="home"{
-            for feed in [self.store.featured.as_ref(),self.gamepass.shelf.as_ref()].into_iter().flatten(){for product in feed.items("products"){if let Some(id)=product.text("productId"){if !out.iter().any(|value|value==id){out.push(id.to_owned());}}}}
+        if self.detail.open {
+            if self.detail.kind == "catalog" && self.detail.back_to != "library" {out.push(self.detail.product_id.clone());}
             return out;
         }
-        for index in 0..slint::Model::row_count(&rows) {
+        let mut seen=std::collections::HashSet::new();
+        if self.page=="home"{
+            for (shelf,feed) in [self.store.featured.as_ref(),self.gamepass.shelf.as_ref()].into_iter().enumerate(){
+                let Some(feed)=feed else {continue};
+                let (first,cols)=self.shelf_windows[shelf];
+                for product in feed.items("products").iter().skip(first.saturating_sub(1)).take(cols+3) {
+                    if let Some(id)=product.text("productId"){if seen.insert(id.to_owned()){out.push(id.to_owned());}}
+                }
+            }
+            return out;
+        }
+        let rows = ui.get_store_rows();
+        for index in self.store_art_rows.0..slint::Model::row_count(&rows).min(self.store_art_rows.1+1) {
             let Some(group) = slint::Model::row_data(&rows, index) else { continue };
             for card in 0..slint::Model::row_count(&group.cards) {
                 if let Some(card) = slint::Model::row_data(&group.cards, card) {
                     let id = card.product_id.to_string();
-                    if !out.contains(&id) { out.push(id); }
+                    if seen.insert(id.clone()) { out.push(id); }
                 }
             }
         }
@@ -3459,13 +3488,15 @@ impl Controller {
         self.social_open = false;
         self.expanded_profile = false;
         self.notifications_open = false;
-        if self.page != page {
+        let changing_page = self.page != page;
+        // A game detail can cover the current page without changing its key.
+        if changing_page || self.detail.open {
             self.detail.close();
             self.manage_menu_open = false;
             self.gallery = None;
-            if page == "settings" && matches!(self.saved_players_read, SavedPlayersRead::Checked(None)) {
-                self.saved_players_read = SavedPlayersRead::Idle;
-            }
+        }
+        if changing_page && page == "settings" && matches!(self.saved_players_read, SavedPlayersRead::Checked(None)) {
+            self.saved_players_read = SavedPlayersRead::Idle;
         }
         self.recent_collection_open=false;
         self.page = page.to_string();
@@ -3684,6 +3715,14 @@ impl Controller {
             }
             "library-refresh" => self.library_load(ui, wire, true),
             "library-more" => self.library_load(ui, wire, false),
+            "store-art-window" if self.page=="store" && !self.detail.open => {
+                if let (Ok(first),Ok(last))=(target.parse::<usize>(),value.parse::<usize>()) {
+                    if last>=first && last<100_000 && last-first<64 && self.store_art_rows!=(first,last) {
+                        self.store_art_rows=(first,last);
+                        self.paint(ui);
+                    }
+                }
+            },
             "library-art-window" if self.page == "library" && !self.detail.open => {
                 if let (Ok(first), Ok(last)) = (target.parse::<usize>(), value.parse::<usize>()) {
                     if last >= first && last < 100_000 && last - first < 32 && self.library_art_rows != (first,last) {
@@ -4370,7 +4409,7 @@ impl Controller {
             }
             "library-stop-updates" if ready && self.can_stop_game_update_check() => {
                 if let Err(error) = self.send(ui, wire, "stop-game-update-check", Vec::new(), "stop-updates") {
-                    self.toast(ui, "error", &error);
+                    self.toast(ui, "error", &self.lang.text(&error));
                 }
                 self.paint(ui);
             }
@@ -4436,7 +4475,8 @@ impl Controller {
                 (_,"deferred") => self.lang.t("ui.unavailable_ca18449"),
                 _ => continue,
             };
-            let label: String = label.chars().take(112).collect();
+            let raw_label: String = label.chars().take(112).collect();
+            let label = if raw_label.is_empty() { self.lang.t("native.component") } else { self.lang.text(&raw_label) };
             let version = |key| item.text(key).filter(|v| v.len() <= 80 && !v.chars().any(char::is_control));
             let versions = match (version("currentVersion"), version("targetVersion")) {
                 (Some(current), Some(target)) if current != target => format!(" ({current} → {target})"),
@@ -4534,7 +4574,7 @@ impl Controller {
             | (Some("runtime"), Some("runtime-nexus" | "runtime-nexus-cachyos")) | (Some("launcher"), Some("launcher")))
     }
 
-    fn retry_component(plan: &Json, result: &Value) -> Option<(String, String, bool)> {
+    fn retry_component(plan: &Json, result: &Value, lang: &Lang) -> Option<(String, String, bool)> {
         let planned = plan.items("items");
         let result = Json::from_value(result);
         let items = result.items("items");
@@ -4551,7 +4591,8 @@ impl Controller {
         };
         let row = planned.iter().find(|row| row.text("id") == Some(id) && row.text("state") == Some("ready")
             && Self::supported_component(row))?;
-        let title = row.text("label").unwrap_or(id).chars().filter(|ch| !ch.is_control()).take(112).collect();
+        let title = row.text("label").unwrap_or(id).chars().filter(|ch| !ch.is_control()).take(112).collect::<String>();
+        let title = if title.is_empty() { lang.t("native.component") } else { lang.text(&title) };
         Some((id.to_owned(), title, committed))
     }
 
@@ -4561,8 +4602,9 @@ impl Controller {
         let mut lines = Vec::new();
         for item in result.items("items").iter().take(12) {
             let Some(id) = item.text("id") else { continue };
-            let label: String = planned.iter().find(|row| row.text("id") == Some(id)).and_then(|row| row.text("label"))
+            let raw_label: String = planned.iter().find(|row| row.text("id") == Some(id)).and_then(|row| row.text("label"))
                 .unwrap_or(id).chars().filter(|ch| !ch.is_control()).take(112).collect();
+            let label = if raw_label.is_empty() { self.lang.t("native.component") } else { self.lang.text(&raw_label) };
             let outcome = match item.text("outcome") {
                 Some("updated") => self.lang.text("Updated"),
                 Some("unchanged") => self.lang.t("updates.unchanged"),
@@ -4942,7 +4984,7 @@ impl Controller {
             } else { None };
             if let Some((method, arg)) = request {
                 if let Err(error) = self.send(ui, wire, method, vec![arg], "library-filters") {
-                    self.toast(ui, "error", &error);
+                    self.toast(ui, "error", &self.lang.text(&error));
                 }
             }
         }
@@ -5077,19 +5119,30 @@ impl Controller {
     /// active download; shortcuts need a ready installation; VC install needs
     /// a ready installation and the backend's own verdict (not known until
     /// `game-launch-options` is read, so it stays disabled here).
+    pub(crate) fn advance_store_access(&mut self,ui:&App,wire:&Wire) {
+        let now=std::time::Instant::now();
+        if self.store_access_request.is_some() || self.store_access_due.is_some_and(|due|due>now) {return;}
+        self.store_access_due=Some(now+std::time::Duration::from_secs(1));
+        if !self.implemented("store-access") || !self.library_available(){return;}
+        let products=self.visible_store_products(ui);
+        self.request_store_access(ui,wire,&products);
+    }
+
     /// Requests `store-access` for the visible products, in bounded batches, only
     /// when the backend can supply it. Never sent without a signed-in account.
     pub fn request_store_access(&mut self, ui: &App, wire: &Wire, products: &[String]) {
         if !self.implemented("store-access") || !self.library_available() || self.pending.values().any(|method| method == "store-access") { return; }
         let now = std::time::Instant::now();
-        self.store_access_attempts.retain(|_, at| now.duration_since(*at).as_secs() < 30);
+        self.store_access_attempts.retain(|_, until| now < *until);
         let product_ids: Vec<String> = products.iter().filter(|id| id.len() == 12 && id.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()))
             .filter(|id| !self.store_access_attempts.contains_key(*id)
                 && self.product_access(id).is_none() && !self.bundle_install_available(id) && self.subscription_base(id).is_none())
             .take(24).cloned().collect();
         if product_ids.is_empty() { return; }
         if let Ok(request) = self.send(ui, wire, "store-access", vec![json!(product_ids)], "store-access") {
-            self.store_access_attempts.extend(product_ids.into_iter().map(|id| (id, now)));
+            let until=now+std::time::Duration::from_secs(30);
+            self.store_access_attempts.extend(product_ids.iter().cloned().map(|id| (id, until)));
+            self.store_access_batch=product_ids;
             self.store_access_request = Some(request);
         }
     }
@@ -5768,13 +5821,13 @@ impl Controller {
         products.extend(installed.iter().take(5).filter(|g|g.art(false).is_none()).filter_map(|g|g.store_id.clone()));
         if self.page == "library" && self.library.play_state != "installable" {
             installed.sort_by_cached_key(|g|g.title.to_lowercase());
-            let search = self.library.query.trim().to_lowercase();
+            let matches_title = crate::domain::util::library_title_filter(&self.library.query);
             let access = self.library.page.as_ref().filter(|_| self.library_page_current()).and_then(|page| page.child("accessByProductId"));
             let cols = ui.get_library_columns().clamp(1,8) as usize;
             let ranked = self.library.kind == "gamepass" && self.library.sort.as_deref() == Some("recent-gamepass") && self.library.page.is_some();
             products.extend(installed.into_iter().filter(|g| {
                 let eligible = self.library.kind == "all" || g.store_id.as_deref().and_then(|id| access?.text(id)) == Some(self.library.kind.as_str());
-                eligible && g.title.to_lowercase().contains(&search)
+                eligible && matches_title(&g.title)
             }).enumerate().filter(|(i,g)| (ranked || self.library_art_visible(i/cols))
                 && g.art(false).is_none() && self.library_catalog_poster(g).is_none())
                 .filter_map(|(_,g)| g.store_id).take(24));
@@ -7085,10 +7138,10 @@ impl Controller {
     fn confirm_delete_files_dialog(&mut self,ui:&App) {
         if !self.implemented(crate::core::GAME_DELETE_FILES) {return;}
         let Some(dialog)=self.dialog.as_mut().filter(|dialog|dialog.kind=="remove"&&!dialog.busy&&dialog.danger.is_some()) else {return;};
-        if !self.remove_delete_review.as_ref().is_some_and(|(id,_)|id==&dialog.target) {return;}
+        let Some((_,path,_))=self.remove_delete_review.as_ref().filter(|(id,_,_)|id==&dialog.target) else {return;};
         dialog.kind="delete-files-confirm".into();
         dialog.title=self.lang.t("native.permanently_delete_this_game_a5ce0187dd");
-        dialog.detail=self.lang.t("native.the_installation_folder_and_its_verified_c_341a752634");
+        dialog.detail=format!("{}\n\n{path}",self.lang.t("native.the_installation_folder_and_its_verified_c_341a752634"));
         dialog.confirm=Some(self.lang.t("ui.delete_files_permanently_aaeaa97"));
         dialog.danger=None;
         self.paint(ui);
@@ -7169,7 +7222,7 @@ impl Controller {
                 let current=captured.as_ref().and_then(|args|args.first()).and_then(Value::as_str)
                     .and_then(|target|self.saved_player_args(method,target));
                 if let Some(args)=current.filter(|args|Some(args)==captured.as_ref()) {
-                    if let Err(message)=self.send(ui,wire,method,args,method) {self.toast(ui,"error",&message);}
+                    if let Err(message)=self.send(ui,wire,method,args,method) {self.toast(ui,"error",&self.lang.text(&message));}
                 } else {self.toast(ui,"error",&self.lang.t("native.the_player_list_changed_check_it_again_97d922d1ab"));}
                 self.paint(ui);
             }
@@ -7239,15 +7292,17 @@ impl Controller {
                 self.choose_install_library();
             }
             "package-location" if dialog.confirm.is_some() && self.implemented("start-install") => {
-                let Some(PackageScope { product, market, identity, retry, library, addons, plan, .. }) = self.package_scope.take() else { return };
-                self.dialog = None;
-                if self.package_origin_current(&product, &identity, retry.as_deref()) {
+                let Some(PackageScope { product, market, identity, retry, library, addons, plan, .. }) = self.package_scope.as_ref() else { return };
+                if self.package_origin_current(product, identity, retry.as_deref()) {
                     let base=plan.items("choices").iter().find(|r|r.text("contentId")==Some(dialog.target.as_str()));
                     let selected:Option<Vec<_>>=addons.iter().map(|cid|{let row=base?.items("addons").iter().find(|r|r.text("contentId")==Some(cid)&&r.bool_or("installable",false))?;Some(json!({"productId":row.text("productId")?,"contentId":cid}))}).collect();
                     let Some(selected)=selected else{self.toast(ui,"error",&self.lang.text("The selected content changed. Check it again."));return;};
                     let request = json!({"productId": product, "selectedContentId": dialog.target, "selectionMarket": market,"libraryId":library,"selectedAddons":selected});
                     match self.send(ui, wire, "start-install", vec![request], "start-install") {
-                        Ok(_) => self.navigate_live(ui, wire, "downloads"),
+                        Ok(_) => {
+                            if let Some(dialog)=self.dialog.as_mut() { dialog.busy=true; }
+                            self.paint(ui);
+                        }
                         Err(reason) => self.toast(ui, "error", &self.lang.text(&reason)),
                     }
                 }
@@ -7376,7 +7431,13 @@ impl Controller {
                 return;
             }
             "delete-files-confirm" if self.remove_game_request.is_none() && self.implemented(crate::core::GAME_DELETE_FILES) => {
-                let Some((_,review))=self.remove_delete_review.as_ref().filter(|(id,_)|id==&dialog.target) else {return;};
+                let Some((_,path,review))=self.remove_delete_review.as_ref().filter(|(id,_,_)|id==&dialog.target) else {return;};
+                if !self.snapshot.items("games").iter().any(|row|row.text("id")==Some(&dialog.target)&&row.text("path")==Some(path)) {
+                    self.dialog=None;
+                    self.toast(ui,"info",&self.lang.t("native.the_game_folder_changed_nothing_was_remove_78d3bd0efb"));
+                    self.paint(ui);
+                    return;
+                }
                 let method=crate::core::GAME_DELETE_FILES;
                 match self.send(ui,wire,method,vec![json!(dialog.target),json!(review)],method) {
                     Ok(id)=>{
@@ -7627,7 +7688,7 @@ impl Controller {
     }
     pub(crate) fn interface_scale_options(&self) -> Vec<(String,String,bool)> {
         crate::core_settings::ui::SCALES.iter().map(|&percent| {
-            let label=if percent==0 {self.lang.t("settings.system_language")} else {format!("{percent}%")};
+            let label=if percent==0 {self.lang.system_scale_label()} else {format!("{percent}%")};
             (percent.to_string(),label,self.settings.interface_scale==percent)
         }).collect()
     }
@@ -7735,7 +7796,7 @@ impl Controller {
             match outcome{
                 Outcome::Selected(path) if connected&&self.companion_note.is_empty()=>{
                     if family=="root"{match self.send(ui,wire,"update-settings",vec![json!({"runtimeRoot":path})],"runtime-root"){Ok(request)=>{if let Some(d)=self.dialog.as_mut(){d.kind="runtime-root-saving".into();d.target=request;d.detail=self.lang.text("Saving the selected runtime folder. No runtime has been installed.");}},Err(e)=>{self.dialog=None;self.toast(ui,"error",&self.lang.text(&e));}}}
-                    else if let Some(root)=root{self.runtime_import_choice=Some((family.clone(),path.clone(),root));self.dialog=Some(DialogState{kind:"runtime-import-confirm".into(),target:family.clone(),title:self.lang.text("Import local runtime"),detail:format!("{}\n\n{}\n\n{}",if family=="nexus-cachyos"{"CachyOS"}else{"Standard"},path,self.lang.text("Only a local diagnostic, non-promotable build output is accepted. This explicitly selects a verified release for this family, not another family. Games, prefixes, saves and global runtime selection stay in place.")),cancel:self.lang.t("ui.cancel_2ce02b7"),confirm:Some(self.lang.text("Import")),danger:None,busy:false});}
+                    else if let Some(root)=root{self.runtime_import_choice=Some((family.clone(),path.clone(),root));self.dialog=Some(DialogState{kind:"runtime-import-confirm".into(),target:family.clone(),title:self.lang.text("Import local runtime"),detail:format!("{}\n\n{}\n\n{}",if family=="nexus-cachyos"{"CachyOS"}else{"Standard"},path,self.lang.text("Only a local diagnostic, non-promotable build output is accepted. This explicitly selects a verified release for this family, not another family. Games, prefixes, saves and global runtime selection stay in place.")),cancel:self.lang.t("ui.cancel_19766ed"),confirm:Some(self.lang.text("Import")),danger:None,busy:false});}
                 },Outcome::Cancelled=>self.dialog=None,Outcome::NoSelection=>{self.dialog=None;self.toast(ui,"info",&self.lang.text("No runtime folder was selected."));},Outcome::Failed(e)=>{self.dialog=None;self.toast(ui,"error",&self.lang.text(&e));},Outcome::Selected(_)=>{self.dialog=None;self.toast(ui,"error",&self.lang.text("The launcher companion is not connected."));}
             }self.paint(ui);return;
         }
@@ -8032,6 +8093,7 @@ impl Controller {
     // ----------------------------------------------------------------- paint
 
     pub fn paint(&mut self, ui: &App) {
+        self.store_access_due=None;
         self.paint_with_focus(ui, true);
     }
 
@@ -8047,6 +8109,12 @@ impl Controller {
     }
 
     fn paint_with_focus(&mut self, ui: &App, refresh_focus: bool) {
+        let route=(&self.page,&self.detail.id,&self.detail.product_id,self.detail.open);
+        if route!=(&self.art_route.0,&self.art_route.1,&self.art_route.2,self.art_route.3) {
+            self.images.discard_waiting();
+            self.art_route=(self.page.clone(),self.detail.id.clone(),self.detail.product_id.clone(),self.detail.open);
+            if self.page=="store" && !self.detail.open {self.store_art_rows=(0,3);}
+        }
         self.sync_people_scope();
         self.sync_party_recipients();
         self.sync_social_menu_items(ui);
@@ -8121,7 +8189,7 @@ mod steam_chooser_tests{
     }
     #[test]
     fn steam_choices_reject_duplicate_destinations_and_unconfirmed_success_values(){
-        let option=json!({"ticket":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","choices":[{"key":"live","label":"Active Steam account"}]});assert!(Controller::steam_options(&option).is_some());let mut duplicate=option.clone();duplicate["choices"].as_array_mut().unwrap().push(option["choices"][0].clone());assert!(Controller::steam_options(&duplicate).is_none());assert!(Controller::steam_uri_valid(&json!(crate::steam_shortcuts::uri(0x80000001))));for value in [json!(true),json!("steam://rungameid/0"),json!("https://example.invalid"),Value::Null]{assert!(!Controller::steam_uri_valid(&value));}
+        let option=json!({"ticket":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","choices":[{"key":"reuse-abc","label":"Use existing Steam profile 12345"},{"key":"live","label":"Add for the currently signed-in Steam account"}]});let (_,options)=Controller::steam_options(&option,&Lang::new("en")).unwrap();assert_eq!(options[0].1,"Use existing Steam profile 12345");assert_eq!(options[1].1,"Add for the currently signed-in Steam account");let mut duplicate=option.clone();duplicate["choices"].as_array_mut().unwrap().push(option["choices"][0].clone());assert!(Controller::steam_options(&duplicate,&Lang::new("en")).is_none());assert!(Controller::steam_uri_valid(&json!(crate::steam_shortcuts::uri(0x80000001))));for value in [json!(true),json!("steam://rungameid/0"),json!("https://example.invalid"),Value::Null]{assert!(!Controller::steam_uri_valid(&value));}
     }
 }
 
@@ -8177,4 +8245,70 @@ mod achievements_retry_tests {
  #[test]fn existing_runtime_choices_remain_usable_only_for_matching_root(){
  let mut c=Controller::new(Lang::new("en"));c.pending.insert("inventory".into(),"runtime-families".into());c.snapshot=Json::from_value(&json!({"settings":{"runtimeRoot":"/owned/runtimes"},"runtime":{"root":"/owned/runtimes","variants":[]}}));assert!(c.runtime_scan_pending());assert!(!c.runtime_choices_loading());c.snapshot=Json::from_value(&json!({"settings":{"runtimeRoot":"/other/runtimes"},"runtime":{"root":"/owned/runtimes","variants":[]}}));assert!(c.runtime_choices_loading());
  }
+}
+
+
+#[cfg(test)]
+mod native_followup_scale_tests {
+    use super::*;
+
+    #[test]
+    fn scale_options_preserve_localized_labels_and_selection() {
+        for language in crate::i18n::interface_languages() {
+            let lang = Lang::new(language);
+            let mut ctrl = Controller::new(Lang::new(language));
+
+            for &selected in crate::core_settings::ui::SCALES.iter() {
+                ctrl.settings.interface_scale = selected;
+
+                let options = ctrl.interface_scale_options();
+
+                assert_eq!(
+                    options.len(),
+                    crate::core_settings::ui::SCALES.len()
+                );
+
+                for ((key, label, active), &percent) in options.iter()
+                    .zip(crate::core_settings::ui::SCALES.iter())
+                {
+                    assert_eq!(key, &percent.to_string());
+                    assert_eq!(*active, percent == selected);
+
+                    if percent == 0 {
+                        assert_eq!(
+                            label,
+                            &lang.system_scale_label(),
+                            "{language}"
+                        );
+                    } else {
+                        assert_eq!(label, &format!("{percent}%"));
+                    }
+                }
+
+                assert_eq!(
+                    options.iter().filter(|option| option.2).count(),
+                    1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn scale_options_keep_existing_polish_label_before_catalog_sync() {
+        let lang = Lang::new("pl-PL");
+        let ctrl = Controller::new(Lang::new("pl-PL"));
+
+        let options = ctrl.interface_scale_options();
+
+        let (_, label, _) = options.iter()
+            .find(|(key, _, _)| key == "0")
+            .expect("system scale option");
+
+        assert_eq!(
+            label,
+            &lang.system_scale_label()
+        );
+
+        assert_ne!(label, "System default");
+    }
 }

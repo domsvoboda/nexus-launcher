@@ -1,11 +1,40 @@
 //! Private, launch-scoped invitation capabilities. The projection has no URI.
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 const DAY_MS: u64 = 86_400_000;
 const MAX_ACTIVE: usize = 32;
 const MAX_TRACKED: usize = 128;
+const MAX_RECENT_ACCEPTS: usize = 256;
+
+type Fingerprint = [u8; 32];
+
+/// A Core-owned, in-memory history shared by successive games. Neither the
+/// invitation URI nor any other usable join data leaves its launch.
+#[derive(Clone, Default)]
+pub(crate) struct RecentAccepts(Arc<Mutex<Vec<(Fingerprint, Instant)>>>);
+
+impl RecentAccepts {
+    fn contains(&self, key: Fingerprint, now: Instant) -> bool {
+        self.0.lock().is_ok_and(|mut entries| {
+            entries.retain(|(_, deadline)| *deadline > now);
+            entries.iter().any(|(entry, _)| *entry == key)
+        })
+    }
+
+    fn remember(&self, key: Fingerprint, deadline: Instant) {
+        if let Ok(mut entries) = self.0.lock() {
+            if entries.len() == MAX_RECENT_ACCEPTS {
+                entries.remove(0);
+            }
+            entries.push((key, deadline));
+        }
+    }
+}
 
 pub(crate) fn valid_id(text: &str) -> bool {
     text.len() == 36
@@ -30,6 +59,30 @@ pub(super) fn wall_millis() -> Option<u64> {
 enum Capability {
     Mpsd([u8; 32]),
     Activity([u8; 32]),
+}
+
+impl Capability {
+    fn fingerprint(&self, title: u32, receiver: &str, expires: u64) -> Fingerprint {
+        let mut hash = Sha256::new();
+        hash.update(b"nexus-recent-game-invite-v1\0");
+        hash.update(title.to_be_bytes());
+        hash.update(receiver.as_bytes());
+        hash.update(b"\0");
+        match self {
+            Self::Mpsd(handle) => {
+                hash.update(b"mpsd");
+                hash.update(handle);
+            }
+            Self::Activity(lobby) => {
+                hash.update(b"mpa");
+                hash.update(lobby);
+                // The runtime reports whole seconds; the inbox retains the
+                // fraction. Use their shared precision only for matching.
+                hash.update((expires / 1000).to_be_bytes());
+            }
+        }
+        hash.finalize().into()
+    }
 }
 
 // Identity of the underlying accept capability, independent of display ID or
@@ -101,22 +154,31 @@ struct Entry {
     sender_xuid: String,
     expires: u64,
     deadline: Instant,
+    fingerprint: Fingerprint,
     phase: Phase,
 }
 #[derive(Default)]
-pub(super) struct Incoming(Vec<Entry>);
+pub(super) struct Incoming {
+    entries: Vec<Entry>,
+    title: u32,
+    recent: RecentAccepts,
+}
 impl Incoming {
+    pub(super) fn for_launch(title: u32, recent: RecentAccepts) -> Self {
+        Self { entries: Vec::new(), title, recent }
+    }
+
     pub(super) fn expire(&mut self, now: Instant) {
         // Keep a consumed or revoked MPSD handle for this launch, even if a
         // later notification claims a different expiry. Storage stays bounded.
-        self.0.retain(|entry| {
+        self.entries.retain(|entry| {
             entry.deadline > now
                 || entry.capability.is_some() && matches!(entry.phase, Phase::Retired)
         });
     }
 
     pub(super) fn revoke(&mut self) {
-        for entry in &mut self.0 {
+        for entry in &mut self.entries {
             entry.phase = Phase::Retired;
         }
     }
@@ -142,6 +204,7 @@ impl Incoming {
             return false;
         };
         let Some((parsed, sender_xuid)) = capability(uri, receiver) else { return false };
+        let fingerprint = parsed.fingerprint(self.title, receiver, expires);
         let (capability, activity) = match parsed {
             Capability::Mpsd(hash) => (Some(hash), None),
             Capability::Activity(hash) => (None, Some(hash)),
@@ -155,7 +218,7 @@ impl Incoming {
         // A retransmission can have a different UI identifier or URI encoding.
         // Do not let it create a second activation or extend its lifetime.
         if self
-            .0
+            .entries
             .iter()
             .any(|offer| offer.key.eq_ignore_ascii_case(key)
                 || capability.is_some() && offer.capability == capability
@@ -163,9 +226,12 @@ impl Incoming {
         {
             return true;
         }
-        if self.0.len() >= MAX_TRACKED
+        if self.recent.contains(fingerprint, now) {
+            return false;
+        }
+        if self.entries.len() >= MAX_TRACKED
             || self
-                .0
+                .entries
                 .iter()
                 .filter(|e| !matches!(e.phase, Phase::Retired))
                 .count()
@@ -178,13 +244,14 @@ impl Incoming {
         } else {
             sender
         };
-        self.0.push(Entry {
+        self.entries.push(Entry {
             key: key.to_ascii_lowercase(),
             capability,
             activity,
             sender_xuid,
             expires,
             deadline: now + Duration::from_millis(remaining),
+            fingerprint,
             phase: Phase::Offered {
                 sender: sender.into(),
                 uri: (*uri).into(),
@@ -211,19 +278,21 @@ impl Incoming {
     }
 
     pub(super) fn project(&self) -> Vec<Value> {
-        self.0
+        self.entries
             .iter()
             .filter_map(|entry| {
                 let Phase::Offered { sender, .. } = &entry.phase else {
                     return None;
                 };
-                Some(json!({"id":entry.key,"sender":sender,"senderXuid":entry.sender_xuid,"expires":entry.expires}))
+                // Stable across launches and delivery sources, but not a join capability.
+                let notice = format!("{:032x}", u128::from_be_bytes(entry.fingerprint[..16].try_into().unwrap()));
+                Some(json!({"id":entry.key,"noticeId":notice,"sender":sender,"senderXuid":entry.sender_xuid,"expires":entry.expires}))
             })
             .collect()
     }
 
     pub(super) fn accept(&mut self, key: &str, by_uri: bool, sequence: &mut u64) -> bool {
-        let Some(entry) = self.0.iter_mut().find(|entry| {
+        let Some(entry) = self.entries.iter_mut().find(|entry| {
             matches!(&entry.phase, Phase::Offered { uri, .. } if if by_uri { uri == key } else { entry.key == key })
         }) else { return false; };
         let Some(next) = sequence.checked_add(1) else {
@@ -236,12 +305,16 @@ impl Incoming {
             sequence: next,
             uri,
         };
+        // A runtime event may have dropped the mailbox timestamp's fraction.
+        // Keep only the fingerprint through the end of that UTC second.
+        let fraction = if entry.activity.is_some() { 999 - entry.expires % 1000 } else { 0 };
+        self.recent.remember(entry.fingerprint, entry.deadline + Duration::from_millis(fraction));
         *sequence = next;
         true
     }
 
     pub(super) fn next(&self, cursor: u64) -> Option<u64> {
-        self.0
+        self.entries
             .iter()
             .filter_map(|entry| match entry.phase {
                 Phase::Queued { sequence, .. } if sequence > cursor => Some(sequence),
@@ -252,7 +325,7 @@ impl Incoming {
 
     pub(super) fn consume(&mut self, sequence: u64) -> Vec<String> {
         let entry = self
-            .0
+            .entries
             .iter_mut()
             .find(|entry| matches!(entry.phase, Phase::Queued { sequence: n, .. } if n == sequence))
             .unwrap();
@@ -335,7 +408,8 @@ mod inbox_tests {
         let value = inbox.project().pop().unwrap();
         assert_eq!(value["sender"], "A friend");
         assert_eq!(value["senderXuid"], "88");
-        assert_eq!(value.as_object().unwrap().len(), 4);
+        assert_eq!(value.as_object().unwrap().len(), 5);
+        assert_eq!(value["noticeId"].as_str().unwrap().len(), 32);
         assert!(!value.to_string().contains("opaque"));
     }
 
@@ -383,5 +457,60 @@ mod inbox_tests {
             assert!(inbox.offer(&["11111111-2222-3333-4444-666666666666", &other_uri, "A friend", &(expiry()+1000).to_string()], "42", now, wall));
             assert_eq!(inbox.project().len(), 1);
         }
+    }
+
+    #[test]
+    fn game_invite_notice_identity_survives_different_transport_and_launch() {
+        let now = Instant::now();
+        let wall = expiry() - 1000;
+        let mut runtime = Incoming::for_launch(123, RecentAccepts::default());
+        assert!(runtime.offer(&[OFFER_ID, URI, "Friend", &expiry().to_string()], "42", now, wall));
+        let mut mailbox_launch = Incoming::for_launch(123, RecentAccepts::default());
+        let mut replay = mailbox();
+        replay["items"][0]["expiration"] = json!("2026-11-30T12:00:00.500Z");
+        mailbox_launch.offer_activity_inbox(&replay, "42", "123", now, wall);
+        assert_ne!(runtime.project()[0]["id"], mailbox_launch.project()[0]["id"]);
+        assert_eq!(runtime.project()[0]["noticeId"], mailbox_launch.project()[0]["noticeId"]);
+
+        let mut new_launch = Incoming::for_launch(123, RecentAccepts::default());
+        replay["items"][0]["expiration"] = json!("2026-11-30T12:01:00Z");
+        new_launch.offer_activity_inbox(&replay, "42", "123", now, wall);
+        assert_ne!(runtime.project()[0]["noticeId"], new_launch.project()[0]["noticeId"]);
+    }
+
+    #[test]
+    fn game_inbox_does_not_restore_accepted_invite_after_game_restart() {
+        let now = Instant::now();
+        let wall = expiry() - 1000;
+        let expiration = expiry().to_string();
+        let recent = RecentAccepts::default();
+        let mut first = Incoming::for_launch(123, recent.clone());
+        assert!(first.offer(&[OFFER_ID, URI, "Friend", &expiration], "42", now, wall));
+        assert!(first.accept(OFFER_ID, false, &mut 0));
+        assert_eq!(first.consume(1)[2], URI);
+        drop(first);
+
+        let mut restarted = Incoming::for_launch(123, recent.clone());
+        let later = now + Duration::from_millis(100);
+        let mut replay = mailbox();
+        replay["items"][0]["expiration"] = json!("2026-11-30T12:00:00.500Z");
+        restarted.offer_activity_inbox(&replay, "42", "123", later, wall + 100);
+        assert!(!restarted.offer(&[OFFER_ID, URI, "Friend", &expiration], "42", later, wall + 100));
+        assert!(restarted.project().is_empty());
+        assert!(!restarted.accept(OFFER_ID, false, &mut 0));
+        restarted.offer_activity_inbox(&replay, "42", "123", now + Duration::from_millis(1200), wall + 1200);
+        assert!(restarted.project().is_empty());
+
+        let mut other_title = Incoming::for_launch(124, recent.clone());
+        assert!(other_title.offer(&[OFFER_ID, URI, "Friend", &expiration], "42", later, wall + 100));
+        let mut other_receiver = Incoming::for_launch(123, recent);
+        let other_uri = URI.replace("invitedUser=42", "invitedUser=43");
+        assert!(other_receiver.offer(&[OFFER_ID, &other_uri, "Friend", &expiration], "43", later, wall + 100));
+
+        let mut fresh = mailbox();
+        fresh["items"][0]["id"] = json!("fresh event");
+        fresh["items"][0]["expiration"] = json!("2026-11-30T12:01:00Z");
+        restarted.offer_activity_inbox(&fresh, "42", "123", later, wall + 100);
+        assert_eq!(restarted.project().len(), 1);
     }
 }

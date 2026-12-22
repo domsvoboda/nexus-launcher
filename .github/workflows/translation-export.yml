@@ -1,0 +1,27 @@
+name: Compare native catalogues with Tolgee
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tolgee-english
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    if: github.repository == 'domsvoboda/nexus-launcher' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Test comparison without credentials
+        run: python3 -I -m unittest discover -s scripts -p 'test_tolgee_compare.py'
+      - name: Compare one fresh export (no catalogue changes)
+        env:
+          TOLGEE_REVIEW_API_KEY: ${{ secrets.TOLGEE_REVIEW_API_KEY }}
+        run: python3 -I scripts/tolgee_compare.py

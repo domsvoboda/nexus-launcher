@@ -405,6 +405,7 @@ export component App inherits Window {
     in property <string> settings-shader-title;
     in property <string> settings-shader-detail;
     in property <string> settings-shader-label;
+    in property <string> settings-shader-range-hint;
     in property <string> settings-save-shader;
     in property <string> settings-bandwidth-title;
     in property <string> settings-bandwidth-detail;
@@ -909,6 +910,7 @@ export component App inherits Window {
             height: parent.height;
             compact: root.narrow-sidebar;
             nav: root.nav;
+            show-active-page: !root.detail-open;
             nav-icons: root.nav-icons;
             bottom-nav: root.bottom-nav;
             bottom-icons: root.bottom-icons;
@@ -1125,6 +1127,7 @@ export component App inherits Window {
                     featured-art: root.store-featured-art;
                     featured-art-loaded: root.store-featured-art-loaded;
                     rows: root.store-rows;
+                    art-window(first,last) => { root.intent("store-art-window", "\{first}", "\{last}"); }
                     retry => { root.intent("store-retry", "", ""); }
                     load-more-clicked => { root.intent("store-more", "", ""); }
                     open-product(id) => { root.intent("store-open", id, ""); }
@@ -1445,6 +1448,7 @@ export component App inherits Window {
                     shader-title: root.settings-shader-title;
                     shader-detail: root.settings-shader-detail;
                     shader-label: root.settings-shader-label;
+                    shader-range-hint: root.settings-shader-range-hint;
                     save-shader-label: root.settings-save-shader;
                     bandwidth-title: root.settings-bandwidth-title;
                     bandwidth-detail: root.settings-bandwidth-detail;
@@ -2197,12 +2201,13 @@ export component App inherits Window {
 
 // Native top-level window with OS decorations; no new IPC or renderer process.
 export component DesktopChat inherits Window {
-    title: "Nexus Chat";
+    title: root.chat-title;
     preferred-width: 500px;
     preferred-height: 720px;
     min-width: 400px;
     min-height: 500px;
     background: Tokens.social-surface;
+    in property <string> chat-title;
     in property <string> heading;
     in property <string> subtitle;
     in property <image> avatar;

@@ -334,6 +334,8 @@ export component PartyPanel inherits Rectangle {
     in property <string> mic-label;
     in property <string> leave-label;
     in property <string> enable-label;
+    in property <string> mute-label;
+    in property <string> unmute-label;
 
     in property <string> members-title;
     in property <string> empty-label;
@@ -419,7 +421,7 @@ export component PartyPanel inherits Rectangle {
                     height: 28px;
                     border-radius: 4px;
                     background: mute-hit.has-hover ? Tokens.social-hover : Tokens.social-button;
-                    mute-text := Text { x: 0px; y: 0px; width: parent.width; height: parent.height; text: member.muted ? "Unmute" : "Mute"; color: #ffffff; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                    mute-text := Text { x: 0px; y: 0px; width: parent.width; height: parent.height; text: member.muted ? root.unmute-label : root.mute-label; color: #ffffff; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
                     mur-ring := Ring { id: member.focus-id; radius: 4px; }
                     mute-hit := TouchArea { clicked => { Focus.request(member.focus-id, Kind.Button); root.mute-member(member.xuid, !member.muted); } }
                 }

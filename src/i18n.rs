@@ -27,6 +27,7 @@ pub const LANGUAGES: &[(&str, &str)] = &[
     ("pt-BR", catalog!("pt-BR")),
     ("ru", catalog!("ru")),
     ("sv", catalog!("sv")),
+    ("uk", catalog!("uk")),
     ("zh-CN", catalog!("zh-CN")),
     ("zh-Hant", catalog!("zh-Hant")),
 ];
@@ -41,7 +42,7 @@ pub struct Catalogs {
 
 struct MessageIndex {
     exact: BTreeMap<String, String>,
-    templates: Vec<(String, Vec<String>, String)>,
+    templates: Vec<(String, Vec<String>, regex::Regex)>,
 }
 
 static CATALOGS: OnceLock<Catalogs> = OnceLock::new();
@@ -58,15 +59,8 @@ fn parse(text: &str) -> BTreeMap<String, String> {
     out
 }
 
-fn escape(pattern: &str) -> String {
-    let mut out = String::new();
-    for ch in pattern.chars() {
-        if ".*+?()[]{}|^$\\".contains(ch) {
-            out.push('\\');
-        }
-        out.push(ch);
-    }
-    out
+fn escape(literal: &str) -> String {
+    regex::escape(literal).replace(',', "[,\u{2014}]")
 }
 
 fn catalogs() -> &'static Catalogs {
@@ -101,11 +95,35 @@ fn catalogs() -> &'static Catalogs {
                 if !rest.is_empty() {
                     built.push_str(&escape(&rest.replace('\u{2014}', ",")));
                 }
-                templates.push((key.clone(), names, built));
+                templates.push((key.clone(), names, anchored(&built)));
             } else {
                 exact.entry(text.replace('\u{2014}', ",")).or_insert_with(|| key.clone());
             }
         }
+        // Existing IPC spellings share one source and translation. Never
+        // fuzzy-match arbitrary names or alter the protocol to normalize them.
+        for (alias, key) in [
+            ("Cloud saves need attention.", "cloud.warning_title"),
+            ("Enter a message of 1–256 characters", "native.enter_a_message_of_1_256_characters_7fbf07f750"),
+            ("Nexus backend", "native.nexus_backend_f1ea5b26bb"),
+            ("Preparing installation…", "native.preparing_installation_4e05732bf9"),
+            ("That Xbox Party is no longer active on this account", "social.party_error_624225a728"),
+            ("The backend returned an unreadable offline-permission status", "message.the_backend_returned_an_unreadable_offline_permission_6d5b666"),
+            ("Xbox returned a different Party", "social.party_error_4d6ef52c17"),
+            ("Wait for the current component update to finish", "message.wait_for_the_current_component_update_to_finish_c85dbe0535"),
+            ("The native backend could not be verified", "message.the_native_backend_could_not_be_verified_4d097f9618"),
+            ("Native Party audio could not start", "message.native_party_audio_could_not_start_94aa43f362"),
+            ("The desktop display is unavailable", "message.the_desktop_display_is_unavailable_43bcfa9bd3"),
+            ("The launcher profile changed", "message.the_launcher_profile_changed_dd231ad6e2"),
+            ("Desktop HOME is unavailable", "message.desktop_home_is_unavailable_44d8f66ef2"),
+        ] {
+            exact.entry(alias.into()).or_insert_with(|| key.into());
+        }
+        // Prefer "Invite to {{game}}" over "Invite {{name}}" and similar
+        // overlaps. Equal patterns retain the deterministic catalog order.
+        templates.sort_by_key(|(_, names, pattern)| {
+            std::cmp::Reverse(pattern.as_str().len() - names.len() * "(.+?)".len())
+        });
         Catalogs { by_language, messages: MessageIndex { exact, templates } }
     })
 }
@@ -221,14 +239,43 @@ pub fn t(language: &str, key: &str, values: &[(&str, &str)]) -> String {
         .or_else(|| catalogs.by_language.get("en").and_then(|map| map.get(key)))
         .cloned()
         .unwrap_or_else(|| key.to_string());
-    if values.is_empty() {
-        return text;
-    }
-    let mut out = text;
+    interpolate(text, values)
+}
+
+fn interpolate(mut text: String, values: &[(&str, &str)]) -> String {
     for (name, value) in values {
-        out = out.replace(&format!("{{{{{name}}}}}"), value);
+        text = text.replace(&format!("{{{{{name}}}}}"), value);
     }
-    out
+    text
+}
+
+fn cardinal_suffix(language: &str, count: u64) -> Option<&'static str> {
+    use icu_plurals::{PluralCategory::*, PluralRules};
+    let locale: icu_locale::Locale = language.parse().ok()?;
+    Some(match PluralRules::try_new_cardinal(locale.into()).ok()?.category_for(count) {
+        Zero => "zero",
+        One => "one",
+        Two => "two",
+        Few => "few",
+        Many => "many",
+        Other => "other",
+    })
+}
+
+fn cardinal_text<'a>(
+    catalog: &'a BTreeMap<String, BTreeMap<String, String>>,
+    language: &str,
+    key: &str,
+    count: u64,
+) -> Option<&'a str> {
+    let lookup = |language| {
+        let suffix = cardinal_suffix(language, count)?;
+        catalog.get(language)?.get(&format!("{key}_{suffix}")).map(String::as_str)
+            .filter(|text| !text.trim().is_empty())
+    };
+    // A missing form falls back to English using English grammar, not the
+    // requested language's suffix or an unrelated local plural form.
+    lookup(language).or_else(|| lookup("en"))
 }
 
 /// Localizes a launcher-owned English message over IPC. Game titles, chat
@@ -243,52 +290,25 @@ pub fn message(language: &str, text: &str) -> String {
         return t(language, key, &[]);
     }
     for (key, names, pattern) in &catalogs.messages.templates {
-        if let Some(values) = capture(pattern, &normalized) {
+        if let Some(values) = capture(pattern, text) {
             if values.len() != names.len() {
                 continue;
             }
-            let pairs: Vec<(&str, &str)> = names.iter().map(String::as_str).zip(values.iter().map(String::as_str)).collect();
+            let pairs: Vec<(&str, &str)> = names.iter().map(String::as_str).zip(values).collect();
             return t(language, key, &pairs);
         }
     }
     text.to_string()
 }
 
-/// Anchored placeholder matcher: literal runs must match exactly and a `(.+?)`
-/// group matches at least one character (regex `.+?` semantics for a whole
-/// string match).
-fn capture(pattern: &str, text: &str) -> Option<Vec<String>> {
-    let mut literals = Vec::new();
-    let mut current = String::new();
-    let mut rest = pattern;
-    while let Some(index) = rest.find("(.+?)") {
-        current.push_str(&rest[..index]);
-        literals.push(std::mem::take(&mut current));
-        rest = &rest[index + 5..];
-    }
-    current.push_str(rest);
-    literals.push(current);
-    let mut out = Vec::new();
-    let mut cursor = text;
-    for (index, literal) in literals.iter().enumerate() {
-        if index == literals.len() - 1 {
-            if cursor == literal {
-                return Some(out);
-            }
-            return None;
-        }
-        let gap = if literal.is_empty() {
-            cursor.chars().next()?.len_utf8()
-        } else {
-            cursor.find(literal.as_str())?
-        };
-        if gap == 0 {
-            return None;
-        }
-        out.push(cursor[..gap].to_string());
-        cursor = &cursor[gap + literal.len()..];
-    }
-    None
+/// Only escaped catalog literals and generated capture groups enter this pattern.
+fn anchored(pattern: &str) -> regex::Regex {
+    regex::Regex::new(&format!(r"\A{pattern}\z")).expect("valid escaped message template")
+}
+
+fn capture<'a>(pattern: &regex::Regex, text: &'a str) -> Option<Vec<&'a str>> {
+    let groups = pattern.captures(text)?;
+    groups.iter().skip(1).map(|group| group.map(|value| value.as_str())).collect()
 }
 
 /// Per-render handle: one language for catalog lookups and message
@@ -296,6 +316,16 @@ fn capture(pattern: &str, text: &str) -> Option<Vec<String>> {
 #[derive(Clone, Debug)]
 pub struct Lang {
     language: String,
+}
+
+fn scale_label(
+    catalog: Option<&std::collections::BTreeMap<String, String>>,
+    fallback: impl FnOnce() -> String,
+) -> String {
+    catalog
+        .and_then(|map| map.get("settings.system_scale"))
+        .cloned()
+        .unwrap_or_else(fallback)
 }
 
 impl Lang {
@@ -317,6 +347,22 @@ impl Lang {
         t(&self.language, key, values)
     }
 
+    pub fn t_count(&self, key: &str, count: u64, values: &[(&str, &str)]) -> String {
+        let text = cardinal_text(&catalogs().by_language, &self.language, key, count)
+            .unwrap_or(key);
+        let text = text.replace("{{count}}", &count.to_string());
+        interpolate(text, values)
+    }
+
+    /// Prefer the dedicated scale translation when available.
+    /// Preserve the previous localized label until catalog sync.
+    pub fn system_scale_label(&self) -> String {
+        scale_label(
+            catalogs().by_language.get(&self.language),
+            || self.t("settings.system_language"),
+        )
+    }
+
     /// `uiText(value)` for launcher-owned English messages over IPC.
     pub fn text(&self, value: &str) -> String {
         message(&self.language, value)
@@ -326,6 +372,149 @@ impl Lang {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_followup_catalog_keys_resolve() {
+        let cases = [
+            ("native.searching_78c9d9f6ac", "Searching..."),
+            ("native.search_all_games_7d7f39460b", "Search all games"),
+            ("settings.system_scale", "System default"),
+            ("native.no_steam_profile_found_open_steam_sign_in_bcfba0d690",
+             "No Steam profile found. Open Steam, sign in, then try again."),
+            ("native.choose_sign_in_browser_855ddfd516",
+             "Choose sign-in browser"),
+            ("native.choose_an_installed_sign_in_browser_0e542132ad",
+             "Choose an installed sign-in browser."),
+            ("native.no_supported_sign_in_browser_found_install_b49a5115df",
+             "No supported sign-in browser found. Install Firefox (native, Snap or Flatpak)."),
+            ("native.select_2a78025de6", "Select"),
+        ];
+
+        for (key, expected) in cases {
+            assert_eq!(t("en", key, &[]), expected);
+            assert_eq!(t("xx-YY", key, &[]), expected);
+        }
+    }
+
+    #[test]
+    fn native_followup_steam_error_resolves_by_message() {
+        let text = "No Steam profile found. Open Steam, sign in, then try again.";
+        let key = "native.no_steam_profile_found_open_steam_sign_in_bcfba0d690";
+
+        assert_eq!(
+            catalogs().messages.exact.get(text).map(String::as_str),
+            Some(key)
+        );
+
+        for language in interface_languages() {
+            assert_eq!(message(language, text), t(language, key, &[]));
+        }
+    }
+
+    #[test]
+    fn native_followup_scale_preserves_language_lookup() {
+        assert_eq!(
+            catalogs().messages.exact.get("System default").map(String::as_str),
+            Some("settings.system_language")
+        );
+
+        assert_eq!(t("en", "settings.system_scale", &[]), "System default");
+        assert_eq!(t("en", "settings.system_language", &[]), "System default");
+
+        let polish = catalogs()
+            .by_language
+            .get("pl-PL")
+            .expect("Polish catalog");
+
+        let expected = polish
+            .get("settings.system_language")
+            .expect("Polish system language translation");
+
+        assert_eq!(
+            t("pl-PL", "settings.system_language", &[]),
+            expected.as_str()
+        );
+    }
+
+    #[test]
+    fn native_followup_scale_prefers_synced_translation() {
+        let mut catalog = std::collections::BTreeMap::new();
+
+        catalog.insert(
+            "settings.system_language".to_owned(),
+            "Domyślny systemowy".to_owned(),
+        );
+
+        assert_eq!(
+            scale_label(Some(&catalog), || {
+                "Domyślny systemowy".to_owned()
+            }),
+            "Domyślny systemowy"
+        );
+
+        catalog.insert(
+            "settings.system_scale".to_owned(),
+            "Domyślna skala systemu".to_owned(),
+        );
+
+        assert_eq!(
+            scale_label(Some(&catalog), || {
+                panic!("Dedicated translation must take precedence")
+            }),
+            "Domyślna skala systemu"
+        );
+
+        assert_eq!(
+            scale_label(None, || "System default".to_owned()),
+            "System default"
+        );
+    }
+
+    #[test]
+    fn native_followup_scale_preserves_shipped_translations() {
+        let catalogs = catalogs();
+
+        let english = catalogs
+            .by_language
+            .get("en")
+            .expect("English catalog");
+
+        let english_default = english
+            .get("settings.system_language")
+            .expect("English system language translation");
+
+        assert_eq!(english_default, "System default");
+
+        let languages = interface_languages();
+
+        assert_eq!(
+            languages.len(),
+            catalogs.by_language.len()
+        );
+
+        for language in languages {
+            let catalog = catalogs
+                .by_language
+                .get(language)
+                .expect("Shipped language catalog");
+
+            let expected = catalog
+                .get("settings.system_scale")
+                .or_else(|| catalog.get("settings.system_language"))
+                .unwrap_or(english_default);
+
+            assert_eq!(
+                Lang::new(language).system_scale_label(),
+                expected.as_str(),
+                "{language}"
+            );
+        }
+
+        assert_eq!(
+            Lang::new("xx-YY").system_scale_label(),
+            english_default.as_str()
+        );
+    }
 
     #[test]
     fn english_catalog_is_complete_and_keys_resolve() {
@@ -357,6 +546,37 @@ mod tests {
     }
 
     #[test]
+    fn truncated_history_translates_as_a_complete_sentence() {
+        let args = &[("count", "100")];
+        let english = "Showing the first 100 games shared by Xbox.";
+        assert_eq!(Lang::new("en").t_values("social.truncated_game_history", args), english);
+        assert_eq!(Lang::new("de").t_values("social.truncated_game_history", args), "Die ersten 100 von Xbox geteilten Spiele werden angezeigt.");
+        assert_eq!(Lang::new("cs").t_values("social.truncated_game_history", args), english);
+    }
+
+    #[test]
+    fn cardinal_counts_follow_locale_rules_and_fallback_language_grammar() {
+        for (locale, count, suffix) in [
+            ("en", 1, "one"), ("en", 2, "other"), ("fr", 0, "one"),
+            ("cs", 2, "few"), ("cs", 5, "other"), ("pl-PL", 2, "few"),
+            ("pl-PL", 5, "many"), ("pl-PL", 12, "many"), ("pl-PL", 22, "few"),
+            ("ja", 1, "other"),
+        ] {
+            assert_eq!(cardinal_suffix(locale, count), Some(suffix));
+        }
+        let fixture = BTreeMap::from([
+            ("en".into(), BTreeMap::from([("example_one".into(), "one".into()), ("example_other".into(), "other".into())])),
+            ("fr".into(), BTreeMap::from([("example_one".into(), " ".into()), ("example_other".into(), "unrelated".into())])),
+        ]);
+        assert_eq!(cardinal_text(&fixture, "fr", "example", 0), Some("other"));
+        assert_eq!(cardinal_text(&fixture, "fr", "example", 2), Some("unrelated"));
+        assert_eq!(Lang::new("en").t_count("offline.limit_year", 1, &[]), "Microsoft allows 1 change of this setting per year.");
+        assert_eq!(Lang::new("en").t_count("offline.limit_days", 2, &[("days", "30")]), "Microsoft allows 2 changes of this setting every 30 days.");
+        assert!(Lang::new("pl-PL").t_count("offline.limit_year", 22, &[]).contains("22 na rok"));
+        assert_eq!(Lang::new("uk").t_count("offline.limit_year", 1, &[]), "Microsoft allows 1 change of this setting per year.");
+    }
+
+    #[test]
     fn message_translation_matches_exact_and_template() {
         let word = message("en", "Ready");
         assert_eq!(word, "Ready");
@@ -375,10 +595,34 @@ mod tests {
     #[test]
     fn empty_literal_consumes_one_unicode_character_or_rejects_empty_input() {
         for character in ["A", "é", "导", "🎮"] {
-            assert_eq!(capture("(.+?)", character), Some(vec![character.to_string()]));
+            assert_eq!(capture(&anchored("(.+?)"), character), Some(vec![character]));
         }
-        assert_eq!(capture("(.+?)", ""), None);
-        assert_eq!(capture("(.+?)(.+?)", "导"), None);
+        assert_eq!(capture(&anchored("(.+?)"), ""), None);
+        assert_eq!(capture(&anchored("(.+?)(.+?)"), "导"), None);
+    }
+
+    #[test]
+    fn ipc_aliases_resolve_without_duplicate_catalog_entries() {
+        let index = catalogs();
+        for key in index.messages.exact.values() {
+            assert!(index.by_language["en"].contains_key(key), "{key}");
+        }
+        assert_eq!(message("uk", "Cloud saves need attention."), "Хмарні збереження вимагають уваги");
+        assert_eq!(message("en", "Preparing installation…"), "Preparing installation");
+    }
+
+    #[test]
+    fn ipc_templates_preserve_unicode_arguments_and_match_literal_punctuation() {
+        assert_eq!(message("uk", "Remove Legends 🎮?"), "Видалити Legends 🎮?");
+        assert_eq!(message("uk", "Remove Halo \u{2014} Legends?"), "Видалити Halo \u{2014} Legends?");
+        assert_eq!(message("uk", "Remove Legends!"), "Remove Legends!");
+        assert_eq!(message("uk", "Before Remove Legends?"), "Before Remove Legends?");
+        assert_eq!(message("pl-PL", "Invite to Legends"),
+                   t("pl-PL", "friends.invite_to", &[("game", "Legends")]));
+        assert_eq!(message("pl-PL", "Changes left in this 30-day period: 1 of 3."),
+                   "Pozostałe zmiany w tym okresie 30-dniowym: 1 z 3.");
+        assert_eq!(message("pl-PL", "Requires backend 0.2 and launcher 0.6 or newer."),
+                   "Wymaga backendu 0.2 i launchera 0.6 lub nowszych.");
     }
 
     #[test]
@@ -401,6 +645,15 @@ mod tests {
                 assert_eq!(&t(&czech, key, &[]), english, "{key}");
             }
         }
+    }
+
+    #[test]
+    fn ukrainian_uses_the_reviewed_catalog_and_english_fallback() {
+        let tag = resolve(Some("system"), &["uk-UA".into()]);
+        assert_eq!(tag, "uk");
+        assert_eq!(crate::domain::json::language_display_name(&tag), "українська");
+        assert_eq!(t(&tag, "common.remove_game", &[("game", "Nexus")]), "Видалити Nexus?");
+        assert_eq!(t(&tag, "ui.home_3a78695", &[]), "Home");
     }
 
     #[test]

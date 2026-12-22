@@ -139,9 +139,9 @@ impl Prepared {
             .filter(|s| content_id(s))
             .ok_or_else(|| invalid("The base game's package binding is unavailable"))?;
         let binary = cli(owner)?;
-        // Recheck the installed game and its offer, not the add-on, via bulk.
+        // A subscription add-on can be absent from the general library feed.
         let offer = saved["offer"].as_str().filter(|id| product_id(id)).unwrap_or(&base);
-        let proof = rights::store_install_library_locked(profile, market, &binary, &[offer, &base])
+        let proof = rights::store_install_library_locked(profile, market, &binary, &[offer, &base, &addon.product])
             .map_err(|_| invalid("Current Store access could not be verified"))?;
         if transfer.is_some_and(|transfer| transfer.account != proof.account) {
             return Err(invalid("The active Store account changed"));
@@ -379,9 +379,9 @@ impl Prepared {
         c.env("PATH", "/dev/null")
             .current_dir(&path)
             .args(["streaming", &self.addon.product])
-            .arg(target)
-            .arg("--parallel").arg(self.parallel.to_string())
-            .args([
+            .arg(target);
+        crate::core_settings::apply_parallel(&mut c, self.parallel);
+        c.args([
                 "--market",
                 &self.market,
                 "--selected-content-id",

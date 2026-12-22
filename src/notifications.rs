@@ -39,7 +39,16 @@ impl State{
  fn file(&self,dismissed:bool)->Option<PathBuf>{let root=self.storage.as_ref().filter(|p|p.is_absolute())?;let account=self.account.as_deref();let leaf=if dismissed{account.map(|a|format!("{:x}.dismissed.json",Sha256::digest(a.as_bytes()))).unwrap_or_else(||"local.dismissed.json".into())}else{format!("{:x}.json",Sha256::digest(account?.as_bytes()))};Some(root.join(leaf))}
  fn load(path:Option<PathBuf>)->Vec<String>{path.and_then(|p|{let meta=std::fs::metadata(&p).ok()?;if !meta.is_file()||meta.len()>300_000{return None;}Some(parse_reads(&std::fs::read_to_string(p).ok()?))}).unwrap_or_default()}
  pub fn accept(&mut self,id:&str,inbox:bool)->bool{let slot=if inbox{&mut self.inbox_request}else{&mut self.friends_request};if !slot.as_ref().is_some_and(|(request,owner)|request==id&&self.scope.as_deref()==Some(owner.as_str())){return false;}slot.take();true}
- pub fn remember(&mut self,keys:impl IntoIterator<Item=String>){let mut unique=self.reads.iter().cloned().collect::<HashSet<_>>();let mut next=self.reads.clone();for key in keys{if !key.is_empty()&&key.len()<=512&&unique.insert(key.clone()){next.push(key);}}if next.len()>500{next.drain(..next.len()-500);}if next==self.reads{return;}self.reads=next;self.persist(false);}
+ pub fn remember(&mut self,keys:impl IntoIterator<Item=String>)->bool {
+     let mut unique=self.reads.iter().map(String::as_str).collect::<HashSet<_>>();
+     let keys:Vec<_>=keys.into_iter().filter(|key|!key.is_empty()&&key.len()<=512).collect();
+     let new:Vec<_>=keys.iter().filter(|key|unique.insert(key.as_str())).cloned().collect();
+     if new.is_empty(){return false;}
+     self.reads.extend(new);
+     if self.reads.len()>500{self.reads.drain(..self.reads.len()-500);}
+     self.persist(false);
+     true
+ }
  pub fn dismiss(&mut self,snapshot:&Json,key:&str)->bool{
       if key.len()>512 || !self.items(snapshot).iter().any(|row|row.key==key){return false;}
      if self.dismissed.len()>=500{self.dismissed.remove(0);}
@@ -53,7 +62,9 @@ impl State{
  rows.retain(|row|!self.dismissed.contains(&row.key));
  rows.truncate(500);rows
  }
- pub fn viewed(&mut self,peer:&str,messages:&Json){self.remember(messages.items("").iter().filter_map(|m|m.text("id").filter(|v|!v.is_empty()).map(|id|message_key(peer,id))));}
+ pub fn viewed(&mut self,peer:&str,messages:&Json)->bool {
+     self.remember(messages.items("").iter().filter_map(|m|m.text("id").filter(|v|!v.is_empty()).map(|id|message_key(peer,id))))
+ }
 }
 pub fn message_key(peer:&str,id:&str)->String{serde_json::json!(["message",peer,id]).to_string()}
 pub fn parse_reads(raw:&str)->Vec<String>{if raw.len()>300_000{return Vec::new();}let Ok(keys)=serde_json::from_str::<Vec<String>>(raw)else{return Vec::new();};if keys.len()>500||keys.iter().any(|k|k.len()>512){return Vec::new();}let mut seen=HashSet::new();keys.into_iter().filter(|k|seen.insert(k.clone())).collect()}

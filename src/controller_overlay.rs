@@ -670,6 +670,7 @@ impl Controller {
         }
         let state = self.guide_invite_state().to_owned();
         let actions = guide.worker.actions();
+        let had_actions=!actions.is_empty();
         self.guide
             .as_mut()
             .unwrap()
@@ -692,8 +693,10 @@ impl Controller {
             self.advance_guide_relationship(ui, wire);
             return;
         }
-        self.update_guide_incoming();
-        self.update_guide_outgoing();
+        if had_actions {
+            self.update_guide_incoming();
+            self.update_guide_outgoing();
+        }
         if self.guide.as_ref().is_some_and(|g| g.panel.party.open)
             && self
                 .party_reads
@@ -701,8 +704,10 @@ impl Controller {
                 .is_none_or(|next| Instant::now() >= next)
         {
             self.request_party_reads(ui, wire);
+            self.update_guide_party();
+        } else if had_actions {
+            self.update_guide_party();
         }
-        self.update_guide_party();
         if self.advance_guide_inbox(ui, wire) || self.advance_guide_directory(ui, wire) {
             return;
         }

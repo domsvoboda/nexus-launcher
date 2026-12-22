@@ -590,8 +590,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let mut controller = host_for_tick.controller.borrow_mut();
             controller.retry_snapshot(&ui, &host_for_tick.wire);
             if matches!(ui.get_page().as_str(),"store"|"home") {
-                let visible = controller.visible_store_products(&ui);
-                controller.request_store_access(&ui, &host_for_tick.wire, &visible);
+                controller.advance_store_access(&ui, &host_for_tick.wire);
             }
             controller.settle(&ui, &host_for_tick.wire);
             TRAY.with(|slot| { if let Some(tray) = slot.borrow_mut().as_mut() { tray.sync_language(controller.lang()); } });
@@ -1496,7 +1495,7 @@ impl Host {
         let text_entry=self.controller.borrow().text_entry_active(ui);
         let now=Instant::now();
         let elapsed=state.last_poll.replace(now).map(|before|now.saturating_duration_since(before).as_secs_f32().min(0.040)).unwrap_or(0.);
-        let frames=pads.poll();
+        let frames=pads.poll_window(interactive);
         self.controller.borrow_mut().set_pad_capability(pads.capability());
         if frames.is_empty() && state.pad_mode {
             // Only the device backend knows an unplug; idle pads still have a frame.

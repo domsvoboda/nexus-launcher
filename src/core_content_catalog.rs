@@ -216,6 +216,30 @@ fn related_license_hints(base: &str, mut load: impl FnMut(&[String]) -> io::Resu
         .map(|row| row.id).collect::<BTreeSet<_>>().into_iter().collect())
 }
 
+const SELLABLE_PAGE: usize = 25;
+
+fn sellable_ids(mut fetch: impl FnMut(usize) -> io::Result<Value>) -> io::Result<BTreeSet<String>> {
+    let mut ids = BTreeSet::new();
+    // BigIds is filtered after paging. Even an empty window consumes $top SKUs.
+    for page in 0..64 {
+        let value = fetch(page * SELLABLE_PAGE)?;
+        let rows = value["BigIds"].as_array().filter(|a| a.len() <= SELLABLE_PAGE)
+            .ok_or_else(|| invalid("Invalid related Store products"))?;
+        for row in rows {
+            let id = row.as_str().filter(|id| product_id(id))
+                .ok_or_else(|| invalid("Invalid related Store product ID"))?;
+            ids.insert(id.to_owned());
+            if ids.len() > 128 { return Err(invalid("Too many related Store products")); }
+        }
+        match value["HasMorePages"].as_bool() {
+            Some(false) => return Ok(ids),
+            Some(true) => (),
+            None => return Err(invalid("Invalid Store paging flag")),
+        }
+    }
+    Err(invalid("Related Store lookup exceeded its page limit"))
+}
+
 impl Catalog {
     fn new(market: &str) -> Self {
         Self {
@@ -698,6 +722,50 @@ pub(crate) fn discover_content(
     })
 }
 impl ContentDiscovery {
+    // Supplement the account feed only for the installed game's add-on browser.
+    // A public lookup is neither a grant nor sufficient evidence of a package binding.
+    pub(crate) fn include_downloads(&mut self, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) -> io::Result<()> {
+        let mut catalog = Catalog::new(&self.market);
+        catalog.cancel = cancel;
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let ids = sellable_ids(|skip| {
+            if catalog.cancel.load(Ordering::Acquire) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "Content discovery cancelled"));
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() { return Err(invalid("Related Store lookup timed out")); }
+            let mut url = url::Url::parse("https://displaycatalog.mp.microsoft.com/v7/products/lookup").unwrap();
+            url.query_pairs_mut().append_pair("value", &self.base).append_pair("market", &self.market)
+                .append_pair("languages", "en-US").append_pair("$top", &SELLABLE_PAGE.to_string())
+                .append_pair("$skip", &skip.to_string()).append_pair("fieldsTemplate", "StoreSDK")
+                .append_pair("actionFilter", "Purchase").append_pair("alternateId", "SellableBy");
+            let mut reply = catalog.agent.get(url.as_str()).config().timeout_global(Some(remaining)).build()
+                .call().map_err(|_| invalid("Related Store lookup unavailable"))?;
+            let raw = reply.body_mut().with_config().limit(65536).read_to_vec()
+                .map_err(|_| invalid("Invalid related Store response"))?;
+            serde_json::from_slice(&raw).map_err(|_| invalid("Invalid related Store JSON"))
+        })?;
+        catalog.load(ids.into_iter().filter(|id| id != &self.base && !self.products.contains_key(id)))?;
+        for (id, product) in catalog.products {
+            if self.related.len() >= 128 { break; }
+            if matches!(product.kind.as_str(), "Durable" | "GameAddOn") && product.parents.contains(&self.base)
+                && !product.packages.is_empty() {
+                self.related.insert(id.clone());
+                self.products.insert(id, product);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn download_checks<'a>(&'a self, proof: &LibraryProof) -> Vec<&'a str> {
+        // The caller splits the bounded discovery result into 32-target requests.
+        std::iter::once(self.base.as_str()).chain(self.related.iter()
+            .filter(|id| !proof.entries.contains_key(*id))
+            .filter_map(|id| self.products.get(id))
+            .filter(|p| !p.packages.is_empty() && p.children.is_empty())
+            .map(|p| p.id.as_str())).collect()
+    }
+
     pub(crate) fn selected_package(&self,proof:&LibraryProof,product:&str)->io::Result<Value>{
         let mut selected=self.items(proof,&[])?.into_iter().find(|row|row["productId"]==product&&row["status"]=="available"&&matches!(row["access"].as_str(),Some("owned"|"gamepass"))).ok_or_else(||invalid("A unique related PC package and current add-on license are required"))?;
         selected["parentProductId"]=json!(self.base);selected["installable"]=json!(true);Ok(selected)
@@ -816,6 +884,18 @@ impl ContentDiscovery {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sellable_windows_advance_over_empty_pages_and_reject_invalid_data() {
+        let mut offsets = Vec::new();
+        let ids = sellable_ids(|skip| {
+            offsets.push(skip);
+            Ok(json!({"BigIds": if skip == 0 { vec![] } else { vec!["AAA000000001"] }, "HasMorePages":skip<50}))
+        }).unwrap();
+        assert_eq!(offsets, [0,25,50]);
+        assert_eq!(ids, BTreeSet::from(["AAA000000001".to_owned()]));
+        assert!(sellable_ids(|_| Ok(json!({"BigIds":["bad"],"HasMorePages":false}))).is_err());
+        assert!(sellable_ids(|_| Ok(json!({"BigIds":[],"HasMorePages":true}))).is_err());
+    }
     #[test]
     fn content_feature_requires_rights_and_an_unambiguous_parent_family() {
         let mut raw = json!({"ProductId":"AAA000000003","ProductType":"Durable","DisplaySkuAvailabilities":[{"Sku":{"Properties":{"IsTrial":false,"Packages":null}}}]});
@@ -971,6 +1051,32 @@ mod discovery_tests {
             entries: [(bundle.into(), ("owned", until))].into(),
         };
         (discovery, proof)
+    }
+    #[test]
+    fn missing_download_requires_a_fresh_direct_check() {
+        let (mut d, mut proof) = fixture();
+        let addon = "BBB000000002";
+        let row = d.products.get_mut(addon).unwrap();
+        row.license_only = false;
+        row.packages.push(Package {
+            content: "12345678-1234-abcd-9876-123456789abc".into(),
+            family: "Fixture.Addon_pub".into(), parent_family: Some("Fixture.Base_pub".into()),
+            download: None, installed: None,
+        });
+        assert_eq!(d.download_checks(&proof), ["AAA000000001", addon]);
+        let template = d.products[addon].clone();
+        for i in 0..31 {
+            let mut product = template.clone();
+            product.id = format!("A{i:011}");
+            d.related.insert(product.id.clone());
+            d.products.insert(product.id.clone(), product);
+        }
+        assert_eq!(d.download_checks(&proof).get(32), Some(&addon));
+        assert!(d.selected_package(&proof, addon).is_err());
+        proof.entries.insert(addon.into(), ("gamepass", proof.expiry));
+        assert!(d.selected_package(&proof, addon).is_ok());
+        proof.account = "other".into();
+        assert!(d.selected_package(&proof, addon).is_err());
     }
     #[test]
     fn unrelated_bundle_edges_do_not_abort_discovery_and_base_edges_keep_graph_budget() {

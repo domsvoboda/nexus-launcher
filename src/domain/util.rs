@@ -232,6 +232,69 @@ pub fn default_launch_tools() -> Json {
     }))
 }
 
+/// Local library search only. Keep literal substrings, then try ordered words
+/// or numbered initials. Match editions as whole numbers, not partial digits.
+pub fn library_title_filter(query: &str) -> impl Fn(&str) -> bool {
+    fn parts(mut text: &str) -> impl Iterator<Item = &str> {
+        std::iter::from_fn(move || {
+            text = text.trim_start_matches(|c: char| !c.is_alphanumeric());
+            let numeric = text.chars().next()?.is_ascii_digit();
+            let end = text.find(|c: char| !c.is_alphanumeric() || c.is_ascii_digit() != numeric)
+                .unwrap_or(text.len());
+            let (word, rest) = text.split_at(end);
+            text = rest;
+            Some(word)
+        })
+    }
+    fn edition(word: &str) -> &str {
+        match word.strip_prefix("20") {
+            Some(year) if year.len() == 2 && year.bytes().all(|c| c.is_ascii_digit()) => year,
+            _ => word,
+        }
+    }
+
+    let query = query.trim().to_lowercase();
+    move |title| {
+        if query.is_empty() { return true; }
+        let title = title.to_lowercase();
+        if title.contains(&query) { return true; }
+
+        let mut terms = parts(&query);
+        let Some(first) = terms.next() else { return false; };
+        let mut words = parts(&title);
+        if words.any(|word| edition(word) == edition(first))
+            && terms.all(|term| words.any(|word| edition(word) == edition(term))) {
+            return true;
+        }
+
+        // FS25, FH5, etc. Require at least two initials and an edition number.
+        let mut terms = parts(&query);
+        let (Some(initials), Some(number), None) = (terms.next(), terms.next(), terms.next()) else { return false; };
+        if initials.chars().count() < 2 || !initials.chars().all(char::is_alphabetic)
+            || !number.bytes().all(|c| c.is_ascii_digit()) { return false; }
+        let mut words = parts(&title);
+        initials.chars().all(|letter| words.next().is_some_and(|word| word.starts_with(letter)))
+            && words.next().is_some_and(|word| edition(word) == edition(number))
+    }
+}
+
+#[test]
+fn library_title_search_matches_words_years_and_numbered_initials() {
+    let library_title_matches = |title: &str, query: &str| library_title_filter(query)(title);
+    let game = "Farming Simulator 25 (PC)";
+    for query in ["Farming Simulator 2025", "Farming 25", "FS25", "fs 2025", "  FARMING   25 ", "simul", ""] {
+        assert!(library_title_matches(game, query), "{query}");
+    }
+    assert!(library_title_matches("Forza Horizon 5", "Forza 5"));
+    assert!(library_title_matches("Forza Horizon 5", "fh5"));
+    assert!(library_title_matches("Farming Simulator 2025", "FS25"));
+    for query in ["FS25", "Farming Simulator 2025", "Farming 25"] {
+        assert!(!library_title_matches("Farming Simulator 22", query));
+    }
+    assert!(!library_title_matches("Forza Horizon 50", "Forza 5"));
+    assert!(!library_title_matches(game, "---"));
+}
+
 /// Source `libraryProductMatchesPlayState` (renderer/library-preferences.ts).
 pub fn library_product_matches_play_state(installability: &str, play_state: &str) -> bool {
     play_state != "installed" && (play_state != "installable" || installability == "supported")
