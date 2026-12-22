@@ -65,7 +65,7 @@ const BROWSERS:&[Browser]=&[
  Browser{id:"brave",label:"Brave",paths:&["/usr/bin/brave-browser","/usr/bin/brave"],supported:true},
  // The official packages share the `brave-origin` alternatives link. Use
  // each package's own executable to keep the selection and process exact.
- Browser{id:"brave-origin",label:"Brave Origin",paths:&["/opt/brave.com/brave-origin/brave"],supported:true},
+ Browser{id:"brave-origin",label:"Brave Origin",paths:&["/opt/brave.com/brave-origin/brave","/opt/brave-origin-bin/brave"],supported:true},
  Browser{id:"brave-origin-beta",label:"Brave Origin Beta",paths:&["/opt/brave.com/brave-origin-beta/brave"],supported:true},
  Browser{id:"brave-origin-nightly",label:"Brave Origin Nightly",paths:&["/opt/brave.com/brave-origin-nightly/brave"],supported:true},
  Browser{id:"edge",label:"Microsoft Edge",paths:&["/usr/bin/microsoft-edge-stable","/usr/bin/microsoft-edge"],supported:true},
@@ -206,11 +206,24 @@ mod tests {
    let key=format!("native:{id}:0");
    let (browser,index)=native_key(&key).unwrap();
    assert_eq!(index,Some(0));
-   assert_eq!(browser.paths,&[format!("/opt/brave.com/{id}/brave").as_str()]);
-   assert!(!known_key(&format!("native:{id}:1")));
+   assert_eq!(browser.paths[0],format!("/opt/brave.com/{id}/brave"));
+   assert_eq!(known_key(&format!("native:{id}:1")),id=="brave-origin");
    let installed=candidate(browser.paths[0]);
    assert_eq!(resolve_key(&key).ok(),installed.map(|path|Launch::Native{path,id}));
   }
+ }
+ #[test]
+ fn arch_brave_origin_uses_the_stable_identity_and_exact_path() {
+  let key="native:brave-origin:1";
+  let (browser,index)=native_key(key).unwrap();
+  assert_eq!(index,Some(1));
+  assert_eq!(browser.paths[1],"/opt/brave-origin-bin/brave");
+  assert!(!known_key("native:brave-origin:2"));
+  let arch=candidate(browser.paths[1]);
+  assert_eq!(resolve_key(key).ok(),arch.clone().map(|path|Launch::Native{path,id:"brave-origin"}));
+  let official=candidate(browser.paths[0]);
+  assert_eq!(picker_options().iter().any(|(_,k)|k==key),arch.is_some()&&arch!=official);
+  assert_eq!(executable(browser),official.or(arch));
  }
  #[test]
  fn selection_is_explicit_fixed_and_never_uses_the_bundle_or_a_foreign_command() {
