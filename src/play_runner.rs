@@ -34,6 +34,15 @@ fn game_logging(command: &mut Command, verbose: bool) {
     }
 }
 
+fn apply_game_xdg_config_home(command: &mut Command, shared: Option<&crate::play_context::Shared>) {
+    match shared {
+        Some(plan) => plan.apply_xdg_config_home(command),
+        None => {
+            command.env_remove("XDG_CONFIG_HOME");
+        }
+    }
+}
+
 fn unsafe_context() -> io::Error {
     io::Error::other("Invalid private Proton session context")
 }
@@ -193,6 +202,7 @@ impl Runner {
             command
         };
         self.environment(&mut command)?;
+        apply_game_xdg_config_home(&mut command, self.shared.as_ref());
         let verbose = self.shared.as_ref().map_or_else(
             || std::env::var_os(ISOLATED_VERBOSE_ENV).as_deref() == Some(OsStr::new("1")),
             |plan| plan.verbose_logs,
@@ -441,5 +451,17 @@ mod tests {
         tools.environment.remove("UMU_USE_STEAM");
         tools.environment.insert("PROTON_BATTLEYE_RUNTIME".into(), String::new());
         assert_eq!(observe(&tools), mapped);
+    }
+    #[test]
+    fn isolated_game_launch_drops_inherited_sdk_xdg_config_home() {
+        let mut command = Command::new("/bin/sh");
+        command
+            .env_clear()
+            .env("XDG_CONFIG_HOME", "/private/sdk/config")
+            .args(["-c", "printf '%s' \"${XDG_CONFIG_HOME-__UNSET__}\""]);
+        apply_game_xdg_config_home(&mut command, None);
+        let output = command.output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"__UNSET__");
     }
 }

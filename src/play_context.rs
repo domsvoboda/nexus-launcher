@@ -27,6 +27,7 @@ pub(crate) struct Shared {
     pub locale: Option<crate::game_locale::Captured>,
     pub verbose_logs: bool,
     pub shader_limit: crate::shader_cache::Limit,
+    pub(crate) xdg_config_home: Option<String>,
 }
 fn digest(path: &Path, owner: u32) -> io::Result<String> {
     let mut file = OpenOptions::new()
@@ -95,6 +96,18 @@ pub(crate) fn validate_home(home: &Path) -> io::Result<()> {
     let info = fs::symlink_metadata(home)?;
     crate::core::check_game_data_container(home, &info, owner)
 }
+fn valid_xdg_config_home(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 4096
+        && !value.chars().any(char::is_control)
+        && Path::new(value).is_absolute()
+}
+fn desktop_xdg_config_home(value: Option<std::ffi::OsString>) -> Option<String> {
+    value
+        .and_then(|value| value.into_string().ok())
+        .filter(|value| valid_xdg_config_home(value))
+}
+
 impl Shared {
     /// Called only AFTER full runtime verification and the prefix lease. Keep
     /// HOME exactly as the original desktop used it, including a legitimate
@@ -124,6 +137,7 @@ impl Shared {
             locale: None,
             verbose_logs: false,
             shader_limit: Default::default(),
+            xdg_config_home: desktop_xdg_config_home(std::env::var_os("XDG_CONFIG_HOME")),
         })
     }
     pub fn verify(&self) -> io::Result<()> {
@@ -131,6 +145,7 @@ impl Shared {
         if self.schema != 1
             || self.wine_overrides.len() > 1024
             || self.wine_overrides.chars().any(char::is_control)
+            || self.xdg_config_home.as_deref().is_some_and(|value| !valid_xdg_config_home(value))
         {
             return Err(bad());
         }
@@ -161,7 +176,7 @@ impl Shared {
         let owner = fs::metadata("/proc/self")?.uid();
         let parent = path.parent().ok_or_else(bad)?;
         private_parent(parent, owner)?;
-        let data=serde_json::to_vec(&json!({"schema":self.schema,"root":self.root,"compat":self.compat,"home":self.home,"proton":self.proton,"wineserver":self.wineserver,"hostLibraries":self.host_libraries,"wineOverrides":self.wine_overrides,"steam":self.steam.as_ref().map(|s|s.value()),"tools":self.tools.as_ref().map(|t|t.value()),"locale":self.locale.as_ref().map(|l|l.value()),"verboseLogs":self.verbose_logs,"shaderCacheLimitGiB":self.shader_limit.gib()})).map_err(|_|bad())?;
+        let data=serde_json::to_vec(&json!({"schema":self.schema,"root":self.root,"compat":self.compat,"home":self.home,"proton":self.proton,"wineserver":self.wineserver,"hostLibraries":self.host_libraries,"wineOverrides":self.wine_overrides,"steam":self.steam.as_ref().map(|s|s.value()),"tools":self.tools.as_ref().map(|t|t.value()),"locale":self.locale.as_ref().map(|l|l.value()),"verboseLogs":self.verbose_logs,"shaderCacheLimitGiB":self.shader_limit.gib(),"xdgConfigHome":self.xdg_config_home.as_deref()})).map_err(|_|bad())?;
         if data.len() > 524288 {
             return Err(bad());
         }
@@ -199,7 +214,7 @@ impl Shared {
         let object = value
             .as_object()
             .filter(|o| {
-                matches!(o.len(), 8..=13)
+                matches!(o.len(), 8..=14)
                     && o.keys().all(|k| {
                         matches!(
                             k.as_str(),
@@ -216,6 +231,7 @@ impl Shared {
                                 | "locale"
                                 | "verboseLogs"
                                 | "shaderCacheLimitGiB"
+                                | "xdgConfigHome"
                         )
                     })
             })
@@ -261,6 +277,11 @@ impl Shared {
             } else {
                 Some(crate::game_locale::Captured::from_value(&value["locale"])?)
             },
+            xdg_config_home: if value["xdgConfigHome"].is_null() {
+                None
+            } else {
+                Some(text("xdgConfigHome", 4096)?)
+            },
         };
         context.verify()?;
         Ok(context)
@@ -287,6 +308,18 @@ impl Shared {
             command.env("PROTON_FORCE_LARGE_ADDRESS_AWARE", "0");
         }
         Ok(())
+    }
+    /// Apply the captured desktop XDG_CONFIG_HOME to the game launch command
+    /// only, never to shared helper commands such as wineserver, registry or Stop.
+    pub(crate) fn apply_xdg_config_home(&self, command: &mut Command) {
+        match self.xdg_config_home.as_deref() {
+            Some(value) if valid_xdg_config_home(value) => {
+                command.env("XDG_CONFIG_HOME", value);
+            }
+            _ => {
+                command.env_remove("XDG_CONFIG_HOME");
+            }
+        }
     }
 }
 #[cfg(test)]
@@ -386,6 +419,111 @@ mod tests {
         assert!(!Shared::read(&file).unwrap().verbose_logs);
         fs::write(runtime.join("proton"), b"different runner").unwrap();
         assert!(saved.verify().is_err());
+    }
+    #[test]
+    fn xdg_config_home_requires_absolute_path_and_round_trips_privately() {
+        assert_eq!(desktop_xdg_config_home(None), None);
+        assert_eq!(desktop_xdg_config_home(Some("".into())), None);
+        assert_eq!(desktop_xdg_config_home(Some("bad\npath".into())), None);
+        assert_eq!(desktop_xdg_config_home(Some("relative/config".into())), None);
+        assert_eq!(desktop_xdg_config_home(Some("./config".into())), None);
+        assert_eq!(desktop_xdg_config_home(Some("~/config".into())), None);
+        assert_eq!(desktop_xdg_config_home(Some("/desktop/config".into())), Some("/desktop/config".into()));
+
+        let profiles = crate::core::profiles_root();
+        match fs::DirBuilder::new().recursive(true).mode(0o700).create(&profiles) {
+            Ok(()) => (),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(error) => panic!("create private test profiles root: {error}"),
+        }
+        let private = tempfile::Builder::new()
+            .prefix("xdg-plan-")
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(profiles)
+            .unwrap();
+        let base = private.path();
+        let home = base.join("desktop");
+        let compat = base.join("compat");
+        let runtime = base.join("runtime");
+        for path in [&home, &compat, &runtime, &base.join("service/runner")] {
+            fs::DirBuilder::new().recursive(true).mode(0o700).create(path).unwrap();
+        }
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(runtime.join("files/bin")).unwrap();
+        for path in [runtime.join("proton"), runtime.join("files/bin/wineserver")] {
+            fs::write(&path, b"inert fixture").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut context = Shared::capture(&runtime, &compat, &home, false, "dxgi=n".into()).unwrap();
+        context.xdg_config_home = Some("/desktop/config".into());
+        context.verify().unwrap();
+        context.xdg_config_home = Some("relative/config".into());
+        assert!(context.verify().is_err());
+        context.xdg_config_home = Some("/desktop/config".into());
+        let file = base.join("service/runner/context.json");
+        context.write(&file).unwrap();
+        assert_eq!(fs::symlink_metadata(&file).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(Shared::read(&file).unwrap().xdg_config_home.as_deref(), Some("/desktop/config"));
+        let original = fs::read(&file).unwrap();
+        for bad in [json!("bad\npath"), json!("relative/config"), json!(4096)] {
+            let mut raw: serde_json::Value = serde_json::from_slice(&original).unwrap();
+            raw["xdgConfigHome"] = bad;
+            fs::write(&file, serde_json::to_vec(&raw).unwrap()).unwrap();
+            assert!(Shared::read(&file).is_err());
+        }
+    }
+    #[test]
+    fn generic_environment_is_unchanged_and_launch_xdg_is_restored_or_cleared() {
+        let private = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let home = private.path().join("desktop");
+        let compat = private.path().join("compat");
+        let runtime = private.path().join("runtime");
+        for path in [&home, &compat, &runtime] {
+            fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+        }
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(runtime.join("files/bin")).unwrap();
+        for path in [runtime.join("proton"), runtime.join("files/bin/wineserver")] {
+            fs::write(&path, b"inert fixture").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut context = Shared::capture(&runtime, &compat, &home, false, "dxgi=n".into()).unwrap();
+        let read = |context: &Shared, apply_xdg: bool, with_override: bool| -> String {
+            let mut command = std::process::Command::new("/bin/sh");
+            command.env_clear()
+                .env("XDG_CONFIG_HOME", "/private/sdk/config")
+                .args(["-c", "printf '%s' \"${XDG_CONFIG_HOME-__UNSET__}\""]);
+            context.environment(&mut command).unwrap();
+            if apply_xdg {
+                context.apply_xdg_config_home(&mut command);
+            }
+            if with_override {
+                context.tools.as_ref().unwrap().apply_environment(&mut command);
+            }
+            String::from_utf8(command.output().unwrap().stdout).unwrap()
+        };
+        context.xdg_config_home = None;
+        // Generic helper environment (wineserver, registry, Stop) keeps existing behavior.
+        assert_eq!(read(&context, false, false), "/private/sdk/config");
+        // Launch-only application removes the inherited SDK value when desktop XDG was unset.
+        assert_eq!(read(&context, true, false), "__UNSET__");
+        // An explicit absolute desktop path is restored.
+        context.xdg_config_home = Some("/desktop/config".into());
+        assert_eq!(read(&context, false, false), "/private/sdk/config");
+        assert_eq!(read(&context, true, false), "/desktop/config");
+        // A defensively invalid relative value is ignored rather than inherited.
+        context.xdg_config_home = Some("relative/config".into());
+        assert_eq!(read(&context, true, false), "__UNSET__");
+        // Per-game launch options still win after the launch XDG application.
+        context.xdg_config_home = Some("/desktop/config".into());
+        context.tools = Some(
+            crate::game_tools::Options::parse(&json!({"launchOptions":"XDG_CONFIG_HOME=/game/config %command%"}))
+                .unwrap()
+                .capture(&home, false)
+                .unwrap(),
+        );
+        assert_eq!(read(&context, true, true), "/game/config");
     }
 }
 pub(crate) fn create_runner_directory(profile: &Path) -> io::Result<tempfile::TempDir> {
