@@ -2469,7 +2469,7 @@ fn compiled_home_shows_three_played_games_and_account_opens_expanded_profile() {
         if let Some(ui)=weak.upgrade(){state.borrow_mut().intent(&ui,&wire,"fixture",&crate::domain::connection::Connection::Ready,&action,&target,&value);}
     });
     let game=|id:&str,played:Option<&str>|json!({"id":id,"title":id,"lastPlayed":played,"path":"/inert","installState":"ready"});
-    let snapshot=|games:Vec<serde_json::Value>|json!({"settings":{"firstRunCompleted":true},"games":games,"auth":{"stored":true,"player":"fixture-xbox","playerGamertag":"Fixture Profile"}});
+    let snapshot=|games:Vec<serde_json::Value>|json!({"settings":{"firstRunCompleted":true,"interfaceLanguage":"en"},"games":games,"auth":{"stored":true,"player":"fixture-xbox","playerGamertag":"Fixture Profile"}});
     let visual=std::env::var_os("NEXUS_RECENT_ART_CAPTURE");
     let mut last=game("last",Some("2026-11-24T08:00:00Z"));
     let (second_name, third_name) = ("Age of Empires II: Definitive Edition", "Sniper Ghost Warrior Contracts 2");
@@ -2566,13 +2566,28 @@ fn compiled_home_shows_three_played_games_and_account_opens_expanded_profile() {
     let retry=requests.try_iter().map(|raw|serde_json::from_slice::<serde_json::Value>(&raw[4..]).unwrap())
         .find(|m|m["method"]=="xbox-social-people" && m["args"]==json!(["games","me"])).unwrap();
     ctrl.borrow_mut().response(&ui,&fixture_wire,retry["id"].as_str().unwrap(),true,&json!({"truncated":true,"items":[
-        {"titleId":"30","name":"Xbox Game","lastPlayed":"2026-11-22T12:00:00Z","achievementsUnlocked":0,"achievementsTotal":56,"currentGamerscore":0,"totalGamerscore":1000},
+        {"titleId":"30","name":"Xbox Game","lastPlayed":"2026-11-22T12:00:00Z","achievementsUnlocked":0,"achievementsTotal":164,"currentGamerscore":0,"totalGamerscore":1000},
+        {"titleId":"31","name":"Partial progress","achievementsUnlocked":24,"currentGamerscore":125},
         {"titleId":"32","name":"No progress totals","achievementsUnlocked":0,"achievementsTotal":0}]}),None);frame();
-    assert!(ui.get_social_profile_games_status().contains("first 2"));
-    let model=ui.get_social_profile_games();assert!(model.row_data(0).unwrap().detail.contains("0 / 56 achievements"));
+    assert!(ui.get_social_profile_games_status().contains("first 3"));
+    let model=ui.get_social_profile_games();assert!(model.row_data(0).unwrap().detail.contains("0 / 164 achievements"));
     assert!(model.row_data(0).unwrap().detail.contains("0 / 1000 Gamerscore"));
-    assert!(model.row_data(1).unwrap().detail.is_empty());
+    assert_eq!(model.row_data(1).unwrap().detail, "24 achievements unlocked\n125 Gamerscore");
+    assert!(model.row_data(2).unwrap().detail.is_empty());
     assert!(ctrl.borrow().registry.rect(9447).is_none());
+
+    other["settings"]["interfaceLanguage"] = json!("pl-PL");
+    ctrl.borrow_mut().apply_snapshot(&ui, &other);
+    frame();
+    assert_eq!(ui.get_search_label(), "Przeszukaj wszystkie gry");
+    assert_eq!(ui.get_settings_shader_range_hint(), "Limit cache shaderów musi mieścić się między 0,25 a 1024 GiB, w krokach po 0,25 GiB.");
+    let counts = ui.get_social_profile_counts();
+    assert_eq!(counts.row_data(1).unwrap().label, "Obserwujący");
+    assert_eq!(counts.row_data(2).unwrap().label, "Obserwowani");
+    let model = ui.get_social_profile_games();
+    assert!(model.row_data(0).unwrap().detail.ends_with("Osiągnięcia: 0 / 164\n0 / 1000 Gamerscore"));
+    assert_eq!(model.row_data(1).unwrap().detail, "Odblokowane osiągnięcia: 24\n125 Gamerscore");
+    assert!(model.row_data(2).unwrap().detail.is_empty());
     let mut other_store=other.clone();other_store["auth"]["username"]=json!("another-store-same-player");
     ctrl.borrow_mut().apply_snapshot(&ui,&other_store);frame();
     assert_eq!(ui.get_social_profile_counts().row_count(),0);
@@ -5800,6 +5815,121 @@ fn native_followup_search_and_overlay_labels_reach_scene() {
             ui.get_search_label().as_str(),
             lang.t("native.search_all_games_7d7f39460b").as_str(),
             "{language}"
+        );
+    }
+}
+
+#[test]
+fn compiled_queue_localizes_status_phase_and_preview_without_touching_data() {
+    use serde_json::json;
+    use slint::Model;
+
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform {
+        window: window.clone(),
+        clock: clock.clone(),
+    }))
+    .unwrap();
+    let ui = crate::generated::App::new().unwrap();
+    window.set_size(PhysicalSize::new(1280, 800));
+    ui.show().unwrap();
+    let mut pixels = vec![Rgb8Pixel::default(); 1280 * 800];
+    let mut c = Controller::new(crate::i18n::Lang::new("en"));
+    c.page = "downloads".into();
+    c.implemented
+        .extend(["start-install", "pause-download", "resume-download"].map(str::to_owned));
+    for lang in ["en", "pl-PL", "en"] {
+        let local = |en: &'static str, pl: &'static str| if lang == "pl-PL" { pl } else { en };
+        let state = json!({
+            "settings":{"interfaceLanguage":lang,"firstRunCompleted":true},
+            "downloads":[
+                {"id":"pending","title":"Failed","productId":"Queued","destination":"/fixture/Paused","status":"queued","phase":"Preparing installation…"},
+                {"id":"waiting","status":"queued"},
+                {"id":"live","status":"running","phase":"downloading","canPause":true,"title":"Interrupted"},
+                {"id":"pause","status":"paused","phase":"downloading","canPause":true},
+                {"id":"recover","status":"paused","recovered":true,"canResumeRecovered":true,"phase":"Paused. Resume to start this waiting installation."},
+                {"id":"failure","status":"failed","phase":"failed"},
+                {"id":"cancel","status":"cancelled","phase":"downloading","progress":42},
+                {"id":"before","status":"cancelled","phase":"Cancelled before downloading. No files were changed."},
+                {"id":"done","status":"completed"}
+            ]
+        });
+        c.apply_snapshot(&ui, &state);
+        clock.set(clock.get() + Duration::from_millis(80));
+        slint::platform::update_timers_and_animations();
+        window.request_redraw();
+        assert!(window.draw_if_needed(|r| {
+            r.render(&mut pixels, 1280);
+        }));
+        let rows = ui.get_queue_rows();
+        let row = |id: &str| rows.iter().find(|r| r.id == id).unwrap();
+        let queued = local("Queued", "W kolejce");
+        assert_eq!(row("pending").heading, "Failed");
+        assert_eq!(row("pending").detail, "Queued · /fixture/Paused");
+        assert_eq!(row("pending").percent, queued);
+        assert_eq!(row("pending").state, "queued");
+        assert_eq!(
+            row("pending").status,
+            local("Preparing installation…", "Przygotowywanie instalacji…")
+        );
+        assert_eq!(row("waiting").status, queued);
+        assert_eq!(
+            row("live").status,
+            local(
+                "Downloading and extracting game files",
+                "Pobieranie i rozpakowywanie plików gry"
+            )
+        );
+        assert_eq!(
+            row("live").pause_label,
+            local("Pause download", "Wstrzymaj pobieranie")
+        );
+        assert_eq!(
+            row("pause").pause_label,
+            local("Resume download", "Wznów pobieranie")
+        );
+        assert_eq!(row("pause").percent, local("Paused", "Wstrzymano"));
+        assert_eq!(row("recover").percent, local("Interrupted", "Przerwano"));
+        assert_eq!(
+            row("recover").status,
+            local(
+                "Paused. Resume to start this waiting installation.",
+                "Wstrzymano. Wznów, aby rozpocząć oczekującą instalację."
+            )
+        );
+        assert_eq!(row("failure").percent, local("Failed", "Niepowodzenie"));
+        assert_eq!(row("failure").status, row("failure").percent);
+        assert_eq!(row("cancel").status, local("Cancelled", "Anulowano"));
+        assert_eq!(row("cancel").percent, "42%");
+        assert_eq!(row("before").percent, row("cancel").status);
+        assert_eq!(
+            row("before").status,
+            local(
+                "Cancelled before downloading. No files were changed.",
+                "Anulowano przed rozpoczęciem pobierania. Nie zmieniono żadnych plików."
+            )
+        );
+        assert_eq!(row("done").percent, "100%");
+        assert_eq!(row("done").state, "complete");
+        assert_eq!(
+            row("done").status,
+            local("Installation complete", "Instalacja zakończona")
+        );
+        assert_eq!(
+            ui.get_queue_title(),
+            local("Downloading (1/5)", "Pobieranie (1/5)")
+        );
+        assert_eq!(ui.get_queue_detail(), "Interrupted");
+        let preview = ui
+            .get_queue_preview_rows()
+            .iter()
+            .find(|r| r.title == "Failed")
+            .unwrap();
+        assert_eq!(preview.marker, queued);
+        assert_eq!(
+            preview.detail,
+            local("Waiting to start", "Oczekiwanie na rozpoczęcie")
         );
     }
 }

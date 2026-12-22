@@ -170,6 +170,10 @@ fn supported_language(language: &str) -> &str {
     }
 }
 
+fn toolkit_language(language: &str) -> String {
+    supported_language(language).replace('-', "_")
+}
+
 struct PickerText {
     title: String,
     prompt: String,
@@ -222,6 +226,7 @@ pub(crate) fn entry() -> i32 {
                 .arg0(KDIALOG)
                 .env_remove(PICKER_MODE)
                 .env_remove(PICKER_LANGUAGE)
+                .env("LANGUAGE", toolkit_language(&language))
                 .args(kde_args(&rows, &text))
                 .exec();
         }
@@ -254,7 +259,15 @@ fn kde_args<'a>(rows: &'a [(String, String)], text: &'a PickerText) -> Vec<&'a s
             text.empty.as_str(),
         ]);
     } else {
-        args.extend(["--menu", text.prompt.as_str(), "--"]);
+        args.extend([
+            "--ok-label",
+            text.select.as_str(),
+            "--cancel-label",
+            text.cancel.as_str(),
+            "--menu",
+            text.prompt.as_str(),
+            "--",
+        ]);
         for (label, id) in rows {
             args.extend([id.as_str(), label.as_str()]);
         }
@@ -322,21 +335,16 @@ fn decode_gtk(raw: &[u8]) -> Result<Option<String>, &'static str> {
 
 // GTK is optional and dynamically loaded from the installed system. Keeping it
 // in a separate process avoids mixing GTK and Slint event loops or bundling GTK.
-fn button_text(value: &str, english: &str) -> Result<CString, ()> {
-    let label = if value == english {
-        format!("_{english}")
-    } else {
-        value.replace('_', "__")
-    };
-    CString::new(label).map_err(|_| ())
+fn button_text(value: &str) -> Result<CString, ()> {
+    CString::new(format!("_{}", value.replace('_', "__"))).map_err(|_| ())
 }
 
 unsafe fn native(text: &PickerText) -> Result<Option<String>, ()> {
     let title_text = CString::new(text.title.as_str()).map_err(|_| ())?;
     let prompt_text = CString::new(text.prompt.as_str()).map_err(|_| ())?;
     let empty_text = CString::new(text.empty.as_str()).map_err(|_| ())?;
-    let cancel_text = button_text(&text.cancel, "Cancel")?;
-    let select_text = button_text(&text.select, "Select")?;
+    let cancel_text = button_text(&text.cancel)?;
+    let select_text = button_text(&text.select)?;
     // GTK registers GLib types/callbacks: retain it until this helper exits.
     let lib =
         std::mem::ManuallyDrop::new(libloading::Library::new("libgtk-3.so.0").map_err(|_| ())?);
@@ -548,6 +556,10 @@ mod tests {
             [
                 "--title",
                 "Wybierz przeglądarkę",
+                "--ok-label",
+                "Wybierz",
+                "--cancel-label",
+                "Anuluj",
                 "--menu",
                 "Wybierz zainstalowaną przeglądarkę.",
                 "--",
@@ -568,21 +580,21 @@ mod tests {
     }
 
     #[test]
-    fn gtk_button_text_preserves_unicode_and_english_mnemonics() {
-        for (value, english, expected) in [
-            ("Cancel", "Cancel", "_Cancel"),
-            ("Select", "Select", "_Select"),
-            ("Anuluj", "Cancel", "Anuluj"),
-            ("Wybierz", "Select", "Wybierz"),
-            ("選択", "Select", "選択"),
-            ("Zrušit", "Cancel", "Zrušit"),
-            ("A_B", "Select", "A__B"),
+    fn gtk_button_text_preserves_unicode_and_mnemonics() {
+        for (value, expected) in [
+            ("Cancel", "_Cancel"),
+            ("Select", "_Select"),
+            ("Anuluj", "_Anuluj"),
+            ("Wybierz", "_Wybierz"),
+            ("選択", "_選択"),
+            ("Zrušit", "_Zrušit"),
+            ("A_B", "_A__B"),
         ] {
-            let actual = button_text(value, english).unwrap();
+            let actual = button_text(value).unwrap();
             assert_eq!(actual.to_str().unwrap(), expected);
         }
 
-        assert!(button_text("Invalid\0label", "Select").is_err());
+        assert!(button_text("Invalid\0label").is_err());
     }
 
     #[test]
@@ -606,6 +618,10 @@ mod tests {
             [
                 "--title",
                 "Choose sign-in browser",
+                "--ok-label",
+                "Select",
+                "--cancel-label",
+                "Cancel",
                 "--menu",
                 "Choose an installed sign-in browser.",
                 "--",
@@ -616,6 +632,39 @@ mod tests {
             ]
         );
         assert_eq!(kde_args(&[], &PickerText::new("en"))[2], "--sorry");
+    }
+
+    #[test]
+    fn localized_kde_buttons_use_translated_labels() {
+        let text = PickerText::new("pl-PL");
+        let rows = [("Firefox".into(), "snap:firefox".into())];
+
+        assert_eq!(
+            kde_args(&rows, &text),
+            [
+                "--title",
+                "Wybierz przeglądarkę do logowania",
+                "--ok-label",
+                "Wybierz",
+                "--cancel-label",
+                "Anuluj",
+                "--menu",
+                "Wybierz zainstalowaną przeglądarkę do logowania.",
+                "--",
+                "snap:firefox",
+                "Firefox"
+            ]
+        );
+    }
+
+    #[test]
+    fn toolkit_language_is_bounded_and_uses_kde_locale_syntax() {
+        assert_eq!(toolkit_language("pl-PL"), "pl_PL");
+        assert_eq!(toolkit_language("zh-Hant"), "zh_Hant");
+        assert_eq!(toolkit_language("cs"), "cs");
+        for invalid in ["", "system", "xx-YY", "pl", "PL-pl", "en\n", "../../evil"] {
+            assert_eq!(toolkit_language(invalid), "en");
+        }
     }
 
     #[test]

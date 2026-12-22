@@ -111,6 +111,9 @@ fn catalogs() -> &'static Catalogs {
             ("The backend returned an unreadable offline-permission status", "message.the_backend_returned_an_unreadable_offline_permission_6d5b666"),
             ("Xbox returned a different Party", "social.party_error_4d6ef52c17"),
             ("Wait for the current component update to finish", "message.wait_for_the_current_component_update_to_finish_c85dbe0535"),
+            ("The private launcher profile is busy.", "message.the_private_launcher_profile_is_busy_99af9c03e3"),
+            ("The saved install queue could not be opened.", "message.the_saved_install_queue_could_not_be_opened_8d1d5e260a"),
+            ("This game is already in the install queue.", "message.this_game_is_already_in_the_install_queue_4c4e44a0a0"),
             ("The native backend could not be verified", "message.the_native_backend_could_not_be_verified_4d097f9618"),
             ("Native Party audio could not start", "message.native_party_audio_could_not_start_94aa43f362"),
             ("The desktop display is unavailable", "message.the_desktop_display_is_unavailable_43bcfa9bd3"),
@@ -242,11 +245,31 @@ pub fn t(language: &str, key: &str, values: &[(&str, &str)]) -> String {
     interpolate(text, values)
 }
 
-fn interpolate(mut text: String, values: &[(&str, &str)]) -> String {
-    for (name, value) in values {
-        text = text.replace(&format!("{{{{{name}}}}}"), value);
+fn interpolate(text: String, values: &[(&str, &str)]) -> String {
+    if values.is_empty() {
+        return text;
     }
-    text
+    // Insert values once. A parameter can itself contain a literal "{{name}}".
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    while let Some((before, after_open)) = rest.split_once("{{") {
+        out.push_str(before);
+        let Some((name, after_close)) = after_open.split_once("}}") else {
+            out.push_str("{{");
+            rest = after_open;
+            break;
+        };
+        if let Some((_, value)) = values.iter().find(|(candidate, _)| *candidate == name) {
+            out.push_str(value);
+        } else {
+            out.push_str("{{");
+            out.push_str(name);
+            out.push_str("}}");
+        }
+        rest = after_close;
+    }
+    out.push_str(rest);
+    out
 }
 
 fn cardinal_suffix(language: &str, count: u64) -> Option<&'static str> {
@@ -281,6 +304,10 @@ fn cardinal_text<'a>(
 /// Localizes a launcher-owned English message over IPC. Game titles, chat
 /// text, log lines and protocol values never pass through here.
 pub fn message(language: &str, text: &str) -> String {
+    message_matching(language, text, |_| true)
+}
+
+fn message_matching(language: &str, text: &str, allow_template: impl Fn(&str) -> bool) -> String {
     if text.is_empty() || text.len() > 12_000 || text.contains('\n') || text.contains('\r') {
         return text.to_string();
     }
@@ -290,6 +317,7 @@ pub fn message(language: &str, text: &str) -> String {
         return t(language, key, &[]);
     }
     for (key, names, pattern) in &catalogs.messages.templates {
+        if !allow_template(key) { continue; }
         if let Some(values) = capture(pattern, text) {
             if values.len() != names.len() {
                 continue;
@@ -337,6 +365,33 @@ impl Lang {
         &self.language
     }
 
+    /// Calendar dates (e.g. release dates) must not be shifted to local time.
+    pub(crate) fn release_date(&self, date: chrono::NaiveDate) -> String {
+        let pattern = match self.language.as_str() {
+            "pl-PL" => "%d.%m.%Y",
+            "cs" => "%-d. %-m. %Y",
+            _ => "%b %-d, %Y",
+        };
+        date.format(pattern).to_string()
+    }
+
+    /// Conversation timestamps represent an instant, unlike a release date.
+    pub(crate) fn chat_timestamp(&self, raw: &str, today: chrono::NaiveDate) -> String {
+        use chrono::Datelike;
+        let Ok(value) = chrono::DateTime::parse_from_rfc3339(raw) else { return String::new() };
+        let local = value.with_timezone(&chrono::Local);
+        let language = self.language.split('-').next().unwrap_or_default();
+        let pattern = match (local.date_naive() == today, local.year() == today.year(), language) {
+            (true, _, _) => "%H:%M",
+            (false, _, "pl") => "%d.%m.%Y %H:%M",
+            (false, true, "cs") => "%-d. %-m. %H:%M",
+            (false, true, _) => "%b %-d, %H:%M",
+            (false, false, "cs") => "%-d. %-m. %Y %H:%M",
+            (false, false, _) => "%b %-d, %Y %H:%M",
+        };
+        local.format(pattern).to_string()
+    }
+
     /// `ui(key)`.
     pub fn t(&self, key: &str) -> String {
         t(&self.language, key, &[])
@@ -363,6 +418,20 @@ impl Lang {
         )
     }
 
+    /// Localize known download messages without treating an opaque error or
+    /// filename as a generic suffix-only UI template.
+    pub(crate) fn download_error(&self, value: &str) -> String {
+        let known = |text| message_matching(&self.language, text, |key| {
+            catalogs().by_language["en"].get(key).is_some_and(|source| !source.starts_with("{{"))
+        });
+        if let Some(cause) = value.strip_suffix(". Existing game, prefix, saves and partial content were kept.") {
+            let translated = known(cause);
+            let displayed = if translated != cause { translated.strip_suffix('.').unwrap_or(&translated) } else { cause };
+            return self.t_values("downloads.content_kept", &[("error", displayed)]);
+        }
+        known(value)
+    }
+
     /// `uiText(value)` for launcher-owned English messages over IPC.
     pub fn text(&self, value: &str) -> String {
         message(&self.language, value)
@@ -372,6 +441,25 @@ impl Lang {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_errors_preserve_opaque_causes_and_actual_recovery_location() {
+        let en = Lang::new("en");
+        let pl = Lang::new("pl-PL");
+        let raw = "/fixture/Łódź — Queued artwork";
+        assert_eq!(pl.download_error(raw), raw);
+        let wrapped = format!("{raw}. Existing game, prefix, saves and partial content were kept.");
+        assert_eq!(en.download_error(&wrapped), wrapped);
+        assert!(pl.download_error(&wrapped).contains(raw));
+        let original = format!("Deletion was incomplete. Remaining files are in the original folder. {raw}");
+        let moved = format!("Deletion was incomplete. Remaining files are in the .nexus-delete folder beside the installation. {raw}");
+        let kept = pl.download_error(&original);
+        let relocated = pl.download_error(&moved);
+        assert!(kept.ends_with(raw) && relocated.ends_with(raw));
+        assert!(!kept.contains(".nexus-delete") && relocated.contains(".nexus-delete"));
+        assert_ne!(kept, original);
+        assert_ne!(relocated, moved);
+    }
 
     #[test]
     fn native_followup_catalog_keys_resolve() {
@@ -543,6 +631,18 @@ mod tests {
         assert_eq!(t("fr", "ui.ready_5fa7aac", &[]), "Ready");
         let text = t("en", "ui.artwork_1bf7d06", &[("game", "Forza")]);
         assert!(text.contains("Forza"), "{text}");
+    }
+
+    #[test]
+    fn interpolation_never_replaces_tokens_inside_inserted_values() {
+        let key = "ui.action_unavailable_6342da9";
+        for values in [
+            [("game", "Łódź {{status}}"), ("status", "Paused")],
+            [("status", "Paused"), ("game", "Łódź {{status}}")],
+        ] {
+            assert_eq!(t("en", key, &values), "Łódź {{status}}, Paused. Action unavailable");
+        }
+        assert_eq!(t("en", key, &[("game", "Łódź")]), "Łódź, {{status}}. Action unavailable");
     }
 
     #[test]

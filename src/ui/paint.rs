@@ -53,7 +53,18 @@ fn card_row(
     }
 }
 
-fn title_case(status: &str) -> String {
+fn queue_status(t: &crate::i18n::Lang, status: &str) -> String {
+    match status {
+        "queued" => return t.t("ui.queued_661ff40"),
+        "running" => return t.t("downloads.running"),
+        "paused" => return t.t("ui.paused_e159b06"),
+        "failed" => return t.t("downloads.failed"),
+        "cancelled" => return t.t("downloads.cancelled"),
+        "interrupted" => return t.t("native.interrupted_132d124d6b"),
+        "complete" => return t.t("downloads.complete"),
+        _ => (),
+    }
+    // Keep the previous display fallback for unknown status identifiers.
     let mut chars = status.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
@@ -76,8 +87,7 @@ fn queue_cover(ctrl: &mut Controller, task: &snapshot::DownloadVm, games: &[Game
 
 fn preview_state(t: &crate::i18n::Lang, task: &snapshot::DownloadVm) -> String {
     match task.status.as_str() {
-        "queued" => t.t("ui.queued_661ff40"),
-        "paused" => t.t("ui.paused_e159b06"),
+        "queued" | "paused" => queue_status(t, &task.status),
         _ if task.cancelling => t.t("native.cancelling_20d55e8c33"),
         _ if matches!(task.phase.as_str(), "finalizing" | "complete") => t.t("native.installing_8749b1693f"),
         _ => t.t("ui.downloading_37b3455"),
@@ -135,6 +145,39 @@ fn paint_queue_preview(ctrl: &mut Controller, ui: &App, t: &crate::i18n::Lang, s
         ui.set_queue_head(QueuePreviewRow::default());
     }
     ui.set_queue_preview_rows(sync_model(ui.get_queue_preview_rows(), rows));
+}
+
+fn recent_game_detail(t: &crate::i18n::Lang, game: &GameVm) -> String {
+    let Some(time) = game.last_played.as_deref().and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok()) else {
+        return t.t(if game.ready() { "native.ready_to_play_0ed7e603e8" } else { "ui.in_your_library_b9da1b7" });
+    };
+    match (chrono::Utc::now() - time.with_timezone(&chrono::Utc)).num_days().max(0) {
+        0 => t.t("native.last_played_today_74355e1f7d"),
+        1 => t.t("ui.last_played_one_day_ago"),
+        days => t.t_values("native.last_played_d_ago_1d4e371267", &[("days", &days.to_string())]),
+    }
+}
+
+#[test]
+fn recent_game_detail_localizes_elapsed_days_and_missing_history() {
+    let pl = crate::i18n::Lang::new("pl-PL");
+    let en = crate::i18n::Lang::new("en");
+    let mut game = GameVm::from_json(&Json::from_value(&serde_json::json!({"id":"fixture"}))).unwrap();
+    assert_eq!(recent_game_detail(&pl, &game), "W Twojej bibliotece");
+    game.install_state = "ready".into();
+    game.last_played = Some("invalid".into());
+    assert_eq!(recent_game_detail(&pl, &game), "Gotowe do grania");
+    let now = chrono::Utc::now();
+    for (days, polish, english) in [
+        (-1, "Ostatnio grano dzisiaj", "Last played today"),
+        (0, "Ostatnio grano dzisiaj", "Last played today"),
+        (1, "Ostatnio grano: 1 dzień temu", "Last played 1d ago"),
+        (21, "Ostatnio grano: 21 dni temu", "Last played 21d ago"),
+    ] {
+        game.last_played = Some((now - chrono::Duration::days(days)).to_rfc3339());
+        assert_eq!(recent_game_detail(&pl, &game), polish);
+        assert_eq!(recent_game_detail(&en, &game), english);
+    }
 }
 
 pub fn paint(ctrl: &mut Controller, ui: &App) {
@@ -202,7 +245,7 @@ pub fn paint(ctrl: &mut Controller, ui: &App) {
         recents.push(RecentRow {
             id: game.id.clone().into(),
             title: game.title.clone().into(),
-            detail: game.last_played.as_deref().and_then(|value|chrono::DateTime::parse_from_rfc3339(value).ok()).map(|time|{let days=(chrono::Utc::now()-time.with_timezone(&chrono::Utc)).num_days().max(0);t.text(&if days==0{"Last played today".to_owned()}else{format!("Last played {days}d ago")})}).unwrap_or_else(||t.text(if game.ready(){"Ready to play"}else{"In your library"})).into(),
+            detail: recent_game_detail(&t, game).into(),
             art: image.clone().unwrap_or_default(),
             loaded: image.is_some(),
             focus_id: 1110 + index as i32,
@@ -258,7 +301,7 @@ pub fn paint(ctrl: &mut Controller, ui: &App) {
         results.push(RecentRow {
             id: game.id.clone().into(),
             title: game.title.clone().into(),
-            detail: game.last_played.as_deref().and_then(|value|chrono::DateTime::parse_from_rfc3339(value).ok()).map(|time|{let days=(chrono::Utc::now()-time.with_timezone(&chrono::Utc)).num_days().max(0);t.text(&if days==0{"Last played today".to_owned()}else{format!("Last played {days}d ago")})}).unwrap_or_else(||t.text(if game.ready(){"Ready to play"}else{"In your library"})).into(),
+            detail: recent_game_detail(&t, game).into(),
             art: image.clone().unwrap_or_default(),
             loaded: image.is_some(),
             focus_id: 14100 + index as i32,
@@ -629,9 +672,9 @@ fn paint_social(ctrl: &mut Controller, ui: &App) {
     ui.set_social_profile_avatar(profile_art.clone().unwrap_or_default());ui.set_social_profile_avatar_loaded(profile_art.is_some());
     let bio=profile.and_then(|p|p.text("bio")).unwrap_or("");
     let location=profile.and_then(|p|p.text("location")).unwrap_or("");
-    let counts=[("friends","Friends"),("followers","Followers"),("following","Following")].into_iter().filter_map(|(key,label)|{
+    let counts=[("friends","ui.friends_bd104d1"),("followers","social.followers"),("following","social.following")].into_iter().filter_map(|(key,label)|{
         let value=profile?.child("counts")?.number(key)?;
-        (value.is_finite() && value>=0.0 && value.fract()==0.0).then(||crate::generated::ProfileCount{label:t.text(label).into(),value:format!("{value:.0}").into()})
+        (value.is_finite() && value>=0.0 && value.fract()==0.0).then(||crate::generated::ProfileCount{label:t.t(label).into(),value:format!("{value:.0}").into()})
     }).collect::<Vec<_>>();
     let additional_details=!bio.is_empty() || !location.is_empty() || !counts.is_empty();
     ui.set_social_profile_bio(bio.into());
@@ -657,11 +700,17 @@ fn paint_social(ctrl: &mut Controller, ui: &App) {
             let pattern = match t.code().split('-').next() { Some("en") => "%-d %b %Y, %H:%M", Some("cs" | "sk" | "de") => "%-d. %-m. %Y, %H:%M", _ => "%-d/%-m/%Y, %H:%M" };
             detail.push(format!("{}: {}",t.t("ui.last_played_63abe4e"),last.with_timezone(&chrono::Local).format(pattern)));
         }
-        for (current, total, label, no_total) in [("achievementsUnlocked","achievementsTotal","achievements","achievements unlocked"),("currentGamerscore","totalGamerscore","Gamerscore","Gamerscore")] {
+        for (current, total, progress, no_total) in [
+            ("achievementsUnlocked", "achievementsTotal", "social.achievement_progress", "social.achievements_unlocked"),
+            ("currentGamerscore", "totalGamerscore", "social.gamerscore_progress", "social.gamerscore"),
+        ] {
             let Some(count)=game.number(current).filter(|count|count.is_finite() && *count>=0.0 && count.fract()==0.0) else {continue;};
             let max=game.number(total).filter(|max|*max>0.0 && *max>=count && max.fract()==0.0);
-            if let Some(max)=max {detail.push(format!("{count:.0} / {max:.0} {}",t.text(label)));}
-            else if count>0.0 {detail.push(format!("{count:.0} {}",t.text(no_total)));}
+            if let Some(max) = max {
+                detail.push(t.t_values(progress, &[("count", &format!("{count:.0}")), ("total", &format!("{max:.0}"))]));
+            } else if count > 0.0 {
+                detail.push(t.t_values(no_total, &[("count", &format!("{count:.0}"))]));
+            }
         }
         crate::generated::ProfileGame{title:game.string("name").into(),detail:detail.join("\n").into(),art:art.clone().unwrap_or_default(),loaded:art.is_some()}
     }).collect::<Vec<_>>()).unwrap_or_default();
@@ -901,41 +950,33 @@ pub(crate) fn party_actions(ctrl:&Controller, friend_name:impl Fn(&str)->Option<
     actions
 }
 
-fn chat_timestamp(raw: &str, today: chrono::NaiveDate, czech: bool) -> String {
-    use chrono::Datelike;
-    let Ok(value) = chrono::DateTime::parse_from_rfc3339(raw) else { return String::new() };
-    let local = value.with_timezone(&chrono::Local);
-    let format = match (local.date_naive() == today, local.year() == today.year(), czech) {
-        (true, _, _) => "%H:%M",
-        (false, true, true) => "%-d. %-m. %H:%M",
-        (false, true, false) => "%b %-d, %H:%M",
-        (false, false, true) => "%-d. %-m. %Y %H:%M",
-        (false, false, false) => "%b %-d, %Y %H:%M",
-    };
-    local.format(format).to_string()
-}
-
 #[test]
 fn chat_timestamp_uses_local_time_and_keeps_dates_for_older_messages() {
     let raw = "2026-11-30T21:15:00Z";
     let local = chrono::DateTime::parse_from_rfc3339(raw).unwrap().with_timezone(&chrono::Local);
     let day = local.date_naive();
-    assert_eq!(chat_timestamp(raw, day, true), local.format("%H:%M").to_string());
-    assert_eq!(chat_timestamp(raw, day.pred_opt().unwrap(), true), local.format("%-d. %-m. %H:%M").to_string());
-    assert_eq!(chat_timestamp(raw, day.pred_opt().unwrap(), false), local.format("%b %-d, %H:%M").to_string());
-    assert!(chat_timestamp("bad input", day, false).is_empty());
+    let cs = crate::i18n::Lang::new("cs");
+    let en = crate::i18n::Lang::new("en");
+    let pl = crate::i18n::Lang::new("pl-PL");
+    assert_eq!(cs.chat_timestamp(raw, day), local.format("%H:%M").to_string());
+    assert_eq!(cs.chat_timestamp(raw, day.pred_opt().unwrap()), local.format("%-d. %-m. %H:%M").to_string());
+    assert_eq!(en.chat_timestamp(raw, day.pred_opt().unwrap()), local.format("%b %-d, %H:%M").to_string());
+    assert_eq!(pl.chat_timestamp(raw, day), local.format("%H:%M").to_string());
+    for other in [day.pred_opt().unwrap(), day - chrono::Days::new(366)] {
+        assert_eq!(pl.chat_timestamp(raw, other), local.format("%d.%m.%Y %H:%M").to_string());
+    }
+    assert!(pl.chat_timestamp("bad input", day).is_empty());
 }
 
 pub(crate) fn chat_messages(conversation: Option<&Json>, pending: Option<(&str,&str)>, lang: &crate::i18n::Lang) -> slint::ModelRc<crate::generated::SocialMessage> {
     let today = chrono::Local::now().date_naive();
-    let czech = lang.code().split('-').next() == Some("cs");
     let mut messages = Vec::new();
     if let Some(conversation) = conversation {
         for message in conversation.items("").iter() {
             messages.push(crate::generated::SocialMessage {
                 id: message.text("id").unwrap_or("").into(),
                 text: message.text("text").unwrap_or("").into(),
-                time: message.text("timestamp").map(|raw| chat_timestamp(raw, today, czech)).unwrap_or_default().into(),
+                time: message.text("timestamp").map(|raw| lang.chat_timestamp(raw, today)).unwrap_or_default().into(),
                 mine: message.bool_or("mine", false),
                 filtered: message.bool_or("hidden", false),
             });
@@ -1074,6 +1115,25 @@ fn paint_wizard(ctrl: &mut Controller, ui: &App) {
     ui.set_wizard_start_enabled(ctrl.wizard_can_finish());
     ui.set_wizard_install_root(ctrl.settings.install_root.clone().into());
     ui.set_wizard_signin_hint(t.t("ui.signing_in_can_also_be_done_later_from_settings_7753fd0").into());
+}
+
+fn game_release_date(raw: &str) -> Option<chrono::NaiveDate> {
+    // Use the calendar day in the Store's offset, even near midnight.
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .map(|date| date.date_naive())
+        .or_else(|_| raw.parse::<chrono::NaiveDate>())
+        .ok()
+}
+
+#[test]
+fn game_release_date_preserves_store_day_and_rejects_invalid_input() {
+    let day = chrono::NaiveDate::from_ymd_opt(2026, 9, 29);
+    for raw in ["2026-09-29", "2026-09-29T00:01:00+14:00", "2026-09-29T23:59:00-11:00"] {
+        assert_eq!(game_release_date(raw), day);
+    }
+    for raw in ["", "invalid", "2026-02-29", "2026-09-29T25:00:00Z"] {
+        assert_eq!(game_release_date(raw), None);
+    }
 }
 
 /// Game detail (`GameDetails.tsx`). Values come only from the applied
@@ -1312,8 +1372,11 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
     };
     let unavailable = t.t("ui.unavailable_ca18449");
     fact(t.t("ui.publisher_2137854"), if publisher.is_empty() { unavailable.clone() } else { publisher.clone() });
-    let release=metadata.text("releaseDate").filter(|date|!date.is_empty()).map(|date|chrono::DateTime::parse_from_rfc3339(date).map(|d|d.format("%b %-d, %Y").to_string()).unwrap_or_else(|_|date.to_owned())).unwrap_or_else(||unavailable.clone());
-    fact(t.t("ui.release_date_bd84924"),release);
+    let release = metadata.text("releaseDate")
+        .and_then(game_release_date)
+        .map(|date| t.release_date(date))
+        .unwrap_or_else(|| unavailable.clone());
+    fact(t.t("ui.release_date_bd84924"), release);
     let categories: Vec<&str> = metadata.items("categories").iter().filter_map(Json::as_str).collect();
     fact(t.t("ui.categories_b8b1d89"), if categories.is_empty() { unavailable } else { categories.join(" · ") });
     if detail.metadata.is_some() { fact(t.t("ui.metadata_source_7be21e8"), t.t("ui.microsoft_store")); }
@@ -1618,9 +1681,14 @@ fn paint_queue(ctrl: &mut Controller, ui: &App) {
         let complete = task.status == "complete";
         let progress = if complete { Some(100.0) } else { task.progress };
         let detail = if task.destination.is_empty() {task.product_id.clone()}else{format!("{} · {}", task.product_id, task.destination)};
-        let mut phase = if let Some(error)=&task.error {t.text(error)} else if paused && !task.recovered {
-            t.t("ui.paused_e159b06")
+        let mut phase = if let Some(error)=&task.error {
+            t.download_error(error)
+        } else if paused && !task.recovered {
+            queue_status(&t, &task.status)
         } else { match task.phase.as_str() {
+            "Preparing installation…"=>format!("{}…", t.t("native.preparing_installation_4e05732bf9")),
+            "failed"=>queue_status(&t, "failed"),
+            "downloading" if task.status == "cancelled" => queue_status(&t, &task.status),
             "addon-waiting"=>t.t("native.waiting_to_install_6e22aa4f4b"),
             "addon-preparing"=>t.t("native.preparing_add_on_installation_77b8fbcaaa"),
             "addon-not-started"=>t.t("native.add_on_not_started_select_resume_to_instal_2fd3866d88"),
@@ -1641,7 +1709,7 @@ fn paint_queue(ctrl: &mut Controller, ui: &App) {
                 t.t("message.installation_complete_2cee7aa")
             };
         }
-        else if phase.is_empty() { phase = title_case(&task.status); }
+        else if phase.is_empty() { phase = queue_status(&t, &task.status); }
         if let Some(total) = task.total_bytes.or_else(|| complete.then_some(task.downloaded_bytes).flatten()).filter(|total| *total > 0.0) {
             phase.push_str(&format!(" · {} / {}", snapshot::size_text(task.downloaded_bytes.unwrap_or(0.0)), snapshot::size_text(total)));
         }
@@ -1688,11 +1756,11 @@ fn paint_queue(ctrl: &mut Controller, ui: &App) {
             id: task.id.clone().into(),
             heading: (if task.kind.as_deref() == Some("update") { t.t_values("ui.update_dfb8b4a", &[("game", &task.title)]) } else { task.title.clone() }).into(),
             detail: detail.into(),
-            percent: (if task.recovered { t.text("Interrupted") } else {
+            percent: (if task.recovered { queue_status(&t, "interrupted") } else {
                 match progress {
                     Some(value) => format!("{}%", if complete {100}else{value.round().clamp(0.,99.) as i64}),
                     None if running => t.t("ui.active_9234069"),
-                    None => title_case(&task.status),
+                    None => queue_status(&t, &task.status),
                 }
             }).into(),
             progress: progress.unwrap_or(0.0) as f32,
@@ -1748,6 +1816,22 @@ fn paint_queue(ctrl: &mut Controller, ui: &App) {
         a.id==b.id && a.pause_id==b.pause_id && a.paused==b.paused && a.state==b.state));
 }
 
+fn library_display_name(id: &str, name: Option<&str>, t: &crate::i18n::Lang) -> String {
+    match (id, name) {
+        ("default", _) => t.t("native.built_in_library_a637a5a8c4"),
+        (_, None) => t.t("native.game_library_2e3c1deb7a"),
+        (_, Some(folder)) => folder.to_owned(),
+    }
+}
+
+#[test]
+fn library_folder_names_never_match_message_templates() {
+    let pl = crate::i18n::Lang::new("pl-PL");
+    assert_eq!(library_display_name("external", Some("My artwork"), &pl), "My artwork");
+    assert_eq!(library_display_name("external", Some("Game library"), &pl), "Game library");
+    assert_eq!(library_display_name("external", None, &pl), pl.text("Game library"));
+}
+
 /// Settings (ui-inventory S-08): every card reads the real draft/snapshot.
 fn paint_settings(ctrl: &mut Controller, ui: &App) {
     let t = ctrl.lang().clone();
@@ -1770,8 +1854,7 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     let rows = locations.as_ref().map(|data|data.items("locations")).unwrap_or(&[]).iter().enumerate().map(|(i,row)| {
         let is_default=row.bool_or("default",false);
         let available=row.bool_or("available",false);
-        let name=row.text("name").unwrap_or("Game library");
-        let name=if row.text("id")==Some("default") {t.t("native.built_in_library_a637a5a8c4")}else{t.text(name)};
+        let name=library_display_name(row.text("id").unwrap_or(""), row.text("name"), &t);
         let capacity=if !available {t.text("Drive or folder unavailable")}else{
             let free=package_bytes(row,"availableBytes").map(snapshot::size_text).unwrap_or_else(||t.text("Unavailable"));
             let total=package_bytes(row,"totalBytes").map(snapshot::size_text).unwrap_or_else(||t.text("Unavailable"));
@@ -1963,8 +2046,8 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     let runtime = snapshot.child("runtime").unwrap_or(&Json::Null);
     let scanned = matches!(runtime.child("variants"), Some(Json::List(_)));
     let families = [
-        ("nexus", t.text("Standard Runtime")),
-        ("nexus-cachyos", t.text("CachyOS Runtime")),
+        ("nexus", t.t("native.standard_runtime_f315959711")),
+        ("nexus-cachyos", t.t("native.cachyos_runtime_81a5eb9b26")),
     ].into_iter().map(|(id, title)| {
         let state = runtime.items("managedFamilies").iter().find(|item| item.text("id") == Some(id));
         let installed = state.and_then(|item| item.child("installed")).filter(|item| item.text("id") == Some(id))
@@ -1985,7 +2068,7 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
             if let Some(error)=review.text("error") {lines.push(t.text(error));}
             if let Some(available)=review.child("available") {
                 if let Some(version)=available.text("version") {
-                    let channel=t.text(if available.text("channel")==Some("prerelease"){"Prerelease"}else{"Stable"});
+                    let channel=t.t(if available.text("channel")==Some("prerelease"){"native.pre_release_a90d2f735a"}else{"runtime.stable"});
                     lines.push(format!("{} · {channel}",t.t_values("runtime.families_available",&[("version",version)])));
                 }
                 if let (false,Some(launcher),Some(backend))=(review.flag("installSupported").unwrap_or(true),available.text("requiresLauncherVersion"),available.text("requiresBackendVersion")) {
@@ -2042,7 +2125,7 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     ui.set_settings_save_bandwidth(t.t("ui.save_download_limit_8abf702").into());
     ui.set_settings_guide_title(t.t("settings.guide_title").into());
     ui.set_settings_guide_enabled(ctrl.guide_enabled());
-    ui.set_settings_guide_state(t.text(if ctrl.guide_open(){"Close overlay"}else{"Open overlay"}).into());
+    ui.set_settings_guide_state(t.t(if ctrl.guide_open(){"native.close_overlay_1130405934"}else{"native.open_overlay_3cf2d58b2d"}).into());
     {
         use crate::platform::guide_shortcut::Status;
         let shortcut = &ctrl.guide_shortcut;
@@ -2396,12 +2479,7 @@ fn paint_overlays(ctrl: &mut Controller, ui: &App) {
             gamescope_args: tools.gamescope_args.clone().into(),
             launch_options: tools.launch_options.clone().into(),
         });
-        let name = match draft.runtime.as_str() {
-            "default" => t.t("runtime.family_standard_default"),
-            "nexus" => "Standard".into(),
-            "nexus-cachyos" => "CachyOS".into(),
-            other => other.to_owned(),
-        };
+        let name = snapshot::game_runtime_label(&draft.runtime, &t);
         let current_runtime_verified=ctrl.detail.runtime_ready==Some(true)&&ctrl.detail_runtime_current()
             &&ctrl.dialog.as_ref().is_some_and(|dialog|dialog.target==ctrl.detail.id)
             &&snapshot::game(ctrl.snapshot(),&ctrl.detail.id).is_some_and(|game|game.runtime.as_deref()==Some(draft.runtime.as_str()));
@@ -2425,7 +2503,7 @@ fn paint_overlays(ctrl: &mut Controller, ui: &App) {
         let scanning = draft.locale_loading();
         let locale = if scanning { t.text("Reading package languages…") }
             else if draft.locale.is_empty() { t.t("settings.system_language") }
-            else { snapshot::game_locale_label(&draft.locale) };
+            else { snapshot::game_locale_label(&draft.locale, &t) };
         let mut locale_options:Vec<slint::SharedString>=ctrl.game_locale_options().into_iter().filter(|(key,_,_)|!key.starts_with(':')).map(|(_,label,_)|label.into()).collect();
         if !locale_options.iter().any(|label|label.as_str()==locale){locale_options.push(locale.clone().into());}
         ui.set_game_settings_locale_options(sync_model(ui.get_game_settings_locale_options(),locale_options));
@@ -2533,7 +2611,7 @@ fn paint_overlays(ctrl: &mut Controller, ui: &App) {
                 let free=package_bytes(row,"availableBytes").map(snapshot::size_text).unwrap_or_else(||t.text("Unavailable"));
                 let available=row.bool_or("available",false);
                 let capacity=if available{format!("{}: {free}",t.text("Free space"))}else{t.t("offline.header")};
-                let title=t.text(row.text("name").unwrap_or("Game library"));
+                let title=library_display_name(id, row.text("name"), &t);
                 let detail=format!("{}\n{capacity}",row.text("path").unwrap_or(""));
                 if id==selected {location_name=title.clone();location_detail=detail.clone();}
                 rows.push(crate::generated::InstallContentRow{content_id:id.into(),title:title.into(),detail:detail.into(),checked:id==selected,enabled:available});

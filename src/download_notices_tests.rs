@@ -92,6 +92,14 @@ fn download_notice_frames_only_announce_new_durable_owned_success() {
     );
 }
 
+#[test]
+fn download_notice_keeps_message_like_game_titles_verbatim() {
+    let title = "Companion channel fault: 🎮 {{game}}";
+    let event = json!({"id":"fixture","title":title,"kind":"install"});
+    let (_, body) = Desktop::default().format(&event, &Lang::new("pl-PL")).unwrap();
+    assert_eq!(body, format!("Zakończono pobieranie gry {title}."));
+}
+
 struct OwnedChild(Child);
 impl Drop for OwnedChild {
     fn drop(&mut self) {
