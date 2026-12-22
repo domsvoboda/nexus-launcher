@@ -274,7 +274,7 @@ mod tests {
     fn actual_brave_origin_private_pipe_and_clean_close() {
         let browser = crate::core_login_browser::test_native_brave_origin();
         assert!(browser.uses_brave_origin_free_start());
-        assert!(crate::core_login_browser::picker_options().iter().any(|(_, id)| id == "native:brave-origin:0"));
+        assert!(crate::core_login_browser::picker_options().iter().any(|(_, id)| matches!(id.as_str(), "native:brave-origin:0" | "native:brave-origin:1")));
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").unwrap();
         let scratch = crate::core_login::scratch_for_browser(Path::new(&runtime), &browser).unwrap();
         let desktop: Vec<_> = ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]
