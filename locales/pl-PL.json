@@ -885,6 +885,7 @@
   "settings.guide_off": "Wył.",
   "social.party_error_0e7e66c5c5": "Nie udało się uruchomić obsługi multimediów grupy Xbox.",
   "social.games_shared_by_xbox_307e6c": "gier udostępnionych przez Xbox.",
+  "social.truncated_game_history": "Wyświetlanie pierwszych {{count}} gier udostępnionych przez Xbox.",
   "social.party_error_9d07f7a8d7": "Sesja grupy Xbox uległa zmianie. Wybierz ponownie element sterujący.",
   "social.friend_to_invite_to_xbox_party_8df275": "Znajomy do zaproszenia do grupy Xbox",
   "social.party_error_0a2c8ecec5": "Xbox nie mógł potwierdzić opuszczenia poprzedniej grupy Xbox. Opuść ją przed ponownym połączeniem.",

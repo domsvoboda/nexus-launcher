@@ -894,6 +894,7 @@
   "settings.guide_off": "Aus",
   "social.party_error_0e7e66c5c5": "Xbox-Party-Medien konnten nicht gestartet werden.",
   "social.games_shared_by_xbox_307e6c": "von Xbox geteilte Spiele.",
+  "social.truncated_game_history": "Die ersten {{count}} von Xbox geteilten Spiele werden angezeigt.",
   "social.party_error_9d07f7a8d7": "Xbox-Party-Sitzung geändert. Steuerung erneut auswählen.",
   "social.friend_to_invite_to_xbox_party_8df275": "Freund, der zur Xbox-Party eingeladen werden soll",
   "social.party_error_0a2c8ecec5": "Xbox konnte nicht bestätigen, dass die vorherige Party verlassen wurde. Verlasse sie, bevor du dich erneut verbindest.",

@@ -239,14 +239,43 @@ pub fn t(language: &str, key: &str, values: &[(&str, &str)]) -> String {
         .or_else(|| catalogs.by_language.get("en").and_then(|map| map.get(key)))
         .cloned()
         .unwrap_or_else(|| key.to_string());
-    if values.is_empty() {
-        return text;
-    }
-    let mut out = text;
+    interpolate(text, values)
+}
+
+fn interpolate(mut text: String, values: &[(&str, &str)]) -> String {
     for (name, value) in values {
-        out = out.replace(&format!("{{{{{name}}}}}"), value);
+        text = text.replace(&format!("{{{{{name}}}}}"), value);
     }
-    out
+    text
+}
+
+fn cardinal_suffix(language: &str, count: u64) -> Option<&'static str> {
+    use icu_plurals::{PluralCategory::*, PluralRules};
+    let locale: icu_locale::Locale = language.parse().ok()?;
+    Some(match PluralRules::try_new_cardinal(locale.into()).ok()?.category_for(count) {
+        Zero => "zero",
+        One => "one",
+        Two => "two",
+        Few => "few",
+        Many => "many",
+        Other => "other",
+    })
+}
+
+fn cardinal_text<'a>(
+    catalog: &'a BTreeMap<String, BTreeMap<String, String>>,
+    language: &str,
+    key: &str,
+    count: u64,
+) -> Option<&'a str> {
+    let lookup = |language| {
+        let suffix = cardinal_suffix(language, count)?;
+        catalog.get(language)?.get(&format!("{key}_{suffix}")).map(String::as_str)
+            .filter(|text| !text.trim().is_empty())
+    };
+    // A missing form falls back to English using English grammar, not the
+    // requested language's suffix or an unrelated local plural form.
+    lookup(language).or_else(|| lookup("en"))
 }
 
 /// Localizes a launcher-owned English message over IPC. Game titles, chat
@@ -316,6 +345,13 @@ impl Lang {
     /// `ui(key, values)`.
     pub fn t_values(&self, key: &str, values: &[(&str, &str)]) -> String {
         t(&self.language, key, values)
+    }
+
+    pub fn t_count(&self, key: &str, count: u64, values: &[(&str, &str)]) -> String {
+        let text = cardinal_text(&catalogs().by_language, &self.language, key, count)
+            .unwrap_or(key);
+        let text = text.replace("{{count}}", &count.to_string());
+        interpolate(text, values)
     }
 
     /// Prefer the dedicated scale translation when available.
@@ -507,6 +543,37 @@ mod tests {
         assert_eq!(t("fr", "ui.ready_5fa7aac", &[]), "Ready");
         let text = t("en", "ui.artwork_1bf7d06", &[("game", "Forza")]);
         assert!(text.contains("Forza"), "{text}");
+    }
+
+    #[test]
+    fn truncated_history_translates_as_a_complete_sentence() {
+        let args = &[("count", "100")];
+        let english = "Showing the first 100 games shared by Xbox.";
+        assert_eq!(Lang::new("en").t_values("social.truncated_game_history", args), english);
+        assert_eq!(Lang::new("de").t_values("social.truncated_game_history", args), "Die ersten 100 von Xbox geteilten Spiele werden angezeigt.");
+        assert_eq!(Lang::new("cs").t_values("social.truncated_game_history", args), english);
+    }
+
+    #[test]
+    fn cardinal_counts_follow_locale_rules_and_fallback_language_grammar() {
+        for (locale, count, suffix) in [
+            ("en", 1, "one"), ("en", 2, "other"), ("fr", 0, "one"),
+            ("cs", 2, "few"), ("cs", 5, "other"), ("pl-PL", 2, "few"),
+            ("pl-PL", 5, "many"), ("pl-PL", 12, "many"), ("pl-PL", 22, "few"),
+            ("ja", 1, "other"),
+        ] {
+            assert_eq!(cardinal_suffix(locale, count), Some(suffix));
+        }
+        let fixture = BTreeMap::from([
+            ("en".into(), BTreeMap::from([("example_one".into(), "one".into()), ("example_other".into(), "other".into())])),
+            ("fr".into(), BTreeMap::from([("example_one".into(), " ".into()), ("example_other".into(), "unrelated".into())])),
+        ]);
+        assert_eq!(cardinal_text(&fixture, "fr", "example", 0), Some("other"));
+        assert_eq!(cardinal_text(&fixture, "fr", "example", 2), Some("unrelated"));
+        assert_eq!(Lang::new("en").t_count("offline.limit_year", 1, &[]), "Microsoft allows 1 change of this setting per year.");
+        assert_eq!(Lang::new("en").t_count("offline.limit_days", 2, &[("days", "30")]), "Microsoft allows 2 changes of this setting every 30 days.");
+        assert!(Lang::new("pl-PL").t_count("offline.limit_year", 22, &[]).contains("22 na rok"));
+        assert_eq!(Lang::new("uk").t_count("offline.limit_year", 1, &[]), "Microsoft allows 1 change of this setting per year.");
     }
 
     #[test]

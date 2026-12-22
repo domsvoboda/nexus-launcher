@@ -900,6 +900,7 @@
   "social.no_games_shared_by_this_player_282d02": "Spelaren har inte delat några spel.",
   "social.showing_the_first_7e92a4": "Visar de första",
   "social.games_shared_by_xbox_307e6c": "spelen som delats av Xbox.",
+  "social.truncated_game_history": "Visar de första {{count}} spelen som Xbox har delat.",
   "social.xbox_social_9dd063": "Social",
   "social.open_xbox_social_desktop_window_and_party_audio_2fb371": "Öppna Social-skrivbordsfönster och gruppchattljud",
   "social.open_xbox_social_window_940467": "Öppna Social-fönstret",
