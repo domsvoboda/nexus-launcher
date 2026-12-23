@@ -210,6 +210,26 @@ export component TextAction inherits Rectangle {
 
 // ------------------------------------------------------------------- button
 
+// TouchArea clicks on release inside its bounds, even after an in-bounds
+// swipe. Guard opt-in controls without changing mouse or focus activation.
+component TouchTapArea inherits TouchArea {
+    in property <bool> guard-touch-swipe;
+    callback tapped;
+    private property <bool> tracking-touch;
+    private property <bool> swiped;
+    pure function outside-tap-slop() -> bool {
+        return abs(self.mouse-x - self.pressed-x) > 8px || abs(self.mouse-y - self.pressed-y) > 8px;
+    }
+    pointer-event(event) => {
+        if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+            self.tracking-touch = self.guard-touch-swipe && event.touch-finger-id != 0;
+            self.swiped = false;
+        }
+    }
+    moved => { if self.tracking-touch && self.outside-tap-slop() { self.swiped = true; } }
+    clicked => { if !self.tracking-touch || (!self.swiped && !self.outside-tap-slop()) { self.tapped(); } }
+}
+
 export component PrimaryButton inherits Rectangle {
     in property <string> label;
     in property <image> icon;
@@ -222,6 +242,7 @@ export component PrimaryButton inherits Rectangle {
     in property <length> button-width-floor: 0px;
     in property <bool> wide: false;
     in property <bool> play-accent: false;
+    in property <bool> guard-touch-swipe: false;
     callback clicked;
     callback focus-requested;
 
@@ -257,10 +278,11 @@ export component PrimaryButton inherits Rectangle {
         enabled: root.visible && (enabled && !busy);
         radius: Tokens.button-radius;
     }
-    hit := TouchArea {
+    hit := TouchTapArea {
         x: 0px; y: 0px; width: root.width; height: root.height;
         enabled: enabled && !busy;
-        clicked => { Focus.request(focus-id, Kind.Button); root.clicked(); }
+        guard-touch-swipe: root.guard-touch-swipe;
+        tapped => { Focus.request(focus-id, Kind.Button); root.clicked(); }
     }
 }
 
@@ -310,9 +332,10 @@ export component SecondaryButton inherits Rectangle {
         active: self.enabled && root.focus-highlight;
         radius: Tokens.button-radius;
     }
-    hit := TouchArea {
+    hit := TouchTapArea {
         enabled: enabled && !busy;
-        clicked => { Focus.request(focus-id, Kind.Button); root.clicked(); }
+        guard-touch-swipe: root.danger;
+        tapped => { Focus.request(focus-id, Kind.Button); root.clicked(); }
     }
 }
 
@@ -494,6 +517,7 @@ export component CheckField inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> as-switch: false;
     in property <bool> radio: false;
+    in property <bool> guard-touch-swipe: false;
     in property <int> focus-id: 0;
     callback toggled(bool);
 
@@ -541,10 +565,11 @@ export component CheckField inherits Rectangle {
         }
     }
     ring := Ring { visible: !as-switch; id: root.as-switch ? 0 : root.focus-id; enabled: root.visible && (enabled); radius: Tokens.control-radius; }
-    pointer := TouchArea {
+    pointer := TouchTapArea {
         visible: !as-switch;
         enabled: enabled;
-        clicked => { Focus.request(focus-id, Kind.Toggle); root.toggled(!root.checked); }
+        guard-touch-swipe: root.guard-touch-swipe;
+        tapped => { Focus.request(focus-id, Kind.Toggle); root.toggled(!root.checked); }
     }
 }
 

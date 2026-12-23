@@ -1,6 +1,8 @@
 //! Native component discovery and explicit apply of supported managed runtime updates.
 #[path="core_component_batch.rs"]
 mod batch;
+#[path="core_component_transfer.rs"]
+pub(crate) mod transfer;
 use crate::{
     core::invalid,
     core_runtime_release::{self as release, Published},

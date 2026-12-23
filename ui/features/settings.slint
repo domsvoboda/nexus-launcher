@@ -329,7 +329,7 @@ export component SettingsPage inherits Rectangle {
         PadScrollHook { layer: PadScrollLayer.page; advance(delta) => { pad-page-view.viewport-y = max(min(0px, pad-page-view.height - pad-page-view.viewport-height), min(0px, pad-page-view.viewport-y - delta)); } }
         width: parent.width;
         height: parent.height;
-        interactive: false;
+        mouse-drag-pan-enabled: false;
         content := VerticalLayout {
             width: min(parent.width, 1240px) - 2 * (root.narrow ? 20px : 38px);
             x: (parent.width - self.width) / 2;

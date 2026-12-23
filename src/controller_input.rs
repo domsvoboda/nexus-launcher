@@ -111,6 +111,14 @@ impl Controller{
     self.focus_scope.starts_with("page:") && self.focus_layout.more && self.focus_layout.region(self.focused)==Region::Grid
   }
  fn collect_foreground_focus(&self,ui:&App)->std::collections::HashSet<i32>{let mut ids=std::collections::HashSet::new();
+  if self.focus_scope.starts_with("dialog:package-content:") {
+      if ui.get_install_content_open() && !ui.get_install_location_step() {
+          ids.insert(11898);
+          if ui.get_dialog_show_confirm() && ui.get_dialog_confirm_enabled() {ids.insert(11899);}
+          ids.extend(ui.get_install_content_items().iter().enumerate().filter(|(_,row)|row.enabled).map(|(i,_)|11900+i as i32));
+      }
+      return ids;
+  }
   if self.notifications_open{ids.insert(1070);ids.extend(ui.get_notices().iter().flat_map(|n|[n.focus_id,n.dismiss_id]).filter(|id|*id!=0));return ids;}
   if self.social_open{return social_focus::targets(ui);}
   if ui.get_search_open(){ids.insert(1010);if !ui.get_query().is_empty(){ids.insert(14098);}if ui.get_show_search_all(){ids.insert(14099);}ids.extend(ui.get_search_results().iter().map(|r|r.focus_id));}ids
@@ -141,9 +149,10 @@ impl Controller{
   let s=self.focus_scope.as_str();if id<=0{return false;}
   if s.starts_with("unported:"){return false;}
   if s=="shutdown"{return id==9100;}
-  if s.starts_with("picker:"){return id==4099||self.picker.as_ref().is_some_and(|p|id>=4100&&(id-4100)<p.options.len()as i32);}
-  if s=="game-settings"{return (5301..=5315).contains(&id);}
-  if s.starts_with("dialog:"){return (8800..=8840).contains(&id)||(11898..=12100).contains(&id);}
+   if s.starts_with("picker:"){return id==4099||self.picker.as_ref().is_some_and(|p|id>=4100&&(id-4100)<p.options.len()as i32);}
+   if s=="game-settings"{return (5301..=5315).contains(&id);}
+   if s.starts_with("dialog:package-content:"){return self.focus_front_ids.contains(&id);}
+   if s.starts_with("dialog:"){return (8800..=8840).contains(&id)||(11898..=12100).contains(&id);}
    if s.starts_with("menu:"){let items=if let Some(m)=&self.menu{m.items.clone()}else{self.detail_menu_specs()};return items.iter().any(|i|i.focus_id==id&&i.enabled);}
   if s=="gallery"{return (7100..=7102).contains(&id)||(7300..7400).contains(&id);}
    if s=="achievements"{return id==7420||(self.pad_mode&&(7421..=7423).contains(&id))||(7700..7900).contains(&id);}
@@ -189,8 +198,8 @@ impl Controller{
           }
           else if self.focus_scope.starts_with("dialog:quit-active-download:"){self.focused=8800;}
          else if self.focus_scope.starts_with("dialog:package-location:"){self.focused=8821;}
-        else if self.focus_scope.starts_with("dialog:package-content:") {
-            self.focused=ui.get_install_content_items().iter().take(201).position(|row|row.enabled)
+          else if self.focus_scope.starts_with("dialog:package-content:") {
+             self.focused=ui.get_install_content_items().iter().position(|row|row.enabled)
                 .map_or(if ui.get_dialog_show_confirm() {11899} else {11898},|index|11900+index as i32);
      }
     if detail_page && self.pad_mode && self.detail.pad_primary_pending && primary_ready {

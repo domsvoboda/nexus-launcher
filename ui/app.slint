@@ -21,7 +21,7 @@ import { GameDetailPage, GalleryLightbox, AchievementsDialog } from "features/de
 import { FirstRunWizard } from "features/wizard.slint";
 import { ContentDialog } from "features/content.slint";
 import { InstallContentDialog } from "features/install-content.slint";
-import { InstallContentRow } from "models.slint";
+import { InstallContentRow, ComponentUpdateRow } from "models.slint";
 import { ContentItem } from "models.slint";
 import { SocialPanel, ChatView } from "features/social.slint";
 import { SocialPerson, SocialConversation, SocialMessage, RuntimeInviteRow, RuntimePickerRow, SocialTab, PartyAction, CatalogRow, LibraryRow, ProfileGame, ProfileCount } from "models.slint";
@@ -70,6 +70,30 @@ export component App inherits Window {
     in property <bool> booting: true;
     in property <string> boot-label;
     in property <string> page: "home";
+    in property <bool> reduce-motion: false;
+    private property <string> motion-route: root.booting ? "" : root.detail-open ? "detail:" + root.detail-view-key : root.page;
+    private property <string> previous-motion-route;
+    private property <bool> entering-page: false;
+    private property <duration> entrance-start;
+    private property <float> entrance-left: root.entering-page && !root.reduce-motion
+        ? max(0, 1 - (animation-tick() - root.entrance-start) / Tokens.route-motion-duration) : 0;
+    private property <length> page-offset: 4px * root.entrance-left * root.entrance-left * root.entrance-left;
+
+    // Animate the live incoming surface only. Data refreshes leave the route
+    // key unchanged. No timer owns the route, the input or the page lifecycle.
+    changed motion-route => {
+        root.entering-page = !root.reduce-motion && root.previous-motion-route != ""
+            && (root.detail-open || root.page == "home" || root.page == "library" || root.page == "store")
+            && !root.booting;
+        if root.entering-page { root.entrance-start = animation-tick(); }
+        root.previous-motion-route = root.motion-route;
+    }
+    changed entrance-left => {
+        if root.entrance-left <= 0 { root.entering-page = false; }
+    }
+    changed reduce-motion => {
+        if root.reduce-motion { root.entering-page = false; }
+    }
     in property <bool> narrow-sidebar: false;
     in property <bool> compact-height: false;
     in property <bool> pad: false;
@@ -807,6 +831,11 @@ export component App inherits Window {
     in property <bool> dialog-confirm-danger: false;
     in property <string> dialog-delete-hint;
     in property <string> dialog-progress-note;
+    in property <[ComponentUpdateRow]> dialog-update-rows;
+    in property <bool> dialog-update-review;
+    in property <string> dialog-update-summary;
+    in property <float> dialog-update-completion;
+    in property <bool> dialog-update-indeterminate;
     in property <string> dialog-delete-check-label;
     in property <bool> dialog-delete-checked;
     in property <bool> dialog-confirm-enabled: true;
@@ -911,6 +940,7 @@ export component App inherits Window {
             compact: root.narrow-sidebar;
             nav: root.nav;
             show-active-page: !root.detail-open;
+            reduce-motion: root.reduce-motion;
             nav-icons: root.nav-icons;
             bottom-nav: root.bottom-nav;
             bottom-icons: root.bottom-icons;
@@ -948,11 +978,15 @@ export component App inherits Window {
             // Same stacking as Home: the page art continues under the shared
             // transparent search bar without a horizontal break at y=62.
             if root.detail-open: Image {
-                x: 0px; y: 0px; width: parent.width; height: parent.height;
-                source: root.detail-backdrop; image-fit: fill; opacity: root.detail-backdrop-loaded ? 0.39 : 0;
-                animate opacity { duration: 160ms; easing: ease-out; }
+                x: root.page-offset; y: 0px; width: parent.width; height: parent.height;
+                source: root.detail-backdrop; image-fit: fill;
+                property <float> loaded-opacity: root.detail-backdrop-loaded ? 0.39 : 0;
+                property <float> faded-opacity: self.loaded-opacity;
+                opacity: root.reduce-motion ? self.loaded-opacity : self.faded-opacity;
+                animate faded-opacity { duration: root.reduce-motion ? 0ms : 160ms; easing: ease-out; }
             }
             page-area := Rectangle {
+                x: root.page-offset;
                 y: (root.page == "home" && !root.detail-open ? 0px : Tokens.topbar-height);
                 width: parent.width;
                 height: max(0px, parent.height - self.y - root.pad-bottom-inset * 1px);
@@ -1179,6 +1213,7 @@ export component App inherits Window {
                     readiness-tone: root.detail-readiness-tone;
                     hero: root.detail-hero;
                     hero-loaded: root.detail-hero-loaded;
+                    reduce-motion: root.reduce-motion;
                     changed hero-aspect => {
                         if self.hero-aspect > 0 && self.hero-aspect != root.detail-hero-aspect {
                             root.detail-hero-aspect = self.hero-aspect;
@@ -2104,6 +2139,11 @@ export component App inherits Window {
                  delete-checked: root.dialog-delete-checked;
                  delete-hint: root.dialog-delete-hint;
                  progress-note: root.dialog-progress-note;
+                  update-rows: root.dialog-update-rows;
+                  update-review: root.dialog-update-review;
+                 update-summary: root.dialog-update-summary;
+                 update-completion: root.dialog-update-completion;
+                 update-indeterminate: root.dialog-update-indeterminate;
                  delete-toggled(value) => { root.intent("dialog-delete-check", "", value ? "true" : "false"); }
                 cancel-id:8800;
                 confirm-id:8830;

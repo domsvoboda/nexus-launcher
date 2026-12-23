@@ -839,7 +839,7 @@ impl Service {
         let work=Work{cancel:cancel.clone(),phase:phase.clone(),deadline:Instant::now()+Duration::from_secs(1800)};
         let worker=std::thread::Builder::new().name("nexus-runtime-install".into()).spawn(move||{
             let mut state=Publication::default();
-            let result=published::install(&profile,&approval,&work,&mut state);
+            let result=published::install(&profile,&approval,&work,&mut state,None);
             json!({"family":family,"success":result.is_ok(),"committed":state.committed,"buildId":state.build,"durability":state.durability,"oldRuntimeCleanup":state.old_runtime_cleanup,"error":result.err().map(|e|e.to_string())})
         })?;
         self.job=Some(Job{request:request.into(),family:id,cancel,phase,worker:Some(worker)});
@@ -859,11 +859,11 @@ impl Service {
         Some((job.request.clone(), result))
     }
 }
-pub(crate) fn apply_component_runtime(profile:&Path,approval:&crate::core_components::ApprovedRelease,cancel:Arc<AtomicBool>)
+pub(crate) fn apply_component_runtime(profile:&Path,approval:&crate::core_components::ApprovedRelease,cancel:Arc<AtomicBool>,transfer:&crate::core_components::transfer::Meter)
     ->(io::Result<()>,bool,bool,Option<String>,Option<&'static str>) {
     let work=Work{cancel,phase:Arc::new(Mutex::new(String::new())),deadline:Instant::now()+Duration::from_secs(1800)};
     let mut state=Publication::default();
-    let result=published::install(profile,approval,&work,&mut state);
+    let result=published::install(profile,approval,&work,&mut state,Some(transfer));
     (result,state.committed,state.durability=="confirmed",state.build,state.old_runtime_cleanup)
 }
 

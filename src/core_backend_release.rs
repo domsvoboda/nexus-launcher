@@ -276,11 +276,17 @@ pub(crate) fn plan(current:Option<&str>,read:impl FnMut(&str,u64)->io::Result<Ve
 }
 
 pub(crate) fn download_install(target:&InstallTarget,stage:&std::fs::File,cancel:&AtomicBool)->io::Result<super::core_managed_backend::Receipt> {
+    download_install_measured(target,stage,cancel,None)
+}
+
+pub(crate) fn download_install_measured(target:&InstallTarget,stage:&std::fs::File,cancel:&AtomicBool,
+    transfer:Option<&crate::core_components::transfer::Meter>)->io::Result<super::core_managed_backend::Receipt> {
     let r=lookup(env!("CARGO_PKG_VERSION"),|url,limit|crate::core_components::fetch(url,limit,cancel))?
         .filter(|r|r.token==target.token && r.launcher_compatible && r.manifest.version==target.version
             && r.manifest.sdk_base_version.as_deref()==Some(target.sdk.as_str()) && r.manifest.account_status.as_deref()==Some("read-only-stdio-v1"))
         .ok_or_else(||crate::core_components::stale("The reviewed backend changed. Check again."))?;
     let archive=crate::core_components::asset_response(&r.archive.url,true,cancel)?.into_body().into_reader();
+    let archive=crate::core_components::transfer::Meter::reader(transfer,archive,Some(r.archive.size));
     payload::verify_into(&r.package,&r.manifest,&r.archive,archive,cancel,Some(stage))?;
     Ok(super::core_managed_backend::Receipt::new(&target.token,&target.version,&target.sdk,
         r.manifest.minimum_launcher.as_deref().ok_or_else(||invalid("Missing backend minimum launcher version"))?,r.manifest.files.digests()))

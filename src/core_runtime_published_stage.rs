@@ -1,7 +1,7 @@
 //! Downloads and verifies a reviewed published runtime in owned scratch.
 //! The explicit installer publishes only after successful owned preparation.
 use super::*;
-use crate::core_components::{self, ApprovedRelease};
+use crate::core_components::{self, ApprovedRelease, transfer::Meter};
 
 /// Retains ownership of verified bytes and both leases until dropped. The
 /// extracted runtime is only under `_stage`, never under the active family.
@@ -68,7 +68,7 @@ fn verify_installed_provenance(root:&Dir,family:&str,expected:Option<&[u8]>)->io
 /// The reviewed candidate determines both exact URL names and byte limits.
 fn prepare_with<R:Read>(profile:&Path,approval:&ApprovedRelease,work:&Work,
                          mut metadata:impl FnMut(&str,u64)->io::Result<Vec<u8>>,
-                         open_archive:impl FnOnce(&str)->io::Result<R>) -> io::Result<PreparedRelease> {
+                         open_archive:impl FnOnce(&str,u64)->io::Result<R>) -> io::Result<PreparedRelease> {
     work.check()?;
     let root=Dir::capture(approval.root())?;
     let lease=crate::core::profile_directory(profile,owner()?)?;
@@ -111,7 +111,7 @@ fn prepare_with<R:Read>(profile:&Path,approval:&ApprovedRelease,work:&Work,
     snapshot.immutable("candidate.json",&raw)?;
     snapshot.immutable(&checksum.name,&sum)?;
     work.phase("Downloading and verifying the published runtime archive");
-    let input=open_archive(&archive.url)?;
+    let input=open_archive(&archive.url,archive.size)?;
     let mut output=OpenOptions::new().write(true).create_new(true).mode(0o600)
         .custom_flags(FLAGS).open(snapshot.base().join(&archive.name))?;
     copy_archive(input,&mut output,archive.size,archive_hash,&hash512,work)?;
@@ -191,10 +191,13 @@ impl PreparedRelease {
 }
 
 /// Production transport uses the same fixed HTTPS origins and redirect policy as release discovery.
-pub(super) fn install(profile:&Path,approval:&ApprovedRelease,work:&Work,state:&mut Publication)->io::Result<()> {
+pub(super) fn install(profile:&Path,approval:&ApprovedRelease,work:&Work,state:&mut Publication,transfer:Option<&Meter>)->io::Result<()> {
     let prepared=prepare_with(profile,approval,work,
         |url,max|core_components::fetch(url,max,&work.cancel),
-        |url|Ok(core_components::asset_response(url,true,&work.cancel)?.into_body().into_reader()))?;
+        |url,size| {
+            let input=core_components::asset_response(url,true,&work.cancel)?.into_body().into_reader();
+            Ok(Meter::reader(transfer,input,Some(size)))
+        })?;
     prepared.publish_update(profile,work,state)?;
     work.phase("Runtime installed");
     Ok(())
