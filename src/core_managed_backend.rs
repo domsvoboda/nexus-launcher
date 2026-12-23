@@ -427,6 +427,7 @@ pub(crate) fn install(
     target: &InstallTarget,
     cancel: &AtomicBool,
     committed: &mut bool,
+    transfer: &crate::core_components::transfer::Meter,
 ) -> io::Result<()> {
     install_kind(
         profile,
@@ -434,7 +435,7 @@ pub(crate) fn install(
         cancel,
         committed,
         false,
-        release::download_install,
+        |target,stage,cancel| release::download_install_measured(target,stage,cancel,Some(transfer)),
     )
     .map(drop)
 }

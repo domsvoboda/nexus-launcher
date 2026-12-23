@@ -877,7 +877,7 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         if components.applying() {
-            // Apply owns the captured Settings; only its phase changes until the worker reports.
+            // Apply owns the captured settings; publish only new component progress until the worker reports.
             let status=components.status(&data);
             if status!=data["componentUpdates"] {
                 data["componentUpdates"]=status;seq+=1;

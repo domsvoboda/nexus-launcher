@@ -1,5 +1,6 @@
 use super::*;
-use std::time::Instant;
+use std::sync::atomic::{AtomicUsize,Ordering};
+use std::time::{Duration, Instant};
 
 fn fixture()->(Value,Vec<ApprovedRelease>) {
     let target=|family|ApprovedRelease{family,allow_prerelease:false,root:"/fixture/runtimes".into(),
@@ -125,9 +126,9 @@ fn update_all_applies_reviewed_backend_and_runtimes_before_offering_restart() {
     let fallback=order.clone();let backend_order=order.clone();let launcher_order=order.clone();
     let mut batch=State::default();batch.reset(targets);
     batch.start_with_backend("verified",&plan,&[json!("reviewed-plan")],false,
-        move|target,_,_|{fallback.lock().unwrap().push(target.family().to_owned());let mut result=success();
+        move|target,_,_,_|{fallback.lock().unwrap().push(target.family().to_owned());let mut result=success();
             if target.family()=="nexus"{result.old_runtime_cleanup=Some("referenced");}result},
-        move|target,_|{assert_eq!(target.version,"0.2.18");backend_order.lock().unwrap().push("backend".into());success()},move|target,_|{assert_eq!(target.version,"0.5.2");launcher_order.lock().unwrap().push("launcher".into());Ok(())}).unwrap();
+        move|target,_,_|{assert_eq!(target.version,"0.2.18");backend_order.lock().unwrap().push("backend".into());success()},move|target,_,_|{assert_eq!(target.version,"0.5.2");launcher_order.lock().unwrap().push("launcher".into());Ok(())}).unwrap();
     let report=finish(&mut batch);
     assert_eq!(*order.lock().unwrap(),["backend","nexus","nexus-cachyos","launcher"]);
     assert_eq!(report["restartRequired"],true);
@@ -136,4 +137,152 @@ fn update_all_applies_reviewed_backend_and_runtimes_before_offering_restart() {
     assert_eq!(report["items"][2]["outcome"],"updated");
     assert!(report["items"][2].get("oldRuntimeCleanup").is_none());
     assert_eq!(report["items"][3]["outcome"],"updated");
+}
+
+#[test]
+fn component_batch_progress_reports_finished_rows_in_plan_order_while_second_installer_is_held() {
+    let (mut plan,targets)=fixture();
+    plan["items"].as_array_mut().unwrap().insert(1,json!({"id":"runtime-nexus-optional","state":"skipped","reason":"This optional managed family is not installed."}));
+    let (started_tx,started_rx)=std::sync::mpsc::channel::<()>();
+    let (release_tx,release_rx)=std::sync::mpsc::channel::<()>();
+    let calls=Arc::new(AtomicUsize::new(0));
+    let installer_calls=calls.clone();
+    let mut batch=State::default();batch.reset(targets);
+    let id=json!("reviewed-plan");
+    batch.start_with("run",&plan,&[id.clone()],false,move |target,old,_|{
+        assert!(old.is_none());
+        let call=installer_calls.fetch_add(1,Ordering::SeqCst)+1;
+        match call {
+            1=>{assert_eq!(target.family(),"nexus");success()}
+            2=>{assert_eq!(target.family(),"nexus-cachyos");started_tx.send(()).unwrap();release_rx.recv_timeout(Duration::from_secs(5)).unwrap();success()}
+            _=>panic!("an optional skipped component reached an installer"),
+        }
+    }).unwrap();
+    started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst),2);
+    let mut view=json!({"plan":plan.clone()});
+    batch.project(&mut view);
+    let progress=view["progress"].as_object().expect("running batch exposes progress");
+    let mut keys=progress.keys().map(String::as_str).collect::<Vec<_>>();keys.sort();
+    assert_eq!(keys,["activeId","items","planId","requestId"]);
+    assert_eq!(view["progress"]["requestId"],"run");
+    assert_eq!(view["progress"]["planId"],id);
+    assert_eq!(view["progress"]["activeId"],"runtime-nexus-cachyos");
+    assert_eq!(view["phase"],"CachyOS runtime");
+    let items=view["progress"]["items"].as_array().unwrap();
+    assert_eq!(items.len(),3);
+    let mut row_keys=items[0].as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>();row_keys.sort();
+    assert_eq!(row_keys,["committed","id","message","outcome","retryable"]);
+    assert_eq!(items[0]["id"],"backend");assert_eq!(items[0]["outcome"],"deferred");
+    assert_eq!(items[1]["id"],"runtime-nexus-optional");assert_eq!(items[1]["outcome"],"skipped");
+    assert_eq!(items[1]["committed"],false);assert_eq!(items[1]["retryable"],false);
+    assert_eq!(items[1]["message"],"This optional managed family is not installed.");
+    assert_eq!(items[2]["id"],"runtime-nexus");assert_eq!(items[2]["outcome"],"updated");
+    assert_eq!(items[2]["committed"],true);assert_eq!(items[2]["retryable"],false);
+    assert!(items[2]["message"].is_null());
+    assert!(items.iter().all(|row|row["id"]!="runtime-nexus-cachyos"&&row["id"]!="launcher"));
+    assert!(items.iter().all(|row|plan["items"].as_array().unwrap().iter().any(|item|item["id"]==row["id"])));
+    let held=items.to_vec();
+    assert!(view.get("result").is_none());
+    let mut other=State::default();
+    let mut other_view=json!({});
+    other.project(&mut other_view);
+    assert!(other_view.get("progress").is_none());
+    release_tx.send(()).unwrap();
+    let report=finish(&mut batch);
+    for (index,row) in held.iter().enumerate() {assert_eq!(row,&report["items"][index]);}
+    assert_eq!(report["items"][3]["outcome"],"updated");
+    assert_eq!(report["items"][4]["outcome"],"deferred");
+    assert_eq!(calls.load(Ordering::SeqCst),2);
+    let mut done=json!({"plan":plan});
+    batch.project(&mut done);
+    assert_eq!(done["result"],report);
+    assert!(done.get("progress").is_none());
+}
+
+#[test]
+fn component_batch_retry_progress_keeps_verified_rows_but_withholds_the_retried_row() {
+    let (plan,targets)=fixture();
+    let id=json!("reviewed-plan");
+    let mut batch=State::default();batch.reset(targets);
+    batch.start_with("first",&plan,&[id.clone()],false,|target,_,_|{
+        if target.family()=="nexus" {
+            Attempt{result:Err(invalid("Inert transfer failure")),committed:false,confirmed:false,build:None,reconciling:false,old_runtime_cleanup:None}
+        } else {success()}
+    }).unwrap();
+    let first=finish(&mut batch);
+    assert_eq!(first["items"][1]["outcome"],"failed-before-commit");
+    assert_eq!(first["items"][2]["outcome"],"updated");
+    let (started_tx,started_rx)=std::sync::mpsc::channel::<()>();
+    let (release_tx,release_rx)=std::sync::mpsc::channel::<()>();
+    batch.start_with("retry",&plan,&[id.clone(),json!("runtime-nexus")],true,move |target,old,_|{
+        assert_eq!(target.family(),"nexus");
+        assert!(old.is_none());
+        started_tx.send(()).unwrap();
+        release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        success()
+    }).unwrap();
+    started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let mut view=json!({"plan":plan.clone()});
+    batch.project(&mut view);
+    assert_eq!(view["progress"]["requestId"],"retry");
+    assert_eq!(view["progress"]["planId"],id);
+    assert_eq!(view["progress"]["activeId"],"runtime-nexus");
+    let items=view["progress"]["items"].as_array().unwrap();
+    assert_eq!(items.len(),3);
+    assert!(items.iter().all(|row|row["id"]!="runtime-nexus"));
+    assert_eq!(items[0],first["items"][0]);
+    assert_eq!(items[1],first["items"][2]);
+    assert_eq!(items[2],first["items"][3]);
+    assert_eq!(view["result"],first);
+    release_tx.send(()).unwrap();
+    let retried=finish(&mut batch);
+    assert_eq!(retried["items"][1]["outcome"],"updated");
+    for index in [0,2,3] {assert_eq!(retried["items"][index],first["items"][index]);}
+}
+
+#[test]
+fn component_batch_progress_without_an_active_installer_uses_null_and_reports_no_fake_fields() {
+    let (plan,_)=fixture();
+    let progress=Progress::new("reviewed-plan",plan["items"].as_array().unwrap(),&[],None);
+    let view=progress.view("apply-request");
+    let mut keys=view.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>();keys.sort();
+    assert_eq!(keys,["activeId","items","planId","requestId"]);
+    assert_eq!(view["requestId"],"apply-request");
+    assert_eq!(view["planId"],"reviewed-plan");
+    assert!(view["activeId"].is_null());
+    assert!(view["items"].as_array().unwrap().is_empty());
+    assert!(view.get("percentage").is_none()&&view.get("bytes").is_none());
+}
+
+#[test]
+fn component_batch_exposes_asset_transfer_only_until_verification() {
+    let (plan,targets)=fixture();
+    let (stage_tx,stage_rx)=std::sync::mpsc::channel::<()>();
+    let (go_tx,go_rx)=std::sync::mpsc::channel::<()>();
+    let timeout=Duration::from_secs(5);
+    let mut batch=State::default();batch.reset(targets);
+    batch.start_with_backend("run",&plan,&[json!("reviewed-plan")],false,move |target,_,_,meter|{
+        if target.family()=="nexus" {
+            let mut reader=Meter::reader(Some(meter),b"payload!".as_slice(),Some(8));
+            let mut bytes=[0;4];
+            reader.read_exact(&mut bytes).unwrap();
+            stage_tx.send(()).unwrap();go_rx.recv_timeout(timeout).unwrap();
+            reader.read_exact(&mut bytes).unwrap();
+            assert_eq!(reader.read(&mut bytes).unwrap(),0);
+            stage_tx.send(()).unwrap();go_rx.recv_timeout(timeout).unwrap();
+        }
+        success()
+    },|_,_,_|unreachable!(),|_,_,_|unreachable!()).unwrap();
+    stage_rx.recv_timeout(timeout).unwrap();
+    let mut view=json!({});batch.project(&mut view);
+    assert_eq!(view["progress"]["transfer"]["componentId"],"runtime-nexus");
+    assert_eq!(view["progress"]["transfer"]["receivedBytes"],4);
+    assert_eq!(view["progress"]["transfer"]["totalBytes"],8);
+    go_tx.send(()).unwrap();stage_rx.recv_timeout(timeout).unwrap();
+    let mut view=json!({});batch.project(&mut view);
+    assert_eq!(view["progress"]["activeId"],"runtime-nexus");
+    assert!(view["progress"].get("transfer").is_none());
+    go_tx.send(()).unwrap();
+    assert_eq!(finish(&mut batch)["items"][1]["outcome"],"updated");
 }

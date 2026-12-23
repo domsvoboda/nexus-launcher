@@ -2,7 +2,7 @@
 // only place that touches window properties, so no page can show stale state
 // and every control receives a value derived from the current snapshot.
 
-use crate::controller::{Controller, package_bytes};
+use crate::controller::{Controller, library_grid_filter, package_bytes};
 use crate::domain::json::{Fields, Json};
 use crate::domain::snapshot::{self, AuthVm, BackendVm, GameVm, SettingsVm};
 use crate::game_tools::{DUAL_SENSE, DUAL_SHOCK_4};
@@ -10,6 +10,116 @@ use crate::generated::{App, GameCard, NavRow, RecentRow, Icons, QueuePreviewRow}
 use slint::ComponentHandle;
 use crate::ui::models::{model,sync_control_rows,sync_model};
 use slint::Model;
+
+fn component_transfer_detail(progress: &Json, active_id: &str, t: &crate::i18n::Lang) -> Option<String> {
+    let transfer = progress.get("transfer")?;
+    if transfer.text("componentId") != Some(active_id) { return None; }
+    let positive_integer = |field: &str| transfer.number(field)
+        .filter(|n| n.fract() == 0.0 && (1.0..=9_007_199_254_740_991.0).contains(n));
+    let received = positive_integer("receivedBytes")? as u64;
+    let percent = if transfer.get("totalBytes")?.is_null() {
+        None
+    } else {
+        let total = positive_integer("totalBytes")? as u64;
+        if received >= total { return None; }
+        Some((u128::from(received) * 100 / u128::from(total)).to_string())
+    };
+    let rate = positive_integer("bytesPerSecond").map(|n| {
+        if n < 1024.0 { format!("{n:.0} B/s") }
+        else if n < 1048576.0 { format!("{:.2} KiB/s", n / 1024.0) }
+        else { format!("{:.2} MiB/s", n / 1048576.0) }
+    });
+    Some(match (percent, rate) {
+        (Some(percent), Some(rate)) => t.t_values("updates.download_percent_rate", &[("percent", &percent), ("rate", &rate)]),
+        (Some(percent), None) => t.t_values("updates.download_percent", &[("percent", &percent)]),
+        (None, Some(rate)) => t.t_values("updates.download_rate", &[("rate", &rate)]),
+        (None, None) => t.t("ui.downloading_37b3455"),
+    })
+}
+
+fn paint_component_checklist(ui: &App, ctrl: &Controller, t: &crate::i18n::Lang) -> Option<String> {
+    let data = ctrl.dialog.as_ref().filter(|dialog| dialog.kind == "component-update-running")
+        .and_then(|dialog| ctrl.component_update_checklist(&dialog.target));
+    let review = ctrl.dialog.as_ref().is_some_and(|dialog| dialog.kind == "component-update-preview");
+    let mut rows = if review { ctrl.component_update_review_rows.clone() } else { Vec::new() };
+    let mut summary = String::new();
+    let mut fraction = 0.0;
+    let mut indeterminate = false;
+    let mut active_title = None;
+    if let Some((plan, progress)) = data {
+        let items = plan.items("items");
+        let total = items.iter().filter(|item| item.text("state") == Some("ready")).count();
+        let mut results = std::collections::BTreeMap::new();
+        let mut active = None;
+        let measured = progress.and_then(|progress| {
+            let actual = progress.get("items")?.as_list()?;
+            if actual.len() > items.len() { return None; }
+            let mut verified = std::collections::BTreeMap::new();
+            for row in actual {
+                let id = row.text("id")?;
+                if !items.iter().any(|item| item.text("id") == Some(id)) || verified.insert(id, row).is_some() {
+                    return None;
+                }
+            }
+            if let Some(id) = progress.text("activeId") {
+                if verified.contains_key(id) || !items.iter().any(|item| item.text("id") == Some(id) && item.text("state") == Some("ready")) {
+                    return None;
+                }
+                active = Some(id);
+            }
+            results = verified;
+            Some(())
+        }).is_some();
+        let mut done = 0;
+        for item in items.iter().take(12) {
+            let Some(id) = item.text("id") else { continue };
+            let label: String = item.text("label").unwrap_or(id).chars().filter(|ch| !ch.is_control()).take(112).collect();
+            let title = if label.is_empty() { t.t("native.component") } else { t.text(&label) };
+            if active == Some(id) {
+                active_title = Some(progress.and_then(|progress| component_transfer_detail(progress, id, t)).unwrap_or_else(|| title.clone()));
+            }
+            let row = results.get(id).copied();
+            let (key, tone) = match row.and_then(|row| row.text("outcome")) {
+                Some("updated") => {
+                    if item.text("state") == Some("ready") { done += 1; }
+                    (if matches!(id, "launcher" | "backend") && row.is_some_and(|row| row.flag("committed") == Some(true)) {
+                        "updates.restart_pending"
+                    } else { "updates.updated" }, "done")
+                }
+                Some("failed-before-commit") => ("native.failed_before_applying_28c8b2eeb1", "attention"),
+                Some("committed-needs-attention") => ("native.applied_needs_attention_d618131048", "attention"),
+                Some("stale") => ("native.stale_plan_6422449330", "attention"),
+                Some("not-run") => ("updates.not_run", "idle"),
+                Some("skipped") => ("updates.skipped", "idle"),
+                Some("deferred") => ("updates.deferred", "idle"),
+                Some("unchanged") => ("updates.unchanged", "idle"),
+                Some(_) => ("native.result_could_not_be_verified_72141c5376", "attention"),
+                None if active == Some(id) => ("updates.in_progress", "active"),
+                None => (match item.text("state") {
+                    Some("skipped") => "updates.skipped",
+                    Some("unchanged") => "updates.unchanged",
+                    Some("deferred") => "updates.deferred",
+                    Some("ready") if measured => "updates.queued",
+                    _ => "updates.not_reported",
+                }, "idle"),
+            };
+            rows.push(crate::generated::ComponentUpdateRow { title: title.into(), detail: Default::default(), status: t.t(key).into(), tone: tone.into() });
+        }
+        indeterminate = !measured || total == 0;
+        if indeterminate {
+            summary = t.t_values("updates.planned_count", &[("total", &total.to_string())]);
+        } else {
+            fraction = done as f32 * 100.0 / total as f32;
+            summary = t.t_values("updates.finished_count", &[("done", &done.to_string()), ("total", &total.to_string())]);
+        }
+    }
+    ui.set_dialog_update_review(review);
+    ui.set_dialog_update_rows(sync_model(ui.get_dialog_update_rows(), rows));
+    ui.set_dialog_update_summary(summary.into());
+    ui.set_dialog_update_completion(fraction);
+    ui.set_dialog_update_indeterminate(indeterminate);
+    active_title
+}
 
 fn same_game_controls(a: &GameCard, b: &GameCard) -> bool {
     a.key == b.key && a.product == b.product && a.action == b.action
@@ -1295,16 +1405,19 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
     let can_stop = ctrl.can_stop_game(&detail.id);
     let installed = game.is_some();
     let queued = ctrl.detail_install_queued();
+    let install_pending = !installed && !queued && ctrl.install_preview_pending(&detail.product_id);
+    let install_retry = !installed && !queued && ctrl.install_preview_retry(&detail.product_id);
     ui.set_detail_play_visible(installed || ctrl.detail_install_access());
     ui.set_detail_play_mode(if launch_busy { "stop" } else if installed { "play" } else { "install" }.into());
     ui.set_detail_play_label(if operation.is_some_and(|op|op.text("status")==Some("finalizing")){t.text("Finishing saves...")}else if launch_busy { t.t("ui.stop_cae7d57") } else if installed { t.t("ui.play_436e610") }
-        else if queued { t.t("ui.in_install_queue_7c818f2") } else if ctrl.detail_checks_package() { t.text("Check packages") }
+        else if queued { t.t("ui.in_install_queue_7c818f2") } else if install_pending { t.t("ui.preparing_5d1fa38") }
+        else if install_retry { t.t("ui.try_again_d8b839") } else if ctrl.detail_checks_package() { t.text("Check packages") }
         else if ctrl.detail_bundle_install() { t.t("ui.verify_and_install_27d773b") }
         else if ctrl.detail_subscription_base().is_some() { t.t("native.install_base_game_0d86450a4f") }
         else { t.t("ui.install_569ca49") }.into());
     let staged = game.as_ref().is_some_and(|game| game.install_state == "staged");
     ui.set_detail_play_enabled(!staged && (can_stop || ctrl.can_launch_detail() || ctrl.can_install_detail()));
-    ui.set_detail_play_busy(launch_busy && !can_stop);
+    ui.set_detail_play_busy((launch_busy && !can_stop)||install_pending);
     let update = if installed && !launch_busy {ctrl.game_update_button(&detail.id)} else {None};
     ui.set_detail_update_enabled(update.as_ref().is_some_and(|item|item.enabled));
     ui.set_detail_update_label(update.map(|item|if item.action=="apply-game-update"&&item.label==t.t("ui.update_game_60a47ea"){t.t("native.update_c1c1009d3f")}else{item.label}).unwrap_or_default().into());
@@ -1795,6 +1908,8 @@ fn paint_queue(ctrl: &mut Controller, ui: &App) {
             retry_label: match task.kind.as_deref() {
                 Some("update") => t.text("Check update again"),
                 Some("content") => t.text("Check add-on again"),
+                _ if ctrl.install_preview_pending(&task.id) => t.t("ui.preparing_5d1fa38"),
+                _ if ctrl.install_preview_retry(&task.id) => t.t("ui.try_again_d8b839"),
                 _ => t.t("ui.retry_installation_c427806"),
             }.into(),
             show_remove: task.terminal() && ctrl.implemented("remove-download"),
@@ -2260,7 +2375,7 @@ fn paint_store(ctrl: &mut Controller, ui: &App) {
     // The loading block is shown only before the FIRST reply; once a featured
     // page is applied the rail owns the area and the block is not instantiated.
     ui.set_store_featured_loading(!collection && state.featured_loading && state.featured.is_none() && state.search.is_none());
-    let search_mode = collection || state.search.is_some() || state.searching || state.search_error.is_some();
+    let search_mode = ctrl.store_grid_search_mode();
     ui.set_store_search_mode(search_mode);
     ui.set_store_searching(if collection{ctrl.gamepass.phase==crate::controller::GamepassPhase::Loading}else{state.searching});
     if search_mode {
@@ -2301,23 +2416,7 @@ fn paint_store(ctrl: &mut Controller, ui: &App) {
 
     // Grid rows: search results, or the featured landing after its first three
     // tiles continued by the browse collection (deduplicated by product id).
-    let mut products: Vec<Json> = Vec::new();
-    if collection{products=ctrl.gamepass.shelf.as_ref().map(|page|page.items("products").to_vec()).unwrap_or_default();}
-    else if let Some(search) = &state.search {
-        products = search.items("products").to_vec();
-    } else if !search_mode {
-        if let Some(landing) = &state.featured {
-            products.extend(landing.items("products").iter().skip(3).cloned());
-        }
-        if let Some(browse) = &state.browse {
-            for product in browse.items("products") {
-                let id = product.text("productId").unwrap_or("");
-                if !products.iter().any(|entry| entry.text("productId") == Some(id)) {
-                    products.push(product.clone());
-                }
-            }
-        }
-    }
+    let products: Vec<Json> = ctrl.store_grid_products().into_iter().cloned().collect();
     let page = if state.search.is_some() { state.search.clone() } else { state.browse.clone() };
     let has_more = if collection {false}else if search_mode { state.search.as_ref().is_some_and(|page| page.bool_or("hasMore", false) && page.text("cursor").is_some()) } else { state.browse.as_ref().is_some_and(|page| page.bool_or("hasMore", false)) };
     ui.set_store_has_more(has_more);
@@ -2365,12 +2464,17 @@ fn paint_store(ctrl: &mut Controller, ui: &App) {
         let can_install = ctrl.implemented("start-install") && installability == "supported" && !is_installed && !is_queued && licensed;
         let can_open_store = id.len() == 12 && id.bytes().all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit());
         let store_page = !licensed || installability != "supported";
+        let preparing=can_install && ctrl.install_preview_pending(id);
         let label = if store_page {
             t.t("ui.store_page_9c667df")
         } else if is_installed {
             t.t("ui.installed_f8b32f4")
         } else if is_queued {
             t.t("ui.in_install_queue_7c818f2")
+        } else if preparing {
+            t.t("ui.preparing_5d1fa38")
+        } else if can_install && ctrl.install_preview_retry(id) {
+            t.t("ui.try_again_d8b839")
         } else if bundle {
             t.t("ui.verify_and_install_27d773b")
         } else if base.is_some() {
@@ -2388,9 +2492,9 @@ fn paint_store(ctrl: &mut Controller, ui: &App) {
             art: image.clone().unwrap_or_default(),
             loaded: image.is_some(),
             action: label.into(),
-            action_enabled: if store_page { can_open_store } else { can_install },
+            action_enabled: if store_page { can_open_store } else { can_install && ctrl.install_controls_available() },
             install_action: !store_page,
-            busy: false,
+            busy: preparing,
             verify: false,
             focus_id: 3100 + index as i32 + 10,
             action_id: 3400 + index as i32,
@@ -2521,19 +2625,21 @@ fn paint_overlays(ctrl: &mut Controller, ui: &App) {
     ui.set_dialog_save_import_destination(t.t("native.destination_in_nexus_e87ba85cb2").into());
     ui.set_dialog_save_import_note(t.t("native.close_the_previous_launcher_and_any_games_986de18484").into());
     let location_step=ctrl.dialog.as_ref().is_some_and(|d|d.kind=="package-location");
-    let content_open=ctrl.dialog.as_ref().is_some_and(|d|matches!(d.kind.as_str(),"package-content"|"package-location"))&&ctrl.install_content_selection().is_some();
+    let content_open=ctrl.dialog.as_ref().is_some_and(|d|matches!(d.kind.as_str(),"package-content"|"package-location"))
+        && ctrl.install_content_selection().is_some();
+    let active_component = paint_component_checklist(ui, ctrl, &t);
     match &ctrl.dialog {
         Some(dialog) => {
             ui.set_dialog_title(dialog.title.clone().into());
             let detail = if dialog.kind == "component-update-running" {
-                ctrl.component_update_phase(&dialog.target).unwrap_or_else(|| dialog.detail.clone())
+                active_component.or_else(|| ctrl.component_update_phase(&dialog.target).map(|phase| t.text(&phase))).unwrap_or_else(|| dialog.detail.clone())
             } else if dialog.kind == "vc-running" {
                 ctrl.vc_phase(&dialog.target).unwrap_or_else(|| dialog.detail.clone())
             } else if dialog.kind=="runtime-import-running"{
                 ctrl.snapshot().child("runtimeImport").filter(|v|v.text("requestId")==Some(dialog.target.as_str())).and_then(|v|v.text("phase")).map(|p|t.text(p)).unwrap_or_else(||dialog.detail.clone())
             } else { dialog.detail.clone() };
             ui.set_dialog_detail(detail.into());
-            ui.set_dialog_scroll_detail(matches!(dialog.kind.as_str(), "package-preview" | "component-update-preview" | "component-update-result" | "component-restart" | "backend-package-check" | "diagnostic-report" | "backend-diagnostics" | "runtime-import-confirm" | "runtime-import-result"));
+            ui.set_dialog_scroll_detail(matches!(dialog.kind.as_str(), "package-preview" | "component-update-result" | "component-restart" | "backend-package-check" | "diagnostic-report" | "backend-diagnostics" | "runtime-import-confirm" | "runtime-import-result"));
             ui.set_dialog_log_style(matches!(dialog.kind.as_str(),"diagnostic-report"|"backend-diagnostics"));
             ui.set_dialog_cancel(dialog.cancel.clone().into());
             ui.set_dialog_confirm(dialog.confirm.clone().unwrap_or_else(|| t.t("ui.save_1509f56")).into());
@@ -2566,8 +2672,7 @@ fn paint_overlays(ctrl: &mut Controller, ui: &App) {
     ui.set_install_content_open(content_open);
     ui.set_install_location_step(location_step);
     if !content_open || !location_step { ui.set_install_library_dropdown_open(false); }
-    if content_open && !location_step {
-        let (plan,content,selected)=ctrl.install_content_selection().unwrap();
+    if let Some((plan,content,selected))=ctrl.install_content_selection().filter(|_|content_open&&!location_step) {
         let mut rows=Vec::new();
         let package_sizes=|row:&Json| {
             let download=package_bytes(row,"downloadBytes");
@@ -2580,9 +2685,19 @@ fn paint_overlays(ctrl: &mut Controller, ui: &App) {
                 format!("{}: {} · {}: {}",t.text("Download"),size(download),t.text("Installed"),size(installed))
             }
         };
-        if let Some(base)=plan.items("choices").iter().find(|r|r.text("contentId")==Some(content)) {
-            let base_title=base.text("title").map(str::to_owned).unwrap_or_else(||t.t("ui.base_game"));
-            rows.push(crate::generated::InstallContentRow{content_id:content.into(),title:format!("{} ({})",base_title,t.text("Required")).into(),detail:package_sizes(base).into(),checked:true,enabled:false});
+        let choices=plan.items("choices");
+        if choices.len()>1 {
+            for base in choices.iter() {
+                if let (Some(id),Some(title))=(base.text("contentId"),base.text("title")) {
+                    rows.push(crate::generated::InstallContentRow{content_id:format!("base:{id}").into(),title:title.into(),detail:package_sizes(base).into(),checked:id==content,enabled:true});
+                }
+            }
+        }
+        if let Some(base)=choices.iter().find(|r|r.text("contentId")==Some(content)) {
+            if choices.len()==1 {
+                let base_title=base.text("title").map(str::to_owned).unwrap_or_else(||t.t("ui.base_game"));
+                rows.push(crate::generated::InstallContentRow{content_id:content.into(),title:format!("{} ({})",base_title,t.text("Required")).into(),detail:package_sizes(base).into(),checked:true,enabled:false});
+            }
             for addon in base.items("addons") {
                 let cid=addon.text("contentId").unwrap_or("");let checked=selected.iter().any(|s|s==cid);
                 let enabled=addon.bool_or("installable",false)&&!cid.is_empty()&&(checked||selected.len()<32);
@@ -2591,15 +2706,22 @@ fn paint_overlays(ctrl: &mut Controller, ui: &App) {
                 rows.push(crate::generated::InstallContentRow{content_id:cid.into(),title:addon_title.into(),detail:detail.into(),checked,enabled});
             }
         }
-        let (total,known)=ctrl.install_space();
-        let mut summary=if let Some(bytes)=total {format!("{}: {}",t.text("Estimated disk space"),snapshot::size_text(bytes))}
-            else if known>0.0 {format!("{}: {}",t.t("native.minimum_disk_space_01ea7ac940"),snapshot::size_text(known))}
-            else {t.t("native.the_store_did_not_report_a_package_size_dc915816f8")};
-        summary.push_str(&format!("\n{}: {}",t.text("Selected add-ons"),selected.len()));
-        let mut detail=t.text("The base game is required. Only add-ons with current Store access and a matching PC package can be selected.");
-        if let Some(note)=plan.text("addonsUnavailable"){detail.push_str(&format!("\n{}",t.text(note)));}
-        ui.set_dialog_detail(detail.into());ui.set_install_content_summary(summary.into());
-        ui.set_install_content_items(sync_model(ui.get_install_content_items(),rows));
+        if content.is_empty() {
+            ui.set_dialog_detail(t.t("ui.choose_files_to_install_4a6019d").into());
+            ui.set_dialog_confirm(t.t("ui.next_1ff57a2").into());
+            ui.set_install_content_summary("".into());
+            ui.set_install_content_items(sync_model(ui.get_install_content_items(),rows));
+        } else {
+            let (total,known)=ctrl.install_space();
+            let mut summary=if let Some(bytes)=total {format!("{}: {}",t.text("Estimated disk space"),snapshot::size_text(bytes))}
+                else if known>0.0 {format!("{}: {}",t.t("native.minimum_disk_space_01ea7ac940"),snapshot::size_text(known))}
+                else {t.t("native.the_store_did_not_report_a_package_size_dc915816f8")};
+            summary.push_str(&format!("\n{}: {}",t.text("Selected add-ons"),selected.len()));
+            let mut detail=t.text("The base game is required. Only add-ons with current Store access and a matching PC package can be selected.");
+            if let Some(note)=plan.text("addonsUnavailable"){detail.push_str(&format!("\n{}",t.text(note)));}
+            ui.set_dialog_detail(detail.into());ui.set_install_content_summary(summary.into());
+            ui.set_install_content_items(sync_model(ui.get_install_content_items(),rows));
+        }
     }
     if content_open && location_step {
         let mut rows=Vec::new();
@@ -2776,19 +2898,12 @@ fn paint_library(ctrl: &mut Controller, ui: &App, snapshot: &Json, games: &[Game
         .cloned()
         .collect();
     installed.sort_by(|left, right| left.title.to_lowercase().cmp(&right.title.to_lowercase()));
-    let installed_keys: std::collections::HashSet<String> = games.iter()
-        .flat_map(|game| [game.store_id.as_deref(), game.offer_product_id.as_deref()]).flatten().map(str::to_uppercase).collect();
+    let account_grid_product=library_grid_filter(games,&state.query,&state.play_state);
     let products: Vec<&Json> = page
         .map(|page| {
             page.items("products")
                 .iter()
-                .filter(|product| {
-                    let id = product.text("productId").unwrap_or("").to_uppercase();
-                    let install_id = product.text("installProductId").unwrap_or("").to_uppercase();
-                    !installed_keys.contains(&id) && (install_id.is_empty() || !installed_keys.contains(&install_id))
-                })
-                .filter(|product| crate::domain::util::library_product_matches_play_state(product.text("installability").unwrap_or(""), &state.play_state))
-                .filter(|product| matches_title(product.text("title").unwrap_or("")))
+                .filter(|product| account_grid_product(product))
                 .collect()
         })
         .unwrap_or_default();
@@ -2843,6 +2958,7 @@ fn paint_library(ctrl: &mut Controller, ui: &App, snapshot: &Json, games: &[Game
         let label = if unsupported { t.t("ui.store_page_9c667df") }
             else if queued { t.t("ui.in_install_queue_7c818f2") }
             else if preparing { t.t("ui.preparing_5d1fa38") }
+            else if ctrl.install_preview_retry(id) { t.t("ui.try_again_d8b839") }
             else if !installable {t.t("native.check_support_8e1821f88e")}
             else if product.text("access")==Some("bundle") {t.t("ui.verify_and_install_27d773b")}
             else { t.t("ui.install_569ca49") };

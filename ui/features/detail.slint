@@ -261,6 +261,7 @@ export component GameDetailPage inherits Rectangle {
     in property <string> readiness-tone;
     in property <image> hero;
     in property <bool> hero-loaded;
+    in property <bool> reduce-motion: false;
     out property <int> hero-aspect: hero-panel.width > 0px ? min(28, max(4, Math.round(4 * hero-panel.width / hero-panel.height))) : 0;
     in property <string> play-label;
     in property <string> play-mode;
@@ -408,8 +409,11 @@ export component GameDetailPage inherits Rectangle {
                 // flashing a different colored plate behind them.
                 Image {
                     x: 0px; y: 0px; width: parent.width; height: parent.height;
-                    source: root.hero; image-fit: fill; opacity: root.hero-loaded ? 1 : 0;
-                    animate opacity { duration: 140ms; easing: ease-out; }
+                    source: root.hero; image-fit: fill;
+                    property <float> loaded-opacity: root.hero-loaded ? 1 : 0;
+                    property <float> faded-opacity: self.loaded-opacity;
+                    opacity: root.reduce-motion ? self.loaded-opacity : self.faded-opacity;
+                    animate faded-opacity { duration: root.reduce-motion ? 0ms : 140ms; easing: ease-out; }
                 }
                 hero-copy := VerticalLayout {
                     x: root.narrow ? 19px : 32px;

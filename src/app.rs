@@ -243,6 +243,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Err(Box::new(error));
         }
     };
+    // Opt out of route motion without a new setting or a platform dependency.
+    ui.set_reduce_motion(shortcut_only || std::env::var("NEXUS_REDUCE_MOTION").as_deref() == Ok("1"));
     // App::new selects a backend; the Wayland/X11 identity is applied on show.
     slint::set_xdg_app_id(crate::platform::guide_shortcut::APP_ID)?;
     if crate::app_paths::APPIMAGE && !isolated && crate::app_paths::shortcut_entry().is_ok() {

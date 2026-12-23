@@ -158,7 +158,7 @@ export component StorePage inherits Rectangle {
         PadScrollHook { layer: PadScrollLayer.page; advance(delta) => { scroll.viewport-y = max(min(0px, scroll.height - scroll.viewport-height), min(0px, scroll.viewport-y - delta)); } }
         width: parent.width;
         height: parent.height;
-        interactive: false;
+        mouse-drag-pan-enabled: false;
         content-height: content-stack.height + 40px;
         Timer {
             interval: 64ms;

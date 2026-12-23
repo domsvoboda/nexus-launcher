@@ -204,15 +204,17 @@ pub(crate) fn stage(
     target: &InstallTarget,
     profile: &std::path::Path,
     cancel: &std::sync::atomic::AtomicBool,
+    transfer: &crate::core_components::transfer::Meter,
 ) -> io::Result<()> {
     let exact = lookup(env!("CARGO_PKG_VERSION"), |url, limit| {
         crate::core_components::fetch(url, limit, cancel)
     })?
     .filter(|r| r == target && r.compatible)
     .ok_or_else(|| crate::core_components::stale("The reviewed launcher changed. Check again."))?;
-    let mut data = crate::core_components::asset_response(&exact.url, true, cancel)?
+    let data = crate::core_components::asset_response(&exact.url, true, cancel)?
         .into_body()
         .into_reader();
+    let mut data = crate::core_components::transfer::Meter::reader(Some(transfer), data, Some(exact.size));
     let location = launcher_location()?;
     stage_with(&location, profile, &exact, &mut data, cancel)
 }

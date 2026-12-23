@@ -11,7 +11,9 @@ import { GameArt } from "../components.slint";
 import { DownloadRow, GameUpdateRow } from "../models.slint";
 import { Tooltip } from "overlays.slint";
 
-export component DownloadItem inherits Rectangle {
+struct QueueLogAnchor { id: string, x: length, y: length, width: length, height: length }
+
+component DownloadItem inherits Rectangle {
     in property <DownloadRow> task;
     in property <bool> hovered: false;
     callback pause;
@@ -20,6 +22,7 @@ export component DownloadItem inherits Rectangle {
     callback toggle-log;
     callback open-folder;
     callback remove;
+    callback log-position(QueueLogAnchor);
 
     private property <length> inset: 17px;
     private property <length> copy-x: 69px;
@@ -210,7 +213,8 @@ export component DownloadItem inherits Rectangle {
             remove-hit := TouchArea { enabled: !task.busy; clicked => { Focus.request(task.remove-id, Kind.Button); root.remove(); } }
         }
     }
-    if task.expanded: Rectangle {
+    log-frame := Rectangle {
+        visible: task.expanded;
         x: 17px;
         y: root.log-top;
         width: parent.width - 34px;
@@ -218,24 +222,20 @@ export component DownloadItem inherits Rectangle {
         background: #111315;
         border-width: 1px;
         border-color: #3b3f44;
-        log-scroll := ScrollView {
-            x: 8px; y: 5px;
-            width: parent.width - 16px;
-            height: parent.height - 10px;
-            content-width: self.visible-width;
-            content-height: log-text.preferred-height + 12px;
-            log-text := Text {
-                x: 3px; y: 6px;
-                width: log-scroll.visible-width - 6px;
-                height: self.preferred-height;
-                text: task.log;
-                color: #b0b6bb;
-                font-family: "monospace";
-                font-size: 11px;
-                wrap: word-wrap;
-            }
-        }
     }
+    // As with Ring geometry, wait until the repeater has inserted this row.
+    private property <bool> log-anchor-ready: false;
+    Timer {
+        interval: 1ms;
+        running: task.expanded && !root.log-anchor-ready;
+        triggered => { root.log-anchor-ready = true; }
+    }
+    private property <QueueLogAnchor> anchor: log-anchor-ready && task.expanded ? {
+        id: task.id, x: log-frame.absolute-position.x + 8px,
+        y: log-frame.absolute-position.y + 5px,
+        width: log-frame.width - 16px, height: log-frame.height - 10px,
+    } : {};
+    changed anchor => { if root.anchor.id != "" { root.log-position(root.anchor); } }
 }
 
 component QueueTab inherits Rectangle {
@@ -287,12 +287,14 @@ export component QueuePage inherits Rectangle {
 
     background: transparent;
     vertical-stretch: 1.0;
+    clip: true;
+    private property <QueueLogAnchor> log-anchor;
 
     pad-page-view := Flickable {
         PadScrollHook { layer: PadScrollLayer.page; advance(delta) => { pad-page-view.viewport-y = max(min(0px, pad-page-view.height - pad-page-view.viewport-height), min(0px, pad-page-view.viewport-y - delta)); } }
         width: parent.width;
         height: parent.height;
-        interactive: false;
+        mouse-drag-pan-enabled: false;
         content := VerticalLayout {
             width: min(parent.width, 1460px) - 2 * (root.narrow ? 20px : 38px);
             x: (parent.width - self.width) / 2;
@@ -379,6 +381,7 @@ export component QueuePage inherits Rectangle {
                 }
                 for row[i] in root.rows : DownloadItem {
                     task: row;
+                    log-position(anchor) => { root.log-anchor = anchor; }
                     pause => { root.pause(row.id); }
                     cancel => { root.cancel(row.id); }
                     retry => { root.retry(row.id); }
@@ -388,6 +391,33 @@ export component QueuePage inherits Rectangle {
                 }
             }
             Rectangle { height: 40px; }
+        }
+    }
+
+    // Both surfaces pan vertically. A nested Flickable lets the page grab
+    // a touch before the log can pan. Keep the log in the same visual slot,
+    // but as a sibling above the page so it receives its own gestures first.
+    for row in root.rows: Rectangle {
+        visible: row.expanded && row.id == root.log-anchor.id;
+        x: root.log-anchor.x - root.absolute-position.x;
+        y: root.log-anchor.y - root.absolute-position.y;
+        width: root.log-anchor.width;
+        height: root.log-anchor.height;
+        if row.expanded: log-scroll := ScrollView {
+            width: parent.width;
+            height: parent.height;
+            content-width: self.visible-width;
+            content-height: log-text.preferred-height + 12px;
+            log-text := Text {
+                x: 3px; y: 6px;
+                width: log-scroll.visible-width - 6px;
+                height: self.preferred-height;
+                text: row.log;
+                color: #b0b6bb;
+                font-family: "monospace";
+                font-size: 11px;
+                wrap: word-wrap;
+            }
         }
     }
 }
