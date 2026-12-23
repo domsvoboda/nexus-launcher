@@ -38,7 +38,8 @@ fn sidebar_tabs_return_from_most_recent_game_detail() {
     });
     let pixels = RefCell::new(vec![Rgb8Pixel::default(); 1280 * 800]);
     let frame = || {
-        for _ in 0..4 {
+        // These assertions sample the settled active marker, not its flight.
+        for _ in 0..7 {
             clock.set(clock.get() + Duration::from_millis(20));
             slint::platform::update_timers_and_animations();
             window.draw_if_needed(|r| { r.render(&mut pixels.borrow_mut(), 1280); });
@@ -93,6 +94,184 @@ fn sidebar_tabs_return_from_most_recent_game_detail() {
         assert_eq!(restored, active, "{page} must regain its highlight on return");
     }
     assert!(stuck.is_empty(), "Clicking the parent tab left game details open on {stuck:?}");
+}
+
+#[test]
+fn route_motion_moves_the_live_scene_without_queuing_input_or_repaints() {
+    use crate::generated::Focus;
+    use serde_json::json;
+    use slint::platform::{PointerEventButton, WindowEvent};
+
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform { window: window.clone(), clock: clock.clone() })).unwrap();
+    let ui = crate::generated::App::new().unwrap();
+    window.set_size(PhysicalSize::new(1280, 800));
+    ui.show().unwrap();
+    let ctrl = Rc::new(RefCell::new(Controller::new(crate::i18n::Lang::new("en"))));
+    let (wire, _) = crate::wire::Wire::capturing_for_tests();
+    let ready = crate::domain::connection::Connection::Ready;
+    let snapshot = json!({"portablePlay":true, "settings":{"firstRunCompleted":true}, "games":[
+        {"id":"first","title":"Fixture Game","path":"/unexecuted/one","installState":"ready","lastPlayed":"2026-12-22T00:00:00Z"},
+        {"id":"second","title":"Second Fixture","path":"/unexecuted/two","installState":"ready"}
+    ]});
+    let c = ctrl.clone();
+    let weak = ui.as_weak();
+    let capture_wire = wire.clone();
+    ui.on_intent(move |action, target, value| {
+        if let Some(ui) = weak.upgrade() {
+            c.borrow_mut().intent(&ui, &capture_wire, "inert", &crate::domain::connection::Connection::Ready,
+                &action, &target, &value);
+        }
+    });
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let out = reports.clone();
+    ui.global::<Focus>().on_publish(move |generation, id, layer, x, y, width, height, enabled| {
+        out.borrow_mut().push(FocusRectDto { generation, id, layer, x, y, width, height, enabled });
+    });
+    let pixels = RefCell::new(vec![Rgb8Pixel::default(); 1280 * 800]);
+    let frame = |ms| {
+        clock.set(clock.get() + Duration::from_millis(ms));
+        slint::platform::update_timers_and_animations();
+        ui.window().request_redraw();
+        assert!(window.draw_if_needed(|r| { r.render(&mut pixels.borrow_mut(), window.size().width as usize); }));
+        let mut c = ctrl.borrow_mut();
+        for rect in reports.borrow_mut().drain(..) { c.publish_geometry(rect); }
+        c.flush_geometry();
+    };
+    let rect = |id| ctrl.borrow().registry.rect(id).unwrap_or_else(||
+        panic!("Missing live target {id} on {} at {:?}, detail open={}, Play enabled={}",
+            ui.get_page(), clock.get(), ui.get_detail_open(), ui.get_detail_play_enabled()));
+    let click = |x, y| {
+        let position = slint::LogicalPosition::new(x, y);
+        for event in [WindowEvent::PointerMoved { position },
+            WindowEvent::PointerPressed { position, button: PointerEventButton::Left },
+            WindowEvent::PointerReleased { position, button: PointerEventButton::Left }] {
+            ui.window().dispatch_event(event);
+        }
+    };
+    let click_tab = |id| {
+        let r = rect(id);
+        click((r.left + r.right) / 2., (r.top + r.bottom) / 2.);
+    };
+    let marker_center = || {
+        let px = pixels.borrow();
+        let x = 14;
+        let width = window.size().width as usize;
+        let ys: Vec<_> = (71..240).filter(|y| px[y * width + x] == Rgb8Pixel { r: 0x8e, g: 0x96, b: 0x9e }).collect();
+        if ys.is_empty() { None } else { Some(ys[ys.len() / 2]) }
+    };
+    let open = |id: &str| ctrl.borrow_mut().intent(&ui, &wire, "inert", &ready, "open-library-game", id, "");
+
+    ctrl.borrow_mut().implemented.push("launch-game".into());
+    ctrl.borrow_mut().apply_snapshot(&ui, &snapshot);
+    frame(16);
+    frame(16);
+    let home = marker_center().unwrap();
+    let search = rect(1010);
+    ui.set_pad(true);
+    ctrl.borrow_mut().focus_moved(&ui, 1102);
+    frame(8);
+    assert_eq!(ui.get_page(), "home", "Pad focus alone must not navigate");
+    assert_eq!(marker_center(), Some(home));
+    ui.set_pad(false);
+
+    click_tab(1102);
+    assert_eq!(ui.get_page(), "library");
+    frame(1);
+    frame(24);
+    assert!((home + 1..home + 53).contains(&marker_center().unwrap()));
+    click_tab(1101);
+    assert_eq!(ui.get_page(), "home");
+    frame(4);
+    click_tab(1102);
+    frame(4);
+    click_tab(1103);
+    assert_eq!(ui.get_page(), "store");
+    frame(1);
+    frame(128);
+    assert_eq!(marker_center(), Some(home + 106));
+    assert_eq!(rect(1010).left, search.left, "Shared search bar must stay fixed");
+
+    open("first");
+    assert!(ui.get_detail_open());
+    frame(1);
+    frame(1);
+    let back = rect(7200);
+    let flight = rect(7210);
+    let flying_pixels = pixels.borrow().clone();
+    assert_eq!(marker_center(), None);
+    // Click near the moving control's right edge. A hit box left at its
+    // resting position would not own this point. It must close immediately.
+    click(back.right - 1., (back.top + back.bottom) / 2.);
+    assert!(!ui.get_detail_open());
+    assert_eq!(ui.get_page(), "store");
+    frame(2);
+    open("first");
+    frame(1);
+    frame(1);
+    let reopened = rect(7210);
+    assert!((reopened.left - flight.left).abs() < 0.4);
+    frame(128);
+    let rest = rect(7210);
+    assert!(flight.left - rest.left > 3. && flight.left - rest.left <= 4.);
+    assert!(back.left - rect(7200).left > 3.);
+    assert_eq!(flight.top, rest.top);
+    let title_pixels = |image: &[Rgb8Pixel]| {
+        let left = rest.left as usize - 2;
+        ((rest.top as usize - 70)..(rest.top as usize - 12)).flat_map(|y|
+            image[y * 1280 + left..y * 1280 + left + 300].iter().copied()).collect::<Vec<_>>()
+    };
+    let title_at_rest = title_pixels(&pixels.borrow());
+    assert!(title_at_rest.iter().any(|px| px.r > 210), "Fixture must have visible copy above Play");
+    assert_ne!(title_pixels(&flying_pixels), title_at_rest, "Title moves even with no artwork");
+
+    let mut hero = slint::SharedPixelBuffer::<Rgb8Pixel>::new(80, 24);
+    hero.make_mut_slice().fill(Rgb8Pixel { r: 10, g: 110, b: 220 });
+    ui.set_detail_hero(slint::Image::from_rgb8(hero));
+    ui.set_detail_hero_loaded(true);
+    frame(8);
+    assert_eq!(rect(7210).left, rest.left, "Late artwork must not replay the entrance");
+    ctrl.borrow_mut().apply_snapshot(&ui, &snapshot);
+    // A snapshot starts a fresh focus generation. The first turn arms each
+    // Ring's publication timer; the next turn publishes the new geometry.
+    frame(8);
+    frame(8);
+    assert_eq!(rect(7210).left, rest.left, "Snapshot repaint must not replay the entrance");
+    open("first");
+    frame(8);
+    assert_eq!(rect(7210).left, rest.left, "Opening the current detail again must not replay the entrance");
+
+    open("second");
+    frame(1);
+    frame(1);
+    assert_eq!(ctrl.borrow().detail.id, "second");
+    assert!(rect(7210).left - rest.left > 3., "A distinct detail must animate without remounting");
+    ui.set_reduce_motion(true);
+    frame(1);
+    assert_eq!(rect(7210).left, rest.left, "Reduction must snap an in-flight transition");
+    ui.set_reduce_motion(false);
+    frame(1);
+    assert_eq!(rect(7210).left, rest.left, "Re-enabling motion must not resurrect the old entrance");
+    ui.set_reduce_motion(true);
+    click_tab(1102);
+    frame(1);
+    assert_eq!(marker_center(), Some(home + 53));
+    open("first");
+    frame(1);
+    frame(1);
+    assert_eq!(rect(7210).left, rest.left, "New detail is already settled with reduced motion");
+
+    ui.set_reduce_motion(false);
+    ui.set_narrow_sidebar(true);
+    window.set_size(PhysicalSize::new(980, 720));
+    frame(8);
+    click_tab(1101);
+    frame(1);
+    frame(8);
+    assert_eq!(ui.get_page(), "home");
+    assert_eq!(marker_center(), None, "Compact sidebar must not animate a hidden marker");
+    assert!(rect(1010).left < search.left);
 }
 
 #[test]
@@ -3982,6 +4161,7 @@ fn compiled_runtime_updates_replace_manual_cleanup_and_report_retained_versions(
 #[test]
 fn general_settings_have_a_scoped_backend_update_and_no_saved_data_import() {
     use serde_json::json;
+    use slint::Model;
     let window=MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let clock=Rc::new(Cell::new(Duration::ZERO));
     slint::platform::set_platform(Box::new(ScenePlatform{window:window.clone(),clock:clock.clone()})).unwrap();
@@ -4021,7 +4201,13 @@ fn general_settings_have_a_scoped_backend_update_and_no_saved_data_import() {
     c.intent(&ui,&wire,"fixture",ready,"settings-backend-update","","");
     assert!(frames.try_recv().is_err());
     assert_eq!(c.dialog.as_ref().and_then(|d|d.confirm.as_deref()),Some("Update backend"));
+    assert!(ui.get_dialog_update_review());
+    assert_eq!(ui.get_dialog_update_rows().row_count(),1);
+    assert_eq!(ui.get_dialog_update_rows().row_data(0).unwrap().detail,"0.2.17 → 0.2.18");
+    assert!(ui.get_dialog_detail().contains("Only Nexus Backend"));
+    assert!(ui.get_dialog_update_summary().is_empty());
     c.intent(&ui,&wire,"fixture",ready,"dialog-cancel","","");
+    assert!(frames.try_recv().is_err());
     c.intent(&ui,&wire,"fixture",ready,"runtime-folder-open","/not-a-trusted-argument","");
     let folder:serde_json::Value=serde_json::from_slice(&frames.try_recv().unwrap()[4..]).unwrap();
     assert_eq!(folder["method"],"runtime-folder");assert_eq!(folder["args"],json!([]));
@@ -4757,8 +4943,13 @@ fn library_install_pointer_and_pad_work_through_both_steps_and_pending_plan() {
     let card = ui.get_library_rows().row_data(0).unwrap().cards.row_data(0).unwrap();
     for i in 0..crate::wire::MAX_INFLIGHT { wire.reserve(&format!("art-{i}"),crate::core_catalog::ARTWORK).unwrap(); }
     click(card.action_id);
-    assert!(ui.get_dialog_open() && !ui.get_dialog_show_confirm());
-    assert_eq!(ui.get_dialog_title(),"Preparing installation");
+    let assert_inline_card = || {
+        assert!(!ui.get_install_content_open() && !ui.get_dialog_open() && !ui.get_picker_open());
+        let current=ui.get_library_rows().row_data(0).unwrap().cards.row_data(0).unwrap();
+        assert!(current.busy && !current.action_enabled);
+        assert_eq!(current.action,"Preparing…");
+    };
+    assert_inline_card();
     let from_card=take(); assert_eq!(from_card["method"],"install-plan"); assert_eq!(from_card["args"],json!([ID]));
     const CONTENT:&str="12345678-1234-abcd-9876-123456789abc";
     const ADDON:&str="22345678-1234-abcd-9876-123456789abc";
@@ -4772,23 +4963,60 @@ fn library_install_pointer_and_pad_work_through_both_steps_and_pending_plan() {
     ui.set_pad(true);ui.global::<crate::generated::Focus>().set_pad(true);
     ctrl.borrow_mut().pad_mode=true;
     frame();
-    for _ in 0..3 {
-        // Host flushes publications after these repaints, before it samples A.
-        let mut c=ctrl.borrow_mut();c.paint_artwork(&ui);c.flush_geometry();
-        assert!(c.activation_rect(8800,c.paint_generation,&ui).is_some(),"Cancel must remain actionable while install-plan is pending");
-    }
-    press(PadAction::Accept,8800);answer(&from_card,plan.clone());
+    ctrl.borrow_mut().pad_action(&ui,&wire,PadAction::Back);frame();
+    assert_eq!(ui.get_page(),"library");
+    assert!(!ui.get_library_rows().row_data(0).unwrap().cards.row_data(0).unwrap().busy);
+    click(card.action_id);frame();
+    assert_inline_card();
+    assert!(frames.try_recv().is_err(),"same pending intent must not send a second request");
+    // Leaving and returning to the same route must not resurrect the old intent.
+    click(card.focus_id);frame();assert!(ui.get_detail_open());
+    ctrl.borrow_mut().pad_action(&ui,&wire,PadAction::Back);frame();assert!(!ui.get_detail_open());
+    answer(&from_card,plan.clone());
     assert!(!ui.get_dialog_open() && !ui.get_install_content_open());
+    frame();click(card.action_id);let hidden_card=take();assert_inline_card();
+    let query=|text|ctrl.borrow_mut().intent(&ui,&wire,"fixture",&crate::domain::connection::Connection::Ready,"library-query","",text);
+    query("No matching title");frame();
+    assert_eq!(ui.get_library_rows().row_count(),0);
+    query("");frame();
+    assert!(!ui.get_library_rows().row_data(0).unwrap().cards.row_data(0).unwrap().busy);
+    answer(&hidden_card,plan.clone());
+    assert!(!ui.get_install_content_open(),"restoring a filtered-out card is not a new Install intent");
+    frame();click(card.action_id);let current_card=take();
+    ctrl.borrow_mut().paint_artwork(&ui);frame();assert_inline_card();
+    answer(&current_card,plan.clone());
+    assert!(ui.get_install_content_open() && ui.get_dialog_show_confirm());
+    assert!(ui.get_install_content_items().row_data(0).unwrap().checked);
+    ctrl.borrow_mut().pad_action(&ui,&wire,PadAction::Back);
     frame(); click(card.focus_id); frame(); assert!(ui.get_detail_open() && ui.get_detail_play_enabled());
-    click(7210); assert_eq!(ui.get_dialog_title(),"Preparing installation");
+    click(7210); assert!(ui.get_detail_play_busy() && !ui.get_install_content_open() && !ui.get_dialog_open());
+    assert_eq!(ui.get_detail_play_label(),"Preparing…");
     let from_detail=take(); assert_eq!(from_detail["method"],"install-plan"); assert_eq!(from_detail["args"],json!([ID]));
-    answer(&from_detail,plan); assert!(ui.get_install_content_open());
+    let id=from_detail["id"].as_str().unwrap();
+    wire.complete_request(id);
+    ctrl.borrow_mut().response(&ui,&wire,id,false,&Value::Null,Some(&json!({"message":"Busy"})));
     frame();
-    let row={let c=ctrl.borrow();c.activation_rect(11901,c.paint_generation,&ui)
+    assert!(!ui.get_install_content_open() && !ui.get_dialog_open() && !ui.get_detail_play_busy());
+    assert_eq!(ui.get_detail_play_label(),"Try again");
+    click(7210);
+    assert!(!ui.get_install_content_open(),"Retry is not a displayed install plan");
+    let from_retry=take(); assert_eq!(from_retry["method"],"install-plan");
+    let mut variants=plan;
+    variants["choices"].as_array_mut().unwrap().push(json!({"contentId":"32345678-1234-abcd-9876-123456789abc","title":"Other verified variant"}));
+    answer(&from_retry,variants); assert!(ui.get_install_content_open() && !ui.get_picker_open());
+    assert_eq!(ui.get_dialog_title(),"Step 1 of 2: Choose what to install");
+    assert_eq!(ui.get_install_content_items().row_count(),2);
+    assert!(!ui.get_dialog_show_confirm());
+    frame();
+    click(11900);frame();
+    assert!(ui.get_dialog_show_confirm());
+    press(PadAction::Direction(Direction::Down),11901);
+    press(PadAction::Direction(Direction::Down),11902);
+    let row={let c=ctrl.borrow();c.activation_rect(11902,c.paint_generation,&ui)
         .unwrap_or_else(||panic!("first selectable row: focused={}, rows={}",c.focused,ui.get_install_content_items().row_count()))};
     assert!(row.bottom-row.top>=68.,"focus and hit target span the outer add-on card");
-    press(PadAction::Accept,11901);
-    assert!(ui.get_install_content_items().row_data(1).unwrap().checked);
+    press(PadAction::Accept,11902);
+    assert!(ui.get_install_content_items().row_data(2).unwrap().checked);
     frame();press(PadAction::Direction(Direction::Down),11898);
     press(PadAction::Direction(Direction::Right),11899);press(PadAction::Accept,11899);frame();
     assert!(ui.get_install_location_step());
@@ -4831,6 +5059,144 @@ fn library_install_pointer_and_pad_work_through_both_steps_and_pending_plan() {
     answer(&retry,json!({"status":"queued","id":"accepted"}));
     assert_eq!(ui.get_page(),"downloads");
     assert!(!ui.get_install_location_step() && !ui.get_dialog_open());
+}
+
+#[test]
+fn store_preview_uses_the_rendered_collection_not_retained_metadata() {
+    use crate::domain::{connection::Connection,json::Json};
+    use serde_json::{json,Value};
+    use slint::Model;
+    let window=MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(ScenePlatform{window,clock:Rc::new(Cell::new(Duration::ZERO))})).unwrap();
+    let ui=crate::generated::App::new().unwrap();
+    let (wire,frames)=crate::wire::Wire::capturing_for_tests();
+    let mut c=Controller::new(crate::i18n::Lang::new("en"));
+    const ID:&str="9AAAAAAAAAAA";
+    c.implemented.extend(["account-library","store-access","install-plan","start-install"].map(str::to_owned));
+    c.page="store".into();
+    c.apply_snapshot(&ui,&json!({"settings":{"firstRunCompleted":true,"market":"US"},"auth":{"stored":true,"username":"fixture"},"credentialStore":{"provider":"portable"}}));
+    // Applying a new market clears previous catalog state before it can be rendered.
+    c.store.browse=Some(Json::from_value(&json!({"products":[{"productId":ID,"title":"Fixture Store game","installability":"supported"}]})));
+    c.paint(&ui);
+    assert_eq!(ui.get_store_rows().row_count(),1);
+    let take=||serde_json::from_slice::<Value>(&frames.try_recv().unwrap()[4..]).unwrap();
+    let answer=|c:&mut Controller,request:Value,data:Value|{
+        let id=request["id"].as_str().unwrap();assert!(wire.complete_request(id));c.response(&ui,&wire,id,true,&data,None);
+    };
+    c.request_store_access(&ui,&wire,&[ID.to_owned()]);
+    answer(&mut c,take(),json!({"account":"fixture","configuredMarket":"US","expiresAtMs":chrono::Utc::now().timestamp_millis()+60000,"accessByProductId":{(ID):"owned"}}));
+    let action=|c:&mut Controller|c.intent(&ui,&wire,"fixture",&Connection::Ready,"store-action",ID,"");
+    let plan=json!({"rootProductId":ID,"market":"US","choices":[{"contentId":"12345678-1234-abcd-9876-123456789abc","title":"Fixture Store game","downloadBytes":100,"installBytes":200}]});
+    action(&mut c);let hidden=take();assert_eq!(hidden["method"],"install-plan");
+    assert!(ui.get_store_rows().row_data(0).unwrap().cards.row_data(0).unwrap().busy);
+    c.store.search=Some(Json::from_value(&json!({"products":[]})));c.paint(&ui);
+    assert_eq!(ui.get_store_rows().row_count(),0);
+    assert!(c.store_product(ID).is_some(),"browse metadata is still retained");
+    c.store.search=None;c.paint(&ui);
+    answer(&mut c,hidden,plan.clone());
+    assert!(!ui.get_install_content_open(),"restoring the browse collection must not open Step 1");
+    action(&mut c);let current=take();
+    c.store_art_rows=(20,21);c.paint_artwork(&ui);
+    assert!(ui.get_store_rows().row_data(0).unwrap().cards.row_data(0).unwrap().busy);
+    answer(&mut c,current,plan);
+    assert!(ui.get_install_content_open() && ui.get_dialog_show_confirm(),"artwork range and unrelated repaint do not revoke intent");
+    assert!(frames.try_recv().is_err());
+}
+
+#[test]
+fn queue_install_retry_preview_detaches_when_switching_to_updates() {
+    use crate::domain::connection::Connection;
+    use serde_json::{json, Value};
+    use slint::Model;
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(ScenePlatform { window, clock: Rc::new(Cell::new(Duration::ZERO)) })).unwrap();
+    let ui = crate::generated::App::new().unwrap();
+    let (wire, frames) = crate::wire::Wire::capturing_for_tests();
+    let mut c = Controller::new(crate::i18n::Lang::new("en"));
+    const ID: &str = "9AAAAAAAAAAA";
+    const RETRY: &str = "failed-install";
+    c.implemented.extend(["account-library", "install-plan", "start-install"].map(str::to_owned));
+    c.page = "downloads".into();
+    c.apply_snapshot(&ui, &json!({"settings":{"firstRunCompleted":true,"market":"US"},
+        "auth":{"stored":true,"username":"fixture"},"credentialStore":{"provider":"portable"},
+        "downloads":[{"id":RETRY,"kind":"install","status":"failed","productId":ID,"title":"Fixture PC game"}]}));
+    let plan = json!({"rootProductId":ID,"market":"US","choices":[{"contentId":"12345678-1234-1234-1234-123456789abc",
+        "title":"Fixture PC game","downloadBytes":100,"installBytes":200}]});
+    let select = |c: &mut Controller, tab| c.intent(&ui, &wire, "fixture", &Connection::Ready, "queue-tab", tab, "");
+    let request = |c: &mut Controller| {
+        let row = ui.get_queue_rows().row_data(0).expect("failed install is rendered in Downloads");
+        assert_eq!(row.id, RETRY);
+        assert!(row.show_retry && row.retry_enabled);
+        c.intent(&ui, &wire, "fixture", &Connection::Ready, "queue-retry", RETRY, "");
+        assert!(!ui.get_dialog_open() && !ui.get_install_content_open(), "no placeholder during preparation");
+        assert!(!ui.get_queue_rows().row_data(0).unwrap().retry_enabled);
+        let rpc: Value = serde_json::from_slice(&frames.try_recv().unwrap()[4..]).unwrap();
+        assert_eq!(rpc["method"], "install-plan");
+        assert_eq!(rpc["args"], json!([ID]));
+        rpc["id"].as_str().unwrap().to_owned()
+    };
+    let answer = |c: &mut Controller, id: &str| {
+        assert!(wire.complete_request(id));
+        c.response(&ui, &wire, id, true, &plan, None);
+        assert!(frames.try_recv().is_err(), "preflight must not start an install");
+    };
+
+    for return_before_reply in [true, false] {
+        let pending = request(&mut c);
+        select(&mut c, "updates");
+        assert!(ui.get_queue_updates());
+        assert_eq!(ui.get_queue_rows().row_count(), 0);
+        if return_before_reply {
+            select(&mut c, "downloads");
+        }
+        answer(&mut c, &pending);
+        assert!(!ui.get_dialog_open() && !ui.get_install_content_open(), "leaving Downloads must detach the old retry, even after returning");
+        if !return_before_reply {
+            select(&mut c, "downloads");
+        }
+    }
+
+    let current = request(&mut c);
+    c.paint_artwork(&ui);
+    answer(&mut c, &current);
+    assert!(ui.get_install_content_open() && ui.get_dialog_show_confirm());
+    assert_eq!(ui.get_dialog_title(), "Step 1 of 2: Choose what to install");
+    assert_eq!(ui.get_install_content_items().row_count(), 1);
+}
+
+#[test]
+fn install_content_pad_targets_follow_current_rows_past_the_old_limit() {
+    use crate::input::{Direction, PadAction};
+    let window=MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(ScenePlatform{window,clock:Rc::new(Cell::new(Duration::ZERO))})).unwrap();
+    let ui=crate::generated::App::new().unwrap();
+    let mut c=Controller::new(crate::i18n::Lang::new("en"));
+    let (wire,_)=crate::wire::Wire::capturing_for_tests();
+    c.dialog=Some(DialogState{kind:"package-content".into(),target:"fixture".into(),title:String::new(),detail:String::new(),
+        cancel:"Cancel".into(),confirm:None,danger:None,busy:false});
+    c.pad_mode=true;
+    ui.set_install_content_open(true);
+    let rows=|count|crate::ui::models::model((0..count).map(|i|crate::generated::InstallContentRow{
+        content_id:format!("fixture-{i}").into(),title:format!("Item {i}").into(),detail:"".into(),checked:false,enabled:i!=202,
+    }).collect());
+    ui.set_install_content_items(rows(203));
+    c.prepare_input_frame(&ui);
+    let publish=|c:&mut Controller,id,y|c.publish_geometry(FocusRectDto{generation:c.paint_generation as i32,id,layer:0,x:260.,y,width:100.,height:30.,enabled:true});
+    for (id,y) in [(12100,20.),(12101,65.),(12102,105.),(12103,150.),(8800,200.)] { publish(&mut c,id,y); }
+    c.focused=12100;
+    c.flush_geometry();
+    c.pad_action(&ui,&wire,PadAction::Direction(Direction::Down));
+    assert_eq!(c.focused,12101);
+    assert!(matches!(c.pad_action(&ui,&wire,PadAction::Accept),Some(UiInput::Activate(12101,_))));
+    assert!(c.registry.rect(12102).is_none(),"disabled row must not become an action");
+    assert!(c.registry.rect(12103).is_none(),"unmounted row must not become an action");
+    assert!(c.registry.rect(8800).is_none(),"unrelated dialog control must not become an action");
+    ui.set_install_content_items(rows(1));
+    c.prepare_input_frame(&ui);
+    publish(&mut c,12101,65.);
+    c.flush_geometry();
+    assert!(c.registry.rect(12101).is_none(),"reduced model invalidates the previously valid row");
+    assert!(!matches!(c.pad_action(&ui,&wire,PadAction::Accept),Some(UiInput::Activate(12101,_))));
 }
 
 #[test]
@@ -4891,7 +5257,7 @@ fn rapid_recent_reopen_preserves_the_pending_exact_runtime_probe() {
 #[test]
 fn compiled_component_update_preview_apply_and_retry_use_exact_ids() {
     use serde_json::{json,Value};
-    use slint::{LogicalPosition,platform::{PointerEventButton,WindowEvent}};
+    use slint::{LogicalPosition,Model,platform::{PointerEventButton,WindowEvent}};
     let window=MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let clock=Rc::new(Cell::new(Duration::ZERO));
     slint::platform::set_platform(Box::new(ScenePlatform{window:window.clone(),clock:clock.clone()})).unwrap();
@@ -4907,26 +5273,215 @@ fn compiled_component_update_preview_apply_and_retry_use_exact_ids() {
     let c=ctrl.clone();let w=wire.clone();let weak=ui.as_weak();ui.on_intent(move|action,target,value|{
         if let Some(ui)=weak.upgrade(){c.borrow_mut().intent(&ui,&w,"fixture",&crate::domain::connection::Connection::Ready,&action,&target,&value);}
     });
-    let mut pixels=vec![Rgb8Pixel::default();1440*1050];
-    let mut draw=||{for _ in 0..6 {clock.set(clock.get()+Duration::from_millis(35));slint::platform::update_timers_and_animations();window.draw_if_needed(|renderer|{renderer.render(&mut pixels,1440);});}};
+    let pixels=RefCell::new(vec![Rgb8Pixel::default();1440*1050]);
+    let draw=||{for _ in 0..6 {clock.set(clock.get()+Duration::from_millis(35));slint::platform::update_timers_and_animations();window.draw_if_needed(|renderer|{renderer.render(&mut pixels.borrow_mut(),1440);});}};
+    let save = |var| {
+        if let Some(path) = std::env::var_os(var) {
+            let rgb: Vec<u8> = pixels.borrow().iter().flat_map(|pixel| [pixel.r, pixel.g, pixel.b]).collect();
+            image::save_buffer(path, &rgb, 1440, 1050, image::ColorType::Rgb8).unwrap();
+        }
+    };
     let click=|id|{let (x,y)=hits.borrow()[&id];let position=LogicalPosition::new(x,y);assert!((80.0..1000.0).contains(&y),"control y={y}");
         for event in [WindowEvent::PointerMoved{position},WindowEvent::PointerPressed{position,button:PointerEventButton::Left},WindowEvent::PointerReleased{position,button:PointerEventButton::Left}]{ui.window().dispatch_event(event);}};
     let frame=||->Value {serde_json::from_slice(&frames.try_recv().unwrap()[4..]).unwrap()};
     let reply=|req:&Value,result:Value|{let id=req["id"].as_str().unwrap();wire.complete_request(id);ctrl.borrow_mut().response(&ui,&wire,id,true,&result,None);};
     ctrl.borrow_mut().paint(&ui);draw();click(6120);draw();let request=frame();assert_eq!(request["method"],"component-updates-plan");
-    let plan=json!({"id":"inert-plan","nativeApplySupported":true,"items":[{"id":"runtime-nexus","component":"runtime","label":"Standard runtime","state":"ready","currentVersion":"old","targetVersion":"new"},
-        {"id":"backend","component":"backend","label":"Native SDK","state":"deferred","reason":"No native update channel"}]});
-    reply(&request,plan.clone());draw();assert_eq!(ui.get_dialog_title(),"Component updates");assert!(ui.get_dialog_detail().contains("Standard runtime"));
+    let plan=json!({"id":"inert-plan","nativeApplySupported":true,"items":[
+        {"id":"backend","component":"backend","label":"Nexus Backend","state":"ready","currentVersion":"0.2.23","targetVersion":"0.2.24"},
+        {"id":"runtime-nexus","component":"runtime","label":"Standard runtime","state":"ready","currentVersion":"0.5.12","targetVersion":"0.5.13"},
+        {"id":"runtime-nexus-cachyos","component":"runtime","label":"CachyOS runtime","state":"ready","currentVersion":"0.5.12","targetVersion":"0.5.13"},
+        {"id":"launcher","component":"launcher","label":"Nexus Launcher","state":"skipped","currentVersion":"0.6.4","reason":"No native update channel"}]});
+    reply(&request,plan.clone());draw();assert_eq!(ui.get_dialog_title(),"Component updates");
+    assert!(ui.get_dialog_update_review());
+    assert!(ui.get_dialog_update_summary().is_empty());assert!(!ui.get_dialog_update_indeterminate());
+    let review=ui.get_dialog_update_rows();assert_eq!(review.row_count(),4);
+    assert_eq!(review.row_data(0).unwrap().detail,"0.2.23 → 0.2.24");
+    assert_eq!(review.row_data(1).unwrap().title,"Standard runtime");
+    assert_eq!(review.row_data(1).unwrap().status,"Ready to update");
+    assert_eq!(review.row_data(2).unwrap().title,"CachyOS runtime");
+    assert_eq!(review.row_data(3).unwrap().detail,"Current version: 0.6.4");
+    assert_eq!(review.row_data(3).unwrap().status,"Skipped");
+    assert!(ui.get_dialog_detail().contains("Games and saves stay in place"));
     assert_eq!(ui.get_dialog_confirm(),"Update all");assert!(frames.try_recv().is_err());
+    save("NEXUS_TEST_COMPONENT_REVIEW_SCREENSHOT");
     click(8830);draw();let request=frame();assert_eq!(request["method"],"component-updates-apply");assert_eq!(request["args"],json!(["inert-plan"]));
     assert_eq!(ui.get_dialog_title(),"Updating components");
+    assert!(!ui.get_dialog_update_review());
     let mut applying=state.clone();applying["componentUpdates"]=json!({"running":true,"plan":plan,"phase":"Standard runtime"});
     ctrl.borrow_mut().apply_snapshot(&ui,&applying);draw();assert_eq!(ui.get_dialog_detail(),"Standard runtime");
+    assert_eq!(ui.get_dialog_update_summary(), "Planned updates: 3");
+    assert!(ui.get_dialog_update_indeterminate());
+    let progress = json!({"planId":"inert-plan","requestId":request["id"],"activeId":"runtime-nexus","items":[
+        {"id":"backend","outcome":"updated","committed":true}]});
+    applying["componentUpdates"]["progress"] = progress.clone();
+    applying["componentUpdates"]["phase"] = "Outdated phase".into();
+    ctrl.borrow_mut().apply_snapshot(&ui,&applying);draw();
+    assert_eq!(ui.get_dialog_update_summary(), "Updated: 1 of 3");
+    assert_eq!(ui.get_dialog_detail(), "Standard runtime");
+    assert!(!ui.get_dialog_update_indeterminate());
+    assert!((ui.get_dialog_update_completion() - 100.0 / 3.0).abs() < 0.01);
+    let rows = ui.get_dialog_update_rows();
+    assert_eq!(rows.row_count(), 4);
+    assert_eq!(rows.row_data(0).unwrap().status, "Ready after restart");
+    assert_eq!(rows.row_data(1).unwrap().status, "Updating");
+    assert_eq!(rows.row_data(2).unwrap().status, "Waiting");
+    assert_eq!(rows.row_data(3).unwrap().status, "Skipped");
+    assert!(frames.try_recv().is_err());
+    let transfer = json!({"componentId":"runtime-nexus","receivedBytes":4_194_304,"totalBytes":10_485_760,"bytesPerSecond":2_621_440});
+    applying["componentUpdates"]["progress"]["transfer"] = transfer.clone();
+    ctrl.borrow_mut().apply_snapshot(&ui,&applying);draw();
+    assert_eq!(ui.get_dialog_detail(), "Downloading: 40% · 2.50 MiB/s");
+    assert_eq!(ui.get_dialog_update_summary(), "Updated: 1 of 3");
+    assert!((ui.get_dialog_update_completion() - 100.0 / 3.0).abs() < 0.01);
+    {
+        let rendered=pixels.borrow();
+        let green_in=|range:std::ops::Range<usize>| (492..528).any(|y| {
+            rendered[y*1440+range.start..y*1440+range.end].iter().any(|p| {
+                i16::from(p.g)-i16::from(p.r)>22 && i16::from(p.g)-i16::from(p.b)>22
+            })
+        });
+        assert!(green_in(924..944), "the active spinner must render beside the right-aligned status");
+        assert!(!green_in(710..795), "no floating spinner in the middle of the active row");
+    }
+    save("NEXUS_TEST_COMPONENT_SCREENSHOT");
+    applying["componentUpdates"]["progress"]["transfer"]["totalBytes"] = Value::Null;
+    ctrl.borrow_mut().apply_snapshot(&ui,&applying);draw();
+    assert_eq!(ui.get_dialog_detail(), "Downloading: 2.50 MiB/s");
+    save("NEXUS_TEST_COMPONENT_UNKNOWN_SCREENSHOT");
+    for (key,bad) in [
+        ("componentId",json!("backend")), ("totalBytes",json!(0)), ("totalBytes",json!("large")),
+        ("totalBytes",json!(4_194_304)), ("totalBytes",json!(1_048_576)),
+        ("receivedBytes",json!(1.5)), ("receivedBytes",json!(0)),
+    ] {
+        applying["componentUpdates"]["progress"]["transfer"] = transfer.clone();
+        applying["componentUpdates"]["progress"]["transfer"][key] = bad;
+        ctrl.borrow_mut().apply_snapshot(&ui,&applying);
+        assert_eq!(ui.get_dialog_detail(), "Standard runtime", "invalid {key} must not appear as a download");
+    }
+    applying["componentUpdates"]["progress"]["transfer"] = transfer.clone();
+    applying["componentUpdates"]["progress"]["transfer"]["bytesPerSecond"] = Value::Null;
+    ctrl.borrow_mut().apply_snapshot(&ui,&applying);
+    assert_eq!(ui.get_dialog_detail(), "Downloading: 40%");
+    applying["componentUpdates"]["progress"]["transfer"]["totalBytes"] = Value::Null;
+    ctrl.borrow_mut().apply_snapshot(&ui,&applying);
+    assert_eq!(ui.get_dialog_detail(), "Downloading");
+    applying["componentUpdates"]["progress"]["transfer"] = transfer.clone();
+    applying["componentUpdates"]["progress"]["planId"] = "foreign-plan".into();
+    ctrl.borrow_mut().apply_snapshot(&ui,&applying);
+    assert!(ui.get_dialog_update_indeterminate());
+    assert_ne!(ui.get_dialog_detail(), "Outdated phase");
+    assert_eq!(ui.get_dialog_update_rows().row_data(0).unwrap().status, "Not reported yet");
+    applying["componentUpdates"]["progress"] = progress.clone();
+    applying["componentUpdates"]["progress"]["transfer"] = transfer;
+    applying["componentUpdates"]["progress"]["requestId"] = "earlier-execution".into();
+    ctrl.borrow_mut().apply_snapshot(&ui,&applying);
+    assert!(ui.get_dialog_update_indeterminate(), "old attempts of the same plan must not count");
+    assert!(!ui.get_dialog_detail().contains("MiB/s"));
+    applying["componentUpdates"]["progress"] = progress;
+    ctrl.borrow_mut().apply_snapshot(&ui,&applying);
+    assert_eq!(ui.get_dialog_detail(), "Standard runtime", "verification must not show download speed");
+    applying["componentUpdates"]["progress"]["items"][0]["id"] = "runtime-nexus".into();
+    ctrl.borrow_mut().apply_snapshot(&ui,&applying);
+    assert!(ui.get_dialog_update_indeterminate(), "active and completed versions of the same retry must not count");
     reply(&request,json!({"planId":"inert-plan","items":[{"id":"runtime-nexus","outcome":"failed-before-commit","committed":false,"retryable":true,"message":"Inert transfer failure"}]}));
     ctrl.borrow_mut().apply_snapshot(&ui,&state);draw();assert_eq!(ui.get_dialog_confirm(),"Retry component");assert!(ui.get_dialog_detail().contains("Inert transfer failure"));
+    assert_eq!(ui.get_dialog_update_rows().row_count(), 0);
     click(8830);draw();let request=frame();assert_eq!(request["method"],"component-updates-retry");assert_eq!(request["args"],json!(["inert-plan","runtime-nexus"]));
     assert!(frames.try_recv().is_err());
     eprintln!("[component-update-ui] check-and-confirm-clicked=true exact-plan-and-retry-ids=true actual-phase-and-retry-rendered=true");
+
+    if std::env::var_os("NEXUS_TEST_INSTALL_PALETTE_SCREENSHOT").is_some() {
+        use crate::generated::InstallContentRow;
+        ui.set_dialog_open(false);
+        ui.set_install_content_open(true);
+        ui.set_install_location_step(false);
+        ui.set_dialog_title("Installation content".into());
+        ui.set_dialog_detail("Select the content you want to install.".into());
+        ui.set_dialog_confirm("Next".into());
+        ui.set_dialog_cancel("Back".into());
+        ui.set_dialog_busy(false);
+        ui.set_dialog_confirm_enabled(true);
+        ui.set_install_content_summary("Estimated disk space: 14.2 GiB".into());
+        ui.set_install_content_items(crate::ui::models::model(vec![
+            InstallContentRow{content_id:"base".into(),title:"Example base game (Required)".into(),detail:"Download: 8.3 GiB · Installed: 12.1 GiB".into(),checked:true,enabled:false},
+            InstallContentRow{content_id:"addon".into(),title:"Example add-on".into(),detail:"Download: 1.4 GiB · Installed: 2.1 GiB".into(),checked:true,enabled:true},
+        ]));
+        draw();save("NEXUS_TEST_INSTALL_PALETTE_SCREENSHOT");
+    }
+}
+
+#[test]
+fn compiled_component_update_preview_scrolls_localized_rows_and_closes_without_applying() {
+    use serde_json::{json,Value};
+    use slint::{LogicalPosition,Model,platform::{PointerEventButton,WindowEvent}};
+    const W:usize=550;
+    const H:usize=420;
+    let window=MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock=Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform{window:window.clone(),clock:clock.clone()})).unwrap();
+    let ui=crate::generated::App::new().unwrap();window.set_size(PhysicalSize::new(W as u32,H as u32));ui.show().unwrap();
+    let (wire,frames)=crate::wire::Wire::capturing_for_tests();
+    let ctrl=Rc::new(RefCell::new(Controller::new(crate::i18n::Lang::new("cs"))));
+    {let mut c=ctrl.borrow_mut();c.page="settings".into();c.implemented.extend(["component-updates-plan","component-updates-apply"].map(str::to_owned));
+        c.apply_snapshot(&ui,&json!({"settings":{"firstRunCompleted":true,"interfaceLanguage":"cs"},"games":[]}));}
+    let c=ctrl.clone();let w=wire.clone();let weak=ui.as_weak();ui.on_intent(move|action,target,value|{
+        if let Some(ui)=weak.upgrade(){c.borrow_mut().intent(&ui,&w,"fixture",&crate::domain::connection::Connection::Ready,&action,&target,&value);}
+    });
+    let hits=Rc::new(RefCell::new(std::collections::BTreeMap::new()));let observed=hits.clone();
+    ui.global::<crate::generated::Focus>().on_publish(move|_,id,_,x,y,w,h,enabled|{
+        if matches!(id,8800|8830) && enabled {observed.borrow_mut().insert(id,(x+w/2.,y+h/2.));}
+    });
+    let pixels=RefCell::new(vec![Rgb8Pixel::default();W*H]);
+    let draw=||{for _ in 0..6 {clock.set(clock.get()+Duration::from_millis(35));slint::platform::update_timers_and_animations();window.draw_if_needed(|r| {r.render(&mut pixels.borrow_mut(),W);});}};
+    let open=|plan:Value| {
+        hits.borrow_mut().clear();
+        ui.invoke_intent("settings-check-updates".into(),"".into(),"".into());
+        let req:Value=serde_json::from_slice(&frames.try_recv().unwrap()[4..]).unwrap();
+        assert_eq!(req["method"],"component-updates-plan");
+        let id=req["id"].as_str().unwrap();wire.complete_request(id);
+        ctrl.borrow_mut().response(&ui,&wire,id,true,&plan,None);draw();
+        assert!(frames.try_recv().is_err(),"opening must not apply updates");
+    };
+    let close=|| {
+        let (x,y)=hits.borrow()[&8800];assert!((0.0..H as f32).contains(&y));
+        let position=LogicalPosition::new(x,y);
+        for event in [WindowEvent::PointerMoved{position},WindowEvent::PointerPressed{position,button:PointerEventButton::Left},WindowEvent::PointerReleased{position,button:PointerEventButton::Left}]{ui.window().dispatch_event(event);}
+        draw();assert!(!ui.get_dialog_open());assert!(frames.try_recv().is_err(),"cancelling must not apply updates");
+    };
+    let mut items=vec![json!({"id":"runtime-nexus","component":"runtime","state":"ready","label":"Standard runtime","currentVersion":"0.5.12","targetVersion":"0.5.13"})];
+    for i in 1..12 {
+        items.push(json!({"id":format!("offline-{i}"),"state":"deferred","label":format!("Testovací komponenta s dlouhým názvem, která není právě dostupná ({i})"),"targetVersion":format!("2026.12.{i}-{}","custom-build-".repeat(4))}));
+    }
+    open(json!({"id":"review-long","nativeApplySupported":true,"items":items}));
+    assert!(ui.get_dialog_show_confirm());assert!(ui.get_dialog_update_review());
+    assert_eq!(ui.get_dialog_update_rows().row_count(),12);
+    assert_eq!(ui.get_dialog_update_rows().row_data(0).unwrap().status,"Připraveno k aktualizaci");
+    assert!(ui.get_dialog_update_rows().row_data(11).unwrap().detail.starts_with("Cílová verze: "));
+    assert!(ui.get_dialog_detail().contains("Hry a uložené pozice"));
+    let position=LogicalPosition::new(W as f32/2.,H as f32/2.);
+    ui.window().dispatch_event(WindowEvent::PointerMoved{position});draw();
+    let before=pixels.borrow()[130*W..270*W].to_vec();
+    ui.window().dispatch_event(WindowEvent::PointerScrolled{position,delta_x:0.,delta_y:-1800.});draw();
+    assert_ne!(&pixels.borrow()[130*W..270*W],before.as_slice(),"review content must scroll");
+    let (_,y)=hits.borrow()[&8830];assert!((0.0..H as f32).contains(&y),"confirm footer must remain reachable");
+    if let Some(path)=std::env::var_os("NEXUS_TEST_COMPONENT_SHORT_SCREENSHOT") {
+        let rgb:Vec<u8>=pixels.borrow().iter().flat_map(|p| [p.r,p.g,p.b]).collect();
+        image::save_buffer(path,&rgb,W as u32,H as u32,image::ColorType::Rgb8).unwrap();
+    }
+    close();
+
+    open(json!({"id":"review-no-ready","nativeApplySupported":true,"items":[
+        {"id":"backend","component":"backend","state":"unchanged","label":"Nexus Backend","currentVersion":"0.2.24","targetVersion":"0.2.24"},
+        {"id":"runtime-nexus","component":"runtime","state":"deferred","label":"Standard runtime","targetVersion":"0.5.13"},
+        {"id":"launcher","component":"launcher","state":"skipped","label":"Nexus Launcher"}]}));
+    assert!(ui.get_dialog_update_review());assert!(!ui.get_dialog_show_confirm());
+    assert!(ui.get_dialog_update_summary().is_empty());
+    let rows=ui.get_dialog_update_rows();assert_eq!(rows.row_count(),3);
+    assert_eq!(rows.row_data(0).unwrap().detail,"Současná verze: 0.2.24");
+    assert_eq!(rows.row_data(1).unwrap().detail,"Cílová verze: 0.5.13");
+    assert_eq!(rows.row_data(1).unwrap().status,"Nedostupné");
+    assert!(rows.row_data(2).unwrap().detail.is_empty());
+    close();
 }
 
 #[test]

@@ -15,17 +15,18 @@ import { NavRow, RecentRow, Notice, QueuePreviewRow, SocialTab } from "../models
 export component NavItem inherits Rectangle {
     in property <NavRow> nav-row;
     in property <bool> active: nav-row.active;
+    in property <bool> local-marker: true;
     in property <bool> compact: false;
     in property <image> icon;
     callback activated;
-    height: compact ? 56px : 51px;
+    height: compact ? 56px : Tokens.nav-item-height;
     horizontal-stretch: 1.0;
     border-radius: 7px;
     background: area.has-hover ? Tokens.nav-hover : (root.active ? Tokens.nav-active : transparent);
 
 
     Rectangle {
-        visible: root.active && !compact;
+        visible: root.local-marker && root.active && !compact;
         x: 0px;
         y: (parent.height - 25px) / 2;
         width: 3px;
@@ -83,9 +84,19 @@ component QueueMeter inherits Rectangle {
     }
 }
 
+component PrimaryMarker inherits Rectangle {
+    x: 0px;
+    width: 3px;
+    height: 25px;
+    background: Tokens.nav-bar;
+}
+
 export component Sidebar inherits Rectangle {
     in property <[NavRow]> nav;
     in property <bool> show-active-page: true;
+    in property <bool> reduce-motion: false;
+    private property <int> active-primary-row: root.nav.length == 3
+        ? (root.nav[0].active ? 0 : root.nav[1].active ? 1 : root.nav[2].active ? 2 : -1) : -1;
     in property <[image]> nav-icons;
     in property <[NavRow]> bottom-nav;
     in property <[image]> bottom-icons;
@@ -190,19 +201,35 @@ export component Sidebar inherits Rectangle {
             }
         }
         // Primary navigation.
-        VerticalLayout {
+        primary-links := VerticalLayout {
             x: 0px;
             y: (root.compact ? 96px : 58px) + 13px;
-            height: root.nav.length * 53px;
+            height: root.nav.length * (Tokens.nav-item-height + self.spacing);
             width: parent.width;
-            spacing: compact ? 2px : 2px;
+            spacing: 2px;
             for item[i] in root.nav : NavItem {
                 nav-row: item;
                 active: root.show-active-page && item.active;
+                local-marker: root.nav.length != 3;
                 compact: root.compact;
                 icon: root.nav-icons[i];
                 activated => { root.nav-activated(item.key); }
             }
+        }
+        // Mount only while a primary row is active, so returning from detail,
+        // compact layout or a bottom link never animates from a hidden target.
+        if root.show-active-page && !root.compact && root.active-primary-row >= 0: Rectangle {
+            x: primary-links.x;
+            y: primary-links.y;
+            width: 3px;
+            height: primary-links.height;
+            property <length> marker-y: root.active-primary-row * (Tokens.nav-item-height + primary-links.spacing)
+                + (Tokens.nav-item-height - 25px) / 2;
+            if !root.reduce-motion: PrimaryMarker {
+                y: parent.marker-y;
+                animate y { duration: Tokens.route-motion-duration; easing: ease-out; }
+            }
+            if root.reduce-motion: PrimaryMarker { y: parent.marker-y; }
         }
         // Recents (hidden in compact mode and when empty).
         Text {

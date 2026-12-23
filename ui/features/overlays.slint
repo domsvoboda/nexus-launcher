@@ -7,8 +7,8 @@ import { CheckField } from "../primitives.slint";
 
 import { ScrollView, TextEdit } from "std-widgets.slint";
 import { Tokens } from "../tokens.slint";
-import { PrimaryButton, SecondaryButton, Ring, Kind, Focus, Spinner, SelectControl } from "../primitives.slint";
-import { MenuItem, MenuEntry } from "../models.slint";
+import { PrimaryButton, SecondaryButton, Ring, Kind, Focus, Spinner, SelectControl, ProgressBar } from "../primitives.slint";
+import { MenuItem, MenuEntry, ComponentUpdateRow } from "../models.slint";
 
 // `game-context-menu` / manage menu: 215px, 5px padding, item hover #464b52.
 export component ContextMenu inherits Rectangle {
@@ -73,6 +73,11 @@ export component DialogShell inherits Rectangle {
     in property <string> danger-label;
     in property <string> delete-hint;
     in property <string> progress-note;
+    in property <[ComponentUpdateRow]> update-rows;
+    in property <bool> update-review;
+    in property <string> update-summary;
+    in property <float> update-completion;
+    in property <bool> update-indeterminate;
     in property <string> delete-check-label;
     in property <bool> delete-checked;
     callback delete-toggled(bool);
@@ -119,8 +124,64 @@ export component DialogShell inherits Rectangle {
             y: 26px;
             height: parent.height - 52px;
             spacing: 14px;
-            Text { text: root.title; color: Tokens.text; font-size: 21px; font-weight: 650; wrap: word-wrap; }
-            if !root.scroll-detail && root.detail != "": Text { text: root.detail; color: Tokens.muted; font-size: 12px; wrap: word-wrap; }
+            heading := Text { text: root.title; color: Tokens.text; font-size: 21px; font-weight: 650; wrap: word-wrap; }
+            if !root.update-review && root.update-rows.length > 0: Text { text: root.update-summary; color: Tokens.text; font-size: 13px; font-weight: 650; wrap: word-wrap; accessible-role: text; }
+            if !root.update-review && root.update-rows.length > 0: ProgressBar { value: root.update-completion; indeterminate: root.update-indeterminate; }
+            if root.update-review || root.update-rows.length > 0: Rectangle {
+                height: root.update-review ? min(rows-list.preferred-height, min(360px, max(36px, root.height - 120px - heading.preferred-height - actions.preferred-height)))
+                    : min(root.update-rows.length * 38px, min(228px, max(34px, root.height - 248px)));
+                rows-view := ScrollView {
+                    width: parent.width; height: parent.height;
+                    content-width: self.visible-width;
+                    content-height: rows-list.preferred-height;
+                    PadScrollHook { layer: PadScrollLayer.dialog; advance(delta) => { rows-view.content-y = max(min(0px, rows-view.visible-height - rows-view.content-height), min(0px, rows-view.content-y - delta)); } }
+                    rows-list := VerticalLayout {
+                        width: rows-view.visible-width - 8px;
+                        spacing: root.update-review ? 6px : 0px;
+                        for item in root.update-rows : Rectangle {
+                            height: root.update-review ? max(48px, max(identity.preferred-height, review-status.preferred-height) + 16px) : 38px;
+                            background: #1b1e21;
+                            border-color: #40444a;
+                            border-width: 1px;
+                            border-radius: root.update-review ? 6px : 0px;
+                            identity := VerticalLayout {
+                                visible: root.update-review;
+                                x: 10px; y: (parent.height - self.height) / 2;
+                                width: parent.width * 0.62 - 16px; height: self.preferred-height;
+                                spacing: 2px;
+                                Text { text: item.title; color: Tokens.text; font-size: 13px; font-weight: 600; wrap: word-wrap; accessible-role: text; }
+                                if item.detail != "": Text { text: item.detail; color: Tokens.muted; font-size: 12px; wrap: char-wrap; accessible-role: text; }
+                            }
+                            review-status := Text {
+                                visible: root.update-review;
+                                x: parent.width * 0.62 + 4px; y: (parent.height - self.height) / 2;
+                                width: parent.width - self.x - 10px; height: self.preferred-height;
+                                text: item.status; color: item.tone == "ready" ? Tokens.progress-fill : Tokens.muted;
+                                horizontal-alignment: right; wrap: word-wrap; font-size: 12px; accessible-role: text;
+                            }
+                            if !root.update-review: HorizontalLayout {
+                                width: parent.width; height: parent.height;
+                                padding-left: 10px; padding-right: 10px; spacing: 12px;
+                                Text { text: item.title; color: Tokens.text; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; font-size: 12px; accessible-role: text; }
+                                HorizontalLayout {
+                                    horizontal-stretch: 1; spacing: 6px;
+                                    Text { text: item.status; color: item.tone == "done" ? Tokens.progress-fill : item.tone == "active" || item.tone == "attention" ? Tokens.text : Tokens.muted; horizontal-stretch: 1; overflow: elide; horizontal-alignment: right; vertical-alignment: center; font-size: 12px; accessible-role: text; }
+                                    if item.tone == "active": Rectangle { width: 12px; Spinner { spinner-size: 12px; y: (parent.height - self.height) / 2; } }
+                                }
+                            }
+                        }
+                        if root.update-review && root.detail != "": Rectangle {
+                            height: review-note.y + review-note.preferred-height;
+                            review-note := Text {
+                                y: root.update-rows.length > 0 ? 6px : 0px;
+                                width: parent.width; height: self.preferred-height;
+                                text: root.detail; color: Tokens.muted; font-size: 12px; wrap: word-wrap; accessible-role: text;
+                            }
+                        }
+                    }
+                }
+            }
+            if !root.update-review && !root.scroll-detail && root.detail != "": Text { text: root.detail; color: Tokens.muted; font-size: 12px; wrap: word-wrap; accessible-role: text; }
             if root.editable-detail: Text {text:root.editor-note;color:Tokens.muted;font-size:12px;wrap:word-wrap;}
             if root.editable-detail: Rectangle {
                 height: min(520px,max(120px,root.height * 0.85 - 190px));
@@ -192,10 +253,11 @@ export component DialogShell inherits Rectangle {
             if root.delete-check-label != "": CheckField {
                 label: root.delete-check-label; checked: root.delete-checked; enabled: !root.busy;
                 description: root.delete-hint;
+                guard-touch-swipe: true;
                 focus-id: 8825; toggled(value) => { root.delete-toggled(value); }
             }
             if root.progress-note != "": Text { text: root.progress-note; color: Tokens.text; font-size: 12px; wrap: word-wrap; }
-            HorizontalLayout {
+            actions := HorizontalLayout {
                 spacing: 8px;
                 alignment: end;
                 if root.folder-label != "": SecondaryButton { label: root.folder-label; enabled: root.folder-enabled; focus-id: 8815; clicked => { root.folder-opened(); } }
@@ -203,7 +265,7 @@ export component DialogShell inherits Rectangle {
                 // only buttons that belong to this dialog's action row.
                 if root.show-cancel: SecondaryButton { label: root.cancel-label; enabled: !root.busy; focus-id: root.cancel-id; clicked => { root.cancelled(); } }
                 if root.show-danger: SecondaryButton { label: root.danger-label; danger: true; enabled: !root.busy; focus-id: root.danger-id; clicked => { root.danger(); } }
-                if root.show-confirm && !root.confirm-danger: PrimaryButton { label: root.confirm-label; enabled: root.confirm-enabled; busy: root.busy; focus-id: root.confirm-id; clicked => { root.confirmed(); } }
+                if root.show-confirm && !root.confirm-danger: PrimaryButton { label: root.confirm-label; enabled: root.confirm-enabled; busy: root.busy; guard-touch-swipe: true; focus-id: root.confirm-id; clicked => { root.confirmed(); } }
                 if root.show-confirm && root.confirm-danger: SecondaryButton { label: root.confirm-label; enabled: root.confirm-enabled; busy: root.busy; danger: true; focus-id: root.confirm-id; clicked => { root.confirmed(); } }
             }
         }

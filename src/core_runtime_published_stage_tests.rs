@@ -85,7 +85,10 @@ fn published_stage_verifies_inert_archive_and_holds_leases_without_publication()
     let approval=f.approval();
     let expected_profile=fs::read(f.profile.join("launcher-state.json")).unwrap();
     fs::write(f.root.join("current.json"),b"preserve global pointer").unwrap();
-    let prepared=prepare_with(&f.profile,&approval,&work(),|u,n|f.metadata(u,n),|u|f.archive(u,f.archive.clone())).unwrap();
+    let prepared=prepare_with(&f.profile,&approval,&work(),|u,n|f.metadata(u,n),|u,size|{
+        assert_eq!(size,f.archive.len() as u64);
+        f.archive(u,f.archive.clone())
+    }).unwrap();
     assert_eq!(prepared.selected.tag,TAG);assert_eq!(prepared.candidate.commit,"a".repeat(40));
     assert!(prepared.payload.root.starts_with(&f.root));assert!(prepared.payload.root.join("nexus-family.json").is_file());
     assert_eq!(f.scratch_count(),1);
@@ -105,7 +108,7 @@ fn published_stage_verifies_inert_archive_and_holds_leases_without_publication()
 fn published_stage_refuses_changed_release_and_checksum_before_opening_archive() {
     let mut f=ReleaseFixture::new("first");
     let approval=f.approval();f.raw["runId"]="123457".into();f.rebuild_metadata();
-    let reject=|f:&ReleaseFixture,approval:&ApprovedRelease|ReleaseFixture::reject_message(prepare_with(&f.profile,approval,&work(),|u,n|f.metadata(u,n),|_| -> io::Result<Cursor<Vec<u8>>> {panic!("Archive opened before validating review and checksum")}));
+    let reject=|f:&ReleaseFixture,approval:&ApprovedRelease|ReleaseFixture::reject_message(prepare_with(&f.profile,approval,&work(),|u,n|f.metadata(u,n),|_,_| -> io::Result<Cursor<Vec<u8>>> {panic!("Archive opened before validating review and checksum")}));
     assert!(reject(&f,&approval).contains("published runtime changed"));
     let approval=f.approval();
     f.metadata.get_mut(&ReleaseFixture::url(SUM)).unwrap()[0]=b'g';
@@ -117,7 +120,7 @@ fn published_stage_refuses_changed_release_and_checksum_before_opening_archive()
 fn published_stage_rejects_length_sha256_sha512_and_bad_payload_without_leaving_scratch() {
     let f=ReleaseFixture::new("first");let approved=f.approval();
     let reject=|f:&ReleaseFixture,approval:&ApprovedRelease,bytes:Vec<u8>|ReleaseFixture::reject_message(
-        prepare_with(&f.profile,approval,&work(),|u,n|f.metadata(u,n),|u|f.archive(u,bytes)));
+        prepare_with(&f.profile,approval,&work(),|u,n|f.metadata(u,n),|u,_|f.archive(u,bytes)));
     let mut extra=f.archive.clone();extra.push(0);assert!(reject(&f,&approved,extra).contains("exceeds the approved size"));
     assert!(reject(&f,&approved,f.archive[..f.archive.len()-1].to_vec()).contains("size or checksum mismatch"));
     let mut changed=f.archive.clone();changed[0]^=1;assert!(reject(&f,&approved,changed).contains("size or checksum mismatch"));
@@ -142,7 +145,7 @@ fn published_stage_cancels_during_archive_read_and_cleans_only_its_scratch() {
         }
     }
     let f=ReleaseFixture::new("first");let approved=f.approval();let work=work();
-    let result=prepare_with(&f.profile,&approved,&work,|u,n|f.metadata(u,n),|url|Ok(Cancelling{input:f.archive(url,f.archive.clone())?,cancel:work.cancel.clone()}));
+    let result=prepare_with(&f.profile,&approved,&work,|u,n|f.metadata(u,n),|url,_|Ok(Cancelling{input:f.archive(url,f.archive.clone())?,cancel:work.cancel.clone()}));
     assert!(matches!(result,Err(ref e) if e.kind()==io::ErrorKind::Interrupted));
     assert_eq!(f.scratch_count(),0);assert!(!f.root.join("variants").exists());
     assert!(lock_runtime_root(&Dir::capture(&f.root).unwrap()).is_ok());
@@ -154,7 +157,7 @@ fn published_stage_holds_no_locks_during_download_but_rejects_a_changed_pointer(
     let approval = f.approval();
     let pointer = f.root.join("variants/nexus/current.json");
     let marker = br#"{"fixture":"different selection"}"#;
-    let result = prepare_with(&f.profile, &approval, &work(), |u, n| f.metadata(u, n), |url| {
+    let result = prepare_with(&f.profile, &approval, &work(), |u, n| f.metadata(u, n), |url,_| {
         let profile_lock = crate::core::profile_directory(&f.profile, owner().unwrap()).unwrap();
         profile_lock.try_lock().unwrap();
         let _runtime_lock = lock_runtime_root(&Dir::capture(&f.root).unwrap()).unwrap();
@@ -178,7 +181,7 @@ fn published_install_activates_only_its_family_and_retains_the_previous_build() 
     let current=f.root.join("variants/nexus/current.json");let mut builds=Vec::new();let mut old=None;
     for release in [&f,&next] {
         let approved=release.approval_for(&f.state);let work=work();
-        let stage=prepare_with(&f.profile,&approved,&work,|u,n|release.metadata(u,n),|u|release.archive(u,release.archive.clone())).unwrap();
+        let stage=prepare_with(&f.profile,&approved,&work,|u,n|release.metadata(u,n),|u,_|release.archive(u,release.archive.clone())).unwrap();
         let digest=stage.candidate.candidate_sha256.clone();let build=stage.payload.build_id.clone().unwrap();
         let mut outcome=Publication::default();stage.publish(&f.profile,&work,&mut outcome).unwrap();
         assert!(outcome.committed);assert_eq!(outcome.durability,"confirmed");assert_eq!(outcome.build.as_deref(),Some(build.as_str()));
@@ -205,12 +208,12 @@ fn published_install_activates_only_its_family_and_retains_the_previous_build() 
 #[test]
 fn published_install_rejects_changed_pointer_and_cancel_before_commit() {
     let f=ReleaseFixture::new("first");let approved=f.approval();let job=work();
-    let staged=prepare_with(&f.profile,&approved,&job,|u,n|f.metadata(u,n),|u|f.archive(u,f.archive.clone())).unwrap();
+    let staged=prepare_with(&f.profile,&approved,&job,|u,n|f.metadata(u,n),|u,_|f.archive(u,f.archive.clone())).unwrap();
     job.cancel.store(true,Ordering::Release);
     let mut outcome=Publication::default();assert!(staged.publish(&f.profile,&job,&mut outcome).is_err());
     assert!(!outcome.committed && !f.root.join("variants").exists());assert_eq!(f.scratch_count(),0);
     let job=work();
-    let staged=prepare_with(&f.profile,&approved,&job,|u,n|f.metadata(u,n),|u|f.archive(u,f.archive.clone())).unwrap();
+    let staged=prepare_with(&f.profile,&approved,&job,|u,n|f.metadata(u,n),|u,_|f.archive(u,f.archive.clone())).unwrap();
     let family=f.root.join("variants/nexus");fs::create_dir_all(&family).unwrap();
     let external=family.join("current.json");let payload=b"{\"newOwner\":true}";
     fs::write(&external,payload).unwrap();
@@ -218,7 +221,7 @@ fn published_install_rejects_changed_pointer_and_cancel_before_commit() {
     assert!(error.to_string().contains("changed"));assert!(!outcome.committed);
     assert_eq!(fs::read(&external).unwrap(),payload);assert!(!family.join("releases").exists());assert_eq!(f.scratch_count(),0);
     let rejected=prepare_with(&f.profile,&approved,&job,|_,_|panic!("Should refuse the changed pointer before fetching metadata"),
-        |_|->io::Result<Cursor<Vec<u8>>>{panic!("Should not open archive")});
+        |_,_|->io::Result<Cursor<Vec<u8>>>{panic!("Should not open archive")});
     assert!(ReleaseFixture::reject_message(rejected).contains("selected runtime changed"));
 }
 
@@ -229,7 +232,7 @@ fn published_batch_uses_only_installed_channel_and_reconciles_without_archive() 
     let (row,target)=check(&f,"nexus");assert_eq!(row["state"],"skipped");assert!(target.is_none());
     assert!(f.requests.borrow().is_empty());
     let work=work();let first=f.approval();
-    let staged=prepare_with(&f.profile,&first,&work,|u,n|f.metadata(u,n),|u|f.archive(u,f.archive.clone())).unwrap();
+    let staged=prepare_with(&f.profile,&first,&work,|u,n|f.metadata(u,n),|u,_|f.archive(u,f.archive.clone())).unwrap();
     staged.publish(&f.profile,&work,&mut Publication::default()).unwrap();
     let (row,target)=check(&f,"nexus");assert_eq!(row["state"],"unchanged");assert!(target.is_none());
     let (row,target)=check(&next,"nexus-cachyos");assert_eq!(row["state"],"skipped");assert!(target.is_none());
@@ -245,11 +248,11 @@ fn published_batch_uses_only_installed_channel_and_reconciles_without_archive() 
     forged["prerelease"]=true.into();fs::write(&proof,serde_json::to_vec(&forged).unwrap()).unwrap();
     let requests=next.requests.borrow().len();
     let (row,unsupported)=check(&next,"nexus");assert_eq!(row["state"],"deferred");assert!(unsupported.is_none());
-    let rejected=prepare_with::<Cursor<Vec<u8>>>(&f.profile,&target,&work,|_,_|panic!("Changed provenance must stop before network"),|_|unreachable!());
+    let rejected=prepare_with::<Cursor<Vec<u8>>>(&f.profile,&target,&work,|_,_|panic!("Changed provenance must stop before network"),|_,_|unreachable!());
     assert!(ReleaseFixture::reject_message(rejected).contains("could not be verified"));
     assert_eq!(next.requests.borrow().len(),requests);
     fs::write(&proof,original).unwrap();
-    let prepared=prepare_with(&f.profile,&target,&work,|u,n|next.metadata(u,n),|u|next.archive(u,next.archive.clone())).unwrap();
+    let prepared=prepare_with(&f.profile,&target,&work,|u,n|next.metadata(u,n),|u,_|next.archive(u,next.archive.clone())).unwrap();
     assert!(!prepared.selected.prerelease,"Newer prerelease must not replace a stable-channel candidate");
     let build=prepared.payload.build_id.clone().unwrap();let mut result=Publication::default();
     prepared.publish(&f.profile,&work,&mut result).unwrap();assert!(result.committed);
@@ -274,7 +277,7 @@ fn published_retention_retires_only_the_unreferenced_generation_after_three_upda
     let mut retained=Vec::new();
     for release in [&first,&second,&third,&fourth] {
         let approval=release.approval_for(&first.state);let job=work();
-        let stage=prepare_with(&first.profile,&approval,&job,|u,n|release.metadata(u,n),|u|release.archive(u,release.archive.clone())).unwrap();
+        let stage=prepare_with(&first.profile,&approval,&job,|u,n|release.metadata(u,n),|u,_|release.archive(u,release.archive.clone())).unwrap();
         stage.publish(&first.profile,&job,&mut Publication::default()).unwrap();
         let current=crate::core_runtime::managed(&first.root,"nexus").unwrap().root;
         let lease=crate::core_runtime_import::hold_runtime(&first.root).unwrap().unwrap();
@@ -301,7 +304,7 @@ fn published_update_keeps_unscannable_prefixes_and_rebases_only_the_opened_title
     let first=ReleaseFixture::new("pinned-a");let second=ReleaseFixture::new("pinned-b");let third=ReleaseFixture::new("pinned-c");
     let publish=|release:&ReleaseFixture| {
         let approval=release.approval_for(&first.state);let job=work();
-        let stage=prepare_with(&first.profile,&approval,&job,|u,n|release.metadata(u,n),|u|release.archive(u,release.archive.clone())).unwrap();
+        let stage=prepare_with(&first.profile,&approval,&job,|u,n|release.metadata(u,n),|u,_|release.archive(u,release.archive.clone())).unwrap();
         let mut state=Publication::default();stage.publish(&first.profile,&job,&mut state).unwrap();assert!(state.committed);
         crate::core_runtime::managed(&first.root,"nexus").unwrap()
     };
@@ -343,7 +346,7 @@ fn explicit_runtime_cleanup_rebases_only_owned_slots_and_reclaims_the_older_buil
     let first=ReleaseFixture::new("cleanup-old");let next=ReleaseFixture::new("cleanup-new");
     let publish=|release:&ReleaseFixture| {
         let approval=release.approval_for(&first.state);let job=work();
-        let stage=prepare_with(&first.profile,&approval,&job,|u,n|release.metadata(u,n),|u|release.archive(u,release.archive.clone())).unwrap();
+        let stage=prepare_with(&first.profile,&approval,&job,|u,n|release.metadata(u,n),|u,_|release.archive(u,release.archive.clone())).unwrap();
         let mut state=Publication::default();stage.publish(&first.profile,&job,&mut state).unwrap();assert!(state.committed);
         crate::core_runtime::managed(&first.root,"nexus").unwrap()
     };
@@ -417,7 +420,7 @@ fn published_update_automatically_reclaims_old_runtime_unless_a_prefix_still_ref
         let first=ReleaseFixture::new("automatic-cache-old");let next=ReleaseFixture::new("automatic-cache-new");
         let publish=|release:&ReleaseFixture| {
             let approval=release.approval_for(&first.state);let job=work();
-            let stage=prepare_with(&first.profile,&approval,&job,|u,n|release.metadata(u,n),|u|release.archive(u,release.archive.clone())).unwrap();
+            let stage=prepare_with(&first.profile,&approval,&job,|u,n|release.metadata(u,n),|u,_|release.archive(u,release.archive.clone())).unwrap();
             let mut state=Publication::default();stage.publish_update(&first.profile,&job,&mut state).unwrap();
             assert!(state.committed && state.durability=="confirmed");
             (crate::core_runtime::managed(&first.root,"nexus").unwrap(),state.old_runtime_cleanup)

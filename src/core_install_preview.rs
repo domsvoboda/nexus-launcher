@@ -254,6 +254,17 @@ fn install_products<'a>(offer: &'a str, plan: &'a Value) -> Vec<&'a str> {
     ids
 }
 
+fn populate_if_candidates(plan:&mut Value, proof:&LibraryProof, populate:impl FnOnce(&mut Value)->io::Result<()>) -> io::Result<()> {
+    let rows=plan["choices"].as_array_mut().ok_or_else(||super::invalid("Invalid installation choices"))?;
+    // The catalog can only emit a separately licensed product, never the
+    // chosen base itself. This is safe even if public parent links are incomplete.
+    let possible=rows.iter().any(|row|proof.entries.keys().any(|id|row["productId"].as_str()!=Some(id.as_str())));
+    if possible {populate(plan)} else {
+        for row in rows { row["addons"]=serde_json::json!([]); }
+        Ok(())
+    }
+}
+
 pub(super) fn read(
     profile: &Path,
     configured: &str,
@@ -304,7 +315,9 @@ fn build_plan(
     }
     check_current(false)?;
     if select(&mut plan, proof, offer, Utc::now(),&members)? {
-        let addon_result=if plan["bundleLicenseCheck"]==true {Ok(())} else {crate::core_content_catalog::populate(&mut plan,proof)};
+        let addon_result=if plan["bundleLicenseCheck"]==true {Ok(())} else {
+            populate_if_candidates(&mut plan,proof,|plan| crate::core_content_catalog::populate(plan,proof))
+        };
         if let Err(error)=addon_result {
             plan["addonsUnavailable"] =
                 "Add-on metadata could not be verified. The base game can still be installed."
@@ -436,7 +449,7 @@ fn observe(profile: &Path, configured: &str, market: &str, offer: &str, io: &Pre
     check_scope()?;
     let plan = io.local(|| {
         let binary = core_account::cli(owner).map_err(|_| RESOLVER)?;
-        core_package_plan::resolve_pinned_until_cancelled(offer, market, &binary, || io.cancelled())
+        core_package_plan::resolve_preview_pinned(offer, market, &binary, || io.cancelled())
             .map_err(|_| RESOLVER)
     })?;
     check_scope()?;
@@ -465,6 +478,32 @@ mod tests {
     const OFFER: &str = "AAA000000001";
     const BASE: &str = "AAA000000002";
     const OTHER: &str = "AAA000000003";
+
+    #[test]
+    fn skips_public_addon_lookup_only_without_a_separate_licensed_product() {
+        let expiry=Utc::now()+chrono::Duration::minutes(1);
+        let mut proof=LibraryProof{account:"fixture".into(),market:"CZ".into(),checked_at:String::new(),expiry,
+            entries:[(BASE.into(),("owned",expiry))].into_iter().collect(),purchased_roots:Default::default()};
+        let mut value=json!({"rootProductId":BASE,"market":"CZ","choices":[{"productId":BASE},{"productId":BASE}]});
+        assert_eq!(select(&mut value,&proof,BASE,Utc::now(),&Default::default()),Ok(true));
+        populate_if_candidates(&mut value,&proof,|_|panic!("no distinct entitlement to join")).unwrap();
+        assert_eq!(value["choices"][1]["addons"],json!([]));
+        let calls=std::cell::Cell::new(0);
+        // The feed cannot tell us whether this other license has a package.
+        // Retain discovery for non-package/unknown metadata as well as DLC that
+        // only has a family link, and for a different owned edition offer.
+        proof.entries.insert(OTHER.into(),("owned",expiry));
+        populate_if_candidates(&mut value,&proof,|_|{calls.set(calls.get()+1);Ok(())}).unwrap();
+        proof.entries.remove(OTHER);
+        proof.entries.insert(OFFER.into(),("owned",expiry));
+        value["rootProductId"]=json!(OFFER);
+        assert_eq!(select(&mut value,&proof,OFFER,Utc::now(),&Default::default()),Ok(true));
+        populate_if_candidates(&mut value,&proof,|_|{calls.set(calls.get()+1);Ok(())}).unwrap();
+        assert_eq!(calls.get(),2,"no reliance on declared relations or on treating the wrapper as the base");
+        proof.entries.clear();
+        assert_eq!(select(&mut value,&proof,OFFER,Utc::now(),&Default::default()),Err(DENIED));
+        assert_eq!(select(&mut value,&proof,OFFER,expiry,&Default::default()),Err(STALE));
+    }
 
     #[test]
     fn targeted_preview_checks_offer_and_resolved_base() {
@@ -504,7 +543,7 @@ mod tests {
             let scope = StoreReadScope::capture(&profile).unwrap();
             assert!(scope.committed_account());
             ObservedPlan { value: value.clone(), account: "fixture".into(),
-                expires: Utc::now() + chrono::Duration::minutes(1), scope }
+                 expires: Utc::now() + chrono::Duration::minutes(1), scope }
         };
         let mut previews=RecentPreviews::default();
         assert!(previews.during_play(&profile,OFFER,"CZ",Some("fixture")).is_none());

@@ -443,7 +443,7 @@ export component LibraryPage inherits Rectangle {
         PadScrollHook { layer: PadScrollLayer.page; advance(delta) => { scroll.viewport-y = max(min(0px, scroll.height - scroll.viewport-height), min(0px, scroll.viewport-y - delta)); } }
         width: parent.width;
         height: parent.height;
-        interactive: false;
+        mouse-drag-pan-enabled: false;
         content-height: content-stack.height + 40px;
         // Dispatch only on a timer turn, never from a layout/change callback.
         Timer { interval:150ms; running:root.visible && root.has-more && !root.busy && !root.searching && root.error == "" && scroll.content-height + scroll.viewport-y <= scroll.height + 300px; triggered => {root.load-more-clicked();} }

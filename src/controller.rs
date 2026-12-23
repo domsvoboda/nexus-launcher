@@ -26,7 +26,7 @@ use crate::domain::wire::{BACKEND_FOLDER,DOWNLOAD_FOLDER, EXPORT_APPLICATION_SHO
 use crate::game_tools::{ControllerMode, DUAL_SENSE, DUAL_SHOCK_4};
 use crate::i18n::Lang;
 use crate::wire::{self, Ready, Wire};
-use crate::generated::App;
+use crate::generated::{App, ComponentUpdateRow};
 
 /// One interactive control's window rectangle, published by the UI.
 #[derive(Clone, Debug, Default)]
@@ -106,6 +106,29 @@ struct PackageScope {
     library: String,
     content: String,
     addons: Vec<String>,
+}
+
+pub(crate) fn library_grid_filter<'a>(games:&[snapshot::GameVm],query:&'a str,play_state:&'a str) -> impl Fn(&Json) -> bool + 'a {
+    let installed:std::collections::HashSet<String>=games.iter()
+        .flat_map(|game|[game.store_id.as_deref(),game.offer_product_id.as_deref()]).flatten().map(str::to_uppercase).collect();
+    let matches_title=crate::domain::util::library_title_filter(query);
+    move |product| {
+        let id=product.text("productId").unwrap_or("").to_uppercase();
+        let install_id=product.text("installProductId").unwrap_or("").to_uppercase();
+        !installed.contains(&id) && (install_id.is_empty() || !installed.contains(&install_id))
+            && crate::domain::util::library_product_matches_play_state(product.text("installability").unwrap_or(""),play_state)
+            && matches_title(product.text("title").unwrap_or(""))
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct PackageOrigin {
+    product: String,
+    source: String,
+    identity: String,
+    epoch: u64,
+    retry: Option<String>,
+    view: (String, Option<(String, String)>),
 }
 
 #[cfg(test)]
@@ -322,9 +345,13 @@ pub struct Controller {
     // Library page state (source keeps App mounted, so filters survive paging).
     pub library: LibraryState,
     library_request: Option<String>,
-    package_request: Option<(String, String, String, Option<String>, (String, Option<(String, String)>))>,
+    package_request: Option<(String, PackageOrigin)>,
+    package_attached: bool,
     package_scope: Option<PackageScope>,
+    package_error: Option<PackageOrigin>,
+    package_epoch: u64,
     component_update_plan: Option<Json>,
+    pub(crate) component_update_review_rows: Vec<ComponentUpdateRow>,
     pub(crate) component_restart_requested: bool,
     component_update_retry: Option<String>,
     offline_permissions: OfflinePermissionsUi,
@@ -893,8 +920,12 @@ impl Controller {
             library: LibraryState::new(),
             library_request: None,
             package_request: None,
+            package_attached: false,
             package_scope: None,
+            package_error: None,
+            package_epoch: 0,
             component_update_plan: None,
+            component_update_review_rows: Vec::new(),
             component_restart_requested: false,
             component_update_retry: None,
             offline_permissions: OfflinePermissionsUi::default(),
@@ -1026,6 +1057,10 @@ impl Controller {
         };
         if !matches!(state, crate::domain::connection::Connection::Ready) {
             self.install_ack_lost();
+            if self.package_request.take().is_some() && self.package_attached {
+                self.package_attached=false;
+                self.toast(ui,"error",&self.lang.t("native.install_preview_failed"));
+            }
             self.party_reads = PartyReads::default();
             self.startup_account_until = None;
             ui.set_booting(matches!(state, crate::domain::connection::Connection::Connecting) && !self.has_snapshot);
@@ -2337,46 +2372,35 @@ impl Controller {
         }
         if method == "install-plan" {
             if self.package_request.as_ref().map(|pending| pending.0.as_str()) != Some(id) { return; }
-            let (_, product_id, identity, retry, view) = self.package_request.take().unwrap();
-            let owns_dialog = self.dialog.as_ref().is_some_and(|dialog| dialog.kind == "package-checking" && dialog.target == id);
-            if owns_dialog { self.dialog = None; }
-            if !owns_dialog || self.picker.is_some() || view != self.package_view() {
-                // A cancelled preview or a different detail must stay closed.
+            let (_, origin) = self.package_request.take().unwrap();
+            if !std::mem::take(&mut self.package_attached) || !self.package_surface_clear() || !self.package_intent_current(&origin) {
+                // Cancel, a different route, or a covering surface cannot open Step 1.
                 self.paint(ui);
                 return;
             }
-            if !self.package_origin_current(&product_id, &identity, retry.as_deref()) {
-                self.toast(ui, "error", &self.lang.t("native.the_store_account_or_selection_changed_try_a22028f194"));
-                self.paint(ui);
-                return;
-            }
-            if ok && result.get("rootProductId").and_then(Value::as_str) == Some(product_id.as_str()) {
+            if ok && result.get("rootProductId").and_then(Value::as_str) == Some(origin.product.as_str()) {
                 let plan = Json::from_value(result);
-                let choices: Vec<_> = plan.items("choices").iter().filter_map(|item| {
-                    let key = item.text("contentId")?;
-                    let title = item.text("title")?;
-                    let name = match item.child("downloadBytes").and_then(Json::as_number) {
-                        Some(size) => format!("{title} · {:.1} GiB", size / 1_073_741_824.0),
-                        None => title.to_owned(),
-                    };
-                    Some((key.to_owned(), name, false))
-                }).collect();
+                let choices: Vec<_> = plan.items("choices").iter().filter_map(|item| Some((item.text("contentId")?, item.text("title")?))).collect();
                 self.package_scope = plan.text("market").map(|market| PackageScope {
-                    product: product_id.clone(), market: market.to_owned(), identity, retry, plan: plan.clone(),
+                    product: origin.product.clone(), market: market.to_owned(), identity: origin.identity.clone(), retry: origin.retry.clone(), plan: plan.clone(),
                     library:plan.child("gameLibraries").and_then(|v|v.text("defaultId")).unwrap_or("default").to_owned(),content:String::new(),addons:Vec::new(),
                 });
                 if choices.is_empty() {
-                    let note = plan.text("unavailableReason").unwrap_or("No supported Windows.Desktop MSIXVC package was found for this Store offer.");
+                    let note = plan.text("unavailableReason").map(|note|self.lang.text(note))
+                        .unwrap_or_else(||self.lang.t("ui.no_supported_windows_desktop_msixvc_package_was_1f39e19"));
                     self.package_scope=None;
-                    self.dialog=Some(DialogState{kind:"unsupported-install".into(),target:product_id,title:self.lang.t("ui.unsupported_5432465"),detail:self.lang.text(note),cancel:self.lang.t("ui.close_7d9eb7a"),confirm:None,danger:None,busy:false});
-                } else if choices.len() == 1 {
-                    self.show_package_preview(&choices[0].0, &choices[0].1, "Windows.Desktop · MSIXVC");
+                    self.show_package_error(ui, origin, &note);
+                } else if self.package_scope.is_none() {
+                    self.show_package_error(ui, origin, &self.lang.t("native.install_preview_failed"));
+                } else if let [(id, title)] = choices.as_slice() {
+                    self.show_package_preview(id, title, "Windows.Desktop · MSIXVC");
                 } else {
-                    self.picker = Some(PickerState { kind: "install-package".into(), title: self.lang.t("ui.choose_files_to_install_4a6019d"), options: choices });
+                    self.show_package_preview("", "", "");
                 }
             } else {
-                let message = error.and_then(|data| data.get("message")).and_then(Value::as_str).unwrap_or("Store packages could not be resolved. Try again later.");
-                self.toast(ui,"error",&self.lang.text(message));
+                let message = error.and_then(|data| data.get("message")).and_then(Value::as_str).map(|message|self.lang.text(message))
+                    .unwrap_or_else(||self.lang.t("native.install_preview_failed"));
+                self.show_package_error(ui, origin, &message);
             }
             self.paint(ui);
             return;
@@ -3296,6 +3320,13 @@ impl Controller {
             self.store_access_attempts.clear();
             self.store_access_batch.clear();
             self.store_access_request = None;
+            self.package_epoch=self.package_epoch.wrapping_add(1);
+            self.package_attached=false;
+            self.package_error=None;
+            if self.dialog.as_ref().is_some_and(|d|matches!(d.kind.as_str(),"package-content"|"package-location")&&!d.busy) {
+                self.package_scope=None;
+                self.dialog=None;
+            }
         }
         if before_auth.username!=next_auth.username || before_auth.stored!=next_auth.stored
             || (before_auth.saved_accounts_enabled.is_some() && next_auth.saved_accounts_enabled.is_none() && !next_auth.running) {
@@ -4013,7 +4044,11 @@ impl Controller {
                     self.focus_moved(ui,8821);
                 }
             }
-            "install-addon-toggle" if ready => {self.toggle_install_addon(target);self.paint(ui);}
+            "install-addon-toggle" if ready => {
+                if let Some(content)=target.strip_prefix("base:") {self.select_install_base(content);}
+                else {self.toggle_install_addon(target);}
+                self.paint(ui);
+            }
             "dialog-delete-check" if ready && self.cancel_delete_review.is_some() && self.dialog.as_ref().is_some_and(|d|d.kind=="cancel-download"&&!d.busy&&d.danger.is_some()) => {
                 self.cancel_delete_checked=value=="true";
                 self.cancel_delete_needs_confirmation=false;
@@ -4091,7 +4126,7 @@ impl Controller {
             }
             "queue-retry" if ready && self.page == "downloads" && self.can_retry_queue_install(target) => {
                 if let Some(product) = self.retry_queue_product(target) {
-                    self.request_package_preview_from(ui, wire, &product, Some(target));
+                    self.request_package_preview_from(ui, wire, &product, target, Some(target));
                 }
             }
             "queue-retry" if ready && self.can_recheck_queue_update(target) => {
@@ -4515,30 +4550,30 @@ impl Controller {
     fn show_component_plan(&mut self, ui:&App, plan:Json) {
         if self.page!="settings" || self.dialog.is_some() || self.picker.is_some() {return;}
         let applicable = self.can_apply_component_plan(&plan);
-        let mut lines = Vec::new();
+        let mut rows = Vec::new();
         for item in plan.items("items").iter().take(12) {
             let (Some(label), Some(state)) = (item.text("label"), item.text("state")) else { continue };
-            let status = match (item.text("component"),state) {
-                (_,"ready") => self.lang.t("updates.ready"),
-                (_,"unchanged") => self.lang.t("updates.unchanged"),
-                (Some("launcher"),"deferred") => self.lang.t("native.no_update_offered_94ee8bb567"),
-                (_,"skipped") => self.lang.t("updates.skipped"),
-                (_,"deferred") => self.lang.t("ui.unavailable_ca18449"),
+            let (status, tone) = match (item.text("component"),state) {
+                (_,"ready") => ("updates.ready", "ready"),
+                (_,"unchanged") => ("updates.unchanged", "idle"),
+                (Some("launcher"),"deferred") => ("native.no_update_offered_94ee8bb567", "idle"),
+                (_,"skipped") => ("updates.skipped", "idle"),
+                (_,"deferred") => ("ui.unavailable_ca18449", "idle"),
                 _ => continue,
             };
-            let raw_label: String = label.chars().take(112).collect();
-            let label = if raw_label.is_empty() { self.lang.t("native.component") } else { self.lang.text(&raw_label) };
-            let version = |key| item.text(key).filter(|v| v.len() <= 80 && !v.chars().any(char::is_control));
+            let raw_label: String = label.chars().filter(|ch| !ch.is_control()).take(112).collect();
+            let label = if raw_label.is_empty() { self.lang.t("native.component") } else { self.lang.text(&self.component_label(raw_label)) };
+            let version = |key| item.text(key).filter(|v| !v.trim().is_empty() && v.len() <= 80 && !v.chars().any(char::is_control));
             let versions = match (version("currentVersion"), version("targetVersion")) {
-                (Some(current), Some(target)) if current != target => format!(" ({current} → {target})"),
-                (Some(current), _) => format!(" ({current})"),
-                (_, Some(target)) => format!(" ({target})"),
+                (Some(current), Some(target)) if current != target => self.lang.t_values("updates.version_change", &[("current", current), ("target", target)]),
+                (Some(current), _) => self.lang.t_values("updates.version_current", &[("version", current)]),
+                (_, Some(target)) => self.lang.t_values("updates.version_target", &[("version", target)]),
                 _ => String::new(),
             };
-            let label = self.component_label(label);
-            lines.push(format!("{label}: {status}{versions}"));
+            rows.push(ComponentUpdateRow { title: label.into(), detail: versions.into(), status: self.lang.t(status).into(), tone: tone.into() });
         }
-        if lines.is_empty() { lines.push(self.lang.text("No component update results are available.")); }
+        let mut lines = Vec::new();
+        if rows.is_empty() { lines.push(self.lang.t("native.no_component_update_results_are_available_a2988237f9")); }
         let backend=plan.text("scope")==Some("backend");
         if applicable && backend {lines.push(self.lang.t("native.only_nexus_backend_will_be_updated_restart_1df42efdb0"));}
         if applicable && plan.items("items").iter().any(|row|row.text("component")==Some("runtime")&&row.text("state")==Some("ready")) {
@@ -4549,6 +4584,7 @@ impl Controller {
             title: if backend {self.lang.t("native.nexus_backend_update_f8f1723de2")} else {self.lang.t("native.component_updates_e9d1e0e9ec")}, detail: lines.join("\n\n"),
             cancel: self.lang.t("ui.close_7d9eb7a"), confirm: applicable.then(|| if backend {self.lang.t("ui.update_backend_bddcd8b")} else {self.lang.t("updates.action")}), danger: None, busy: false,
         });
+        self.component_update_review_rows = rows;
         self.component_update_plan = applicable.then_some(plan);
         self.component_update_retry = None;
         self.paint(ui);
@@ -4701,8 +4737,25 @@ impl Controller {
         let section=if status.child("plan").and_then(|p|p.text("id"))==Some(plan_id) {status} else {
             status.child("backend").filter(|b|b.child("plan").and_then(|p|p.text("id"))==Some(plan_id))?
         };
+        // Modern snapshots use the active row and never mix in the legacy phase string.
+        if section.get("progress").is_some() { return None; }
         let phase: String = section.text("phase")?.chars().filter(|ch| !ch.is_control()).take(112).collect();
         (!phase.is_empty()).then(|| self.component_label(phase))
+    }
+
+    pub(crate) fn component_update_checklist(&self, plan_id: &str) -> Option<(&Json, Option<&Json>)> {
+        let plan = self.component_update_plan.as_ref().filter(|plan| plan.text("id") == Some(plan_id))?;
+        let progress = self.snapshot.child("componentUpdates").and_then(|status| {
+            if status.flag("running") != Some(true) { return None; }
+            let section = if plan.text("scope") == Some("backend") { status.child("backend")? } else { status };
+            if section.child("plan")?.text("id") != Some(plan_id) { return None; }
+            let progress = section.child("progress").filter(|progress| progress.text("planId") == Some(plan_id))?;
+            let request = progress.text("requestId")?;
+            let connected = self.pending.get(request).is_some_and(|method| matches!(method.as_str(), "component-updates-apply" | "component-updates-retry"))
+                && self.pending_labels.get(request).is_some_and(|label| label == plan_id);
+            connected.then_some(progress)
+        });
+        Some((plan, progress))
     }
 
     pub(crate) fn parallel_draft(&self) -> Option<i64> {
@@ -6145,12 +6198,17 @@ impl Controller {
     }
 
     pub fn install_controls_available(&self) -> bool {
-        self.implemented("install-plan") && self.implemented("start-install") && self.package_request.is_none()
+        self.implemented("install-plan") && self.implemented("start-install")
+            && !self.package_attached
             && !self.pending.values().any(|method| method == "start-install")
     }
 
-    pub fn install_preview_pending(&self, product_id: &str) -> bool {
-        self.package_request.as_ref().is_some_and(|(_, target, _, _, _)| target.eq_ignore_ascii_case(product_id))
+    pub fn install_preview_pending(&self, source: &str) -> bool {
+        self.package_attached && self.package_request.as_ref().is_some_and(|(_,origin)| origin.source==source && self.package_intent_current(origin))
+    }
+
+    pub fn install_preview_retry(&self, source: &str) -> bool {
+        self.package_error.as_ref().is_some_and(|origin|origin.source==source&&self.package_intent_current(origin))
     }
 
     /// An entitled Library row with unknown compatibility may open a preview,
@@ -6225,7 +6283,8 @@ impl Controller {
             self.dispatch_game_action(ui, wire, &game_id, self.can_launch_detail());
         } else if self.can_install_detail() {
             let product = self.detail_install_product().to_owned();
-            self.request_package_preview(ui, wire, &product);
+            let source=self.detail.product_id.clone();
+            self.request_package_preview_from(ui,wire,&product,&source,None);
         }
     }
 
@@ -6234,7 +6293,7 @@ impl Controller {
         self.open_public_store_page(ui, wire, &product);
     }
 
-    /// Looks a product up in whatever feed the Store page currently shows.
+    /// Looks up known data for a product, including inactive feeds for details.
     pub fn store_product(&self, product_id: &str) -> Option<Json> {
         self.store_product_ref(product_id).cloned()
     }
@@ -6247,6 +6306,27 @@ impl Controller {
             }
         }
         None
+    }
+
+    pub(crate) fn store_grid_search_mode(&self)->bool {
+        self.recent_collection_open||self.store.search.is_some()||self.store.searching||self.store.search_error.is_some()
+    }
+
+    /// Source of the rendered grid, not the artwork viewport or featured rail.
+    pub(crate) fn store_grid_products(&self)->Vec<&Json> {
+        if self.recent_collection_open {
+            return self.gamepass.shelf.as_ref().map(|page|page.items("products").iter().collect()).unwrap_or_default();
+        }
+        if let Some(search)=&self.store.search {return search.items("products").iter().collect();}
+        if self.store_grid_search_mode(){return Vec::new();}
+        let mut products:Vec<_>=self.store.featured.as_ref().into_iter().flat_map(|page|page.items("products").iter().skip(3)).collect();
+        if let Some(browse)=&self.store.browse {
+            for product in browse.items("products") {
+                let id=product.text("productId").unwrap_or("");
+                if !products.iter().any(|entry|entry.text("productId")==Some(id)){products.push(product);}
+            }
+        }
+        products
     }
 
     /// Applies the three catalog replies. Cursors and `hasMore` always come from
@@ -6299,14 +6379,15 @@ impl Controller {
     }
 
     fn store_action(&mut self, ui: &App, wire: &Wire, product_id: &str) {
-        let Some(product) = self.store_product(product_id) else { return };
+        if self.page!="store" || self.detail.open {return;}
+        let Some(product)=self.store_grid_products().into_iter().find(|row|row.text("productId")==Some(product_id)) else {return;};
         let base=self.subscription_base(product_id);
         if product.text("installability") == Some("supported")
             && (matches!(self.product_access(product_id).as_deref(), Some("owned" | "gamepass")) || self.bundle_install_available(product_id) || base.is_some()) {
             let target=base.unwrap_or(product_id).to_owned();
             if snapshot::product_install_queued(&self.snapshot,product_id,base)
                 || snapshot::games(&self.snapshot).iter().any(|game|game.matches_product(&target)) {return;}
-            self.request_package_preview(ui, wire, &target);
+            if self.install_controls_available() { self.request_package_preview_from(ui,wire,&target,product_id,None); }
         } else { self.open_public_store_page(ui, wire, product_id); }
     }
 
@@ -6966,7 +7047,7 @@ impl Controller {
 
     fn package_origin_current(&self, product: &str, identity: &str, retry: Option<&str>) -> bool {
         self.library_available() && self.library_identity() == identity && match retry {
-            Some(id) => self.page == "downloads" && self.retry_queue_product(id).as_deref() == Some(product),
+            Some(id) => self.page == "downloads" && !self.queue_updates && self.retry_queue_product(id).as_deref() == Some(product),
             None => match self.page.as_str() {
                 "library" | "store" => true,
                 "home" => self.detail.open && self.detail.back_to == "home"
@@ -6977,30 +7058,78 @@ impl Controller {
     }
 
     fn request_package_preview(&mut self, ui: &App, wire: &Wire, product_id: &str) {
-        self.request_package_preview_from(ui, wire, product_id, None);
+        self.request_package_preview_from(ui, wire, product_id, product_id, None);
     }
 
     fn package_view(&self) -> (String, Option<(String, String)>) {
         (self.page.clone(), self.detail.open.then(|| (self.detail.id.clone(), self.detail.product_id.clone())))
     }
 
-    fn request_package_preview_from(&mut self, ui: &App, wire: &Wire, product_id: &str, retry: Option<&str>) {
-        if self.package_request.is_some() || self.dialog.is_some() || self.picker.is_some()
+    fn package_intent_current(&self, origin:&PackageOrigin) -> bool {
+        origin.epoch==self.package_epoch && origin.view==self.package_view()
+            && self.package_origin_current(&origin.product,&origin.identity,origin.retry.as_deref())
+            && if origin.retry.is_some(){true}
+                else if self.detail.open {
+                    self.detail.product_id==origin.source && self.detail_install_product()==origin.product
+                        && self.detail_install_access() && !self.detail_install_queued()
+                } else if self.page=="store" {
+                    self.store_grid_products().into_iter().any(|row|row.text("productId")==Some(origin.source.as_str())&&row.text("installability")==Some("supported"))
+                        && self.subscription_base(&origin.source).unwrap_or(&origin.source)==origin.product
+                        && (self.product_access(&origin.source).is_some_and(|a|matches!(a.as_str(),"owned"|"gamepass"))
+                            || self.bundle_install_available(&origin.source) || self.subscription_base(&origin.source).is_some())
+                        && !snapshot::product_install_queued(&self.snapshot,&origin.source,self.subscription_base(&origin.source))
+                        && !snapshot::games(&self.snapshot).iter().any(|game|game.matches_product(&origin.source)||game.matches_product(&origin.product))
+                } else {
+                    self.library_page_current() && self.library_product(&origin.source).is_some_and(|row|{
+                        matches!(row.text("installability"),Some("unknown"|"supported"))
+                            && matches!(row.text("access"),Some("owned"|"gamepass"|"bundle"))
+                            && !snapshot::product_install_queued(&self.snapshot,&origin.source,row.text("installProductId"))
+                            && library_grid_filter(&snapshot::games(&self.snapshot),&self.library.query,&self.library.play_state)(row)
+                    })
+                }
+    }
+
+    fn package_surface_clear(&self)->bool {
+        self.dialog.is_none() && self.picker.is_none() && self.menu.is_none() && !self.manage_menu_open
+            && self.gallery.is_none() && !self.detail.achievements_open && !self.content.open
+            && !self.search_open && !self.social_open && !self.notifications_open && self.game_settings.is_none()
+    }
+
+    fn request_package_preview_from(&mut self, ui: &App, wire: &Wire, product_id: &str, source: &str, retry: Option<&str>) {
+        if self.package_attached || !self.package_surface_clear()
             || self.pending.values().any(|method| method == "start-install") || !self.implemented("install-plan") { return; }
-        match self.send(ui, wire, "install-plan", vec![json!(product_id)], "install-plan") {
-            Ok(request) => {
-                self.package_scope = None;
-                self.dialog = Some(DialogState {
-                    kind: "package-checking".into(), target: request.clone(),
-                    title: self.lang.t("native.preparing_installation_4e05732bf9"),
-                    detail: self.lang.t("native.checking_the_store_license_and_available_p_7cc470bbce"),
-                    cancel: self.lang.t("ui.cancel_19766ed"), confirm: None, danger: None, busy: false,
-                });
-                self.package_request = Some((request, product_id.to_owned(), self.library_identity(), retry.map(str::to_owned), self.package_view()));
-            }
-            Err(reason) => self.toast(ui, "error", &self.lang.text(&reason)),
-        }
+        let origin=PackageOrigin{product:product_id.to_owned(),source:source.to_owned(),identity:self.library_identity(),epoch:self.package_epoch,retry:retry.map(str::to_owned),view:self.package_view()};
+        if !self.package_intent_current(&origin) { return; }
+        self.package_scope = None;
+        self.package_error = None;
+        // Cancel dismisses this view, not a writer (there is no writer yet).
+        // The same explicit intent can reattach only while the original request
+        // is pending. A finished plan, error, or different origin is never reused.
+        let request = match &self.package_request {
+            Some((_, pending)) if pending == &origin => Ok(()),
+            Some(_) => Err(self.lang.t("native.install_preview_busy")),
+            None => self.send(ui, wire, "install-plan", vec![json!(product_id)], "install-plan")
+                .map(|request| {
+                    self.package_request=Some((request,origin.clone()));
+                }).map_err(|reason|self.lang.text(&reason)),
+        };
+        match request {
+            Ok(()) => self.package_attached=true,
+            Err(message) => self.show_package_error(ui,origin,&message),
+        };
         self.paint(ui);
+    }
+
+    fn show_package_error(&mut self, ui:&App, origin: PackageOrigin, message: &str) {
+        self.package_error=Some(origin);
+        self.toast(ui,"error",message);
+    }
+
+    fn select_install_base(&mut self, id:&str) {
+        if !self.dialog.as_ref().is_some_and(|d|d.kind=="package-content"&&!d.busy) { return; }
+        let title=self.package_scope.as_ref().and_then(|scope|scope.plan.items("choices").iter()
+            .find(|row| row.text("contentId")==Some(id)).and_then(|row|row.text("title")).map(str::to_owned));
+        if let Some(title)=title { self.show_package_preview(id,&title,"Windows.Desktop · MSIXVC"); }
     }
 
     fn show_package_preview(&mut self, content_id: &str, name: &str, note: &str) {
@@ -7117,9 +7246,6 @@ impl Controller {
     }
     fn cancel_dialog(&mut self, ui: &App) {
         if self.back_to_install_content(){self.paint(ui);return;}
-        if self.dialog.as_ref().is_some_and(|dialog| dialog.kind == "package-checking") {
-            self.package_request = None;
-        }
         if !self.dialog.as_ref().is_some_and(|dialog| dialog.busy) {
             self.dialog = None;
             self.cancel_download_scope = None;
@@ -7130,6 +7256,7 @@ impl Controller {
             self.cancel_delete_needs_confirmation = false;
             self.import_path.clear();
             self.package_scope = None;
+            self.package_error = None;
             self.vc_confirmation = None;
             self.diagnostic_export = None;
             self.runtime_import_choice=None;
@@ -7362,7 +7489,9 @@ impl Controller {
                 }
             }
             "package-content" if dialog.confirm.is_some() && self.implemented("start-install") => {
-                self.choose_install_library();
+                if self.package_scope.as_ref().is_some_and(|s|self.package_origin_current(&s.product,&s.identity,s.retry.as_deref())) {
+                    self.choose_install_library();
+                }
             }
             "package-location" if dialog.confirm.is_some() && self.implemented("start-install") => {
                 let Some(PackageScope { product, market, identity, retry, library, addons, plan, .. }) = self.package_scope.as_ref() else { return };
@@ -7607,11 +7736,6 @@ impl Controller {
             }
             "install-library" => {
                 if !key.starts_with(':') && picker.options.iter().any(|(id,_,_)|id==key){self.show_install_location(key);}
-            }
-            "install-package" => {
-                if let Some((id, name, _)) = picker.options.iter().find(|(id, _, _)| id == key) {
-                    self.show_package_preview(id, name, "Windows.Desktop · MSIXVC");
-                }
             }
             "game-locale" => {
                 if !key.starts_with(':') && picker.options.iter().any(|(id, _, _)| id == key) {
@@ -8061,6 +8185,7 @@ impl Controller {
             ui.invoke_focus_navigation();
             self.restore_search_origin();
         }
+        else if self.package_attached{self.package_attached=false;}
         else if self.detail.open{self.detail.close();}
         else if self.page == "release-notes" { self.back_from_release_notes(ui); return; }
         else if self.page!="home"{self.page="home".into();}
@@ -8175,13 +8300,16 @@ impl Controller {
         // geometry and polls the pad. Don't invalidate the install modal's
         // unchanged targets every frame while background textures stream in.
         let install_dialog = self.dialog.as_ref().is_some_and(|d|
-            matches!(d.kind.as_str(), "package-checking" | "package-content" | "package-location"));
+            matches!(d.kind.as_str(), "package-content" | "package-location"));
         let refresh_focus = !(install_dialog && self.focus_scope.starts_with("dialog:package-")
             && self.current_input_scope(ui)==self.focus_scope);
         self.paint_with_focus(ui, refresh_focus);
     }
 
     fn paint_with_focus(&mut self, ui: &App, refresh_focus: bool) {
+        let clear=self.package_surface_clear();
+        if self.package_attached && (!clear || self.package_request.as_ref().is_none_or(|(_,origin)|!self.package_intent_current(origin))) { self.package_attached=false; }
+        if self.package_error.as_ref().is_some_and(|origin|!clear||!self.package_intent_current(origin)) { self.package_error=None; }
         let route=(&self.page,&self.detail.id,&self.detail.product_id,self.detail.open);
         if route!=(&self.art_route.0,&self.art_route.1,&self.art_route.2,self.art_route.3) {
             self.images.discard_waiting();

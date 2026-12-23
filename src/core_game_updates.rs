@@ -235,6 +235,7 @@ pub(crate) fn concurrent_targets(games: Vec<Value>, running: Option<&Value>, tra
         && transfer.is_none_or(|active| !crate::core_game_content::overlaps_transfer(game, active))).collect()
 }
 type Progress = std::sync::mpsc::Sender<(String, Value)>;
+const MAX_ACTIVE_VERSION_CHECKS: usize = 8;
 
 fn compare_games(games: &[Value], stop: &AtomicBool, progress: Option<&Progress>,
     check: impl Fn(&Value) -> io::Result<Value> + Sync) -> Map<String,Value> {
@@ -255,7 +256,7 @@ fn compare_games(games: &[Value], stop: &AtomicBool, progress: Option<&Progress>
     };
     thread::scope(|scope| {
         // The current worker participates, including on thread creation failure.
-        for _ in 1..games.len().min(4) {
+        for _ in 1..games.len().min(MAX_ACTIVE_VERSION_CHECKS) {
             if thread::Builder::new().name("version-read".into()).spawn_scoped(scope,worker).is_err() { break; }
         }
         worker();
@@ -694,46 +695,51 @@ mod tests {
     }
 
     #[test]
-    fn four_checks_overlap_and_publish_before_a_slow_peer() {
-        use std::sync::{mpsc,atomic::AtomicUsize};
-        let games:Vec<_>=(0..12).map(|id|json!({"id":id.to_string()})).collect();
+    fn eight_checks_overlap_and_ninth_refills_before_a_slow_peer() {
+        use std::sync::{mpsc, Mutex};
+        let games:Vec<_>=(0..9).map(|id|json!({"id":id.to_string()})).collect();
         let mut data=json!({"gameUpdates":{}});
         for game in &games {data["gameUpdates"][game["id"].as_str().unwrap()]=json!({"checking":true});}
         let stop=Arc::new(AtomicBool::new(false));
         let (tx,rx)=mpsc::channel();
-        let (release,gate)=mpsc::channel();
-        let gate=std::sync::Mutex::new(gate);
-        let (first,ready)=mpsc::channel();
+        let (release,gates):(Vec<_>,Vec<_>)=(0..8).map(|_| {
+            let (send,recv)=mpsc::channel();
+            (send,Mutex::new(recv))
+        }).unzip();
+        let (entered,ready)=mpsc::channel();
         let worker_stop=stop.clone();
-        let start=Instant::now();
         let job=thread::spawn(move || {
-            let active=AtomicUsize::new(0);
-            let peak=AtomicUsize::new(0);
             let rows=compare_games(&games,&worker_stop,Some(&tx),|game| {
-                peak.fetch_max(active.fetch_add(1,Ordering::SeqCst)+1,Ordering::SeqCst);
-                if game["id"]=="0" {gate.lock().unwrap().recv_timeout(Duration::from_secs(3)).unwrap();}
-                thread::sleep(Duration::from_millis(50));
-                active.fetch_sub(1,Ordering::SeqCst);
-                first.send(()).unwrap();
-                if game["id"]=="7" {return Err(invalid("fixture"));}
+                let id:usize=game["id"].as_str().unwrap().parse().unwrap();
+                entered.send(id).map_err(|_|invalid("Fixture ended"))?;
+                if let Some(gate)=gates.get(id) {
+                    gate.lock().unwrap().recv_timeout(Duration::from_secs(10)).map_err(|_|invalid("Fixture gate closed"))?;
+                }
+                if id==7 {return Err(invalid("fixture"));}
                 Ok(json!({"checking":false,"available":false,"latestVersion":"1.0.0.0"}))
             });
-            assert_eq!(peak.load(Ordering::SeqCst),4);
             Results{rows,..Default::default()}
         });
         let mut check=Check{request:"test".into(),owner:"same".into(),background:true,previous:Map::new(),
-            ids:(0..12).map(|id|id.to_string()).collect(),stop,job:Some(job),progress:Some((rx,Instant::now())),concurrent:None};
-        ready.recv_timeout(Duration::from_secs(2)).unwrap();
+            ids:(0..9).map(|id|id.to_string()).collect(),stop,job:Some(job),progress:Some((rx,Instant::now())),concurrent:None};
+        let mut first_wave:Vec<_>=(0..8).map(|_|ready.recv_timeout(Duration::from_secs(2)).unwrap()).collect();
+        first_wave.sort_unstable();
+        assert_eq!(first_wave,(0..8).collect::<Vec<_>>());
+        assert_eq!(ready.recv_timeout(Duration::from_millis(50)),Err(mpsc::RecvTimeoutError::Timeout));
+        release[0].send(()).unwrap();
+        assert_eq!(ready.recv_timeout(Duration::from_secs(2)).unwrap(),8);
         assert!(!check.publish(&mut data,Some("other")));
+        let start=Instant::now();
         while !check.publish(&mut data,Some("same")) {
             assert!(start.elapsed()<Duration::from_secs(2)); thread::yield_now();
         }
-        assert_eq!(data["gameUpdates"]["0"]["checking"],true);
-        let first=start.elapsed(); release.send(()).unwrap();
+        assert_eq!(data["gameUpdates"]["0"]["checking"],false);
+        assert_eq!(data["gameUpdates"]["1"]["checking"],true);
+        for gate in &release[1..] {gate.send(()).unwrap();}
         assert!(!check.settle(&mut data,Some("same")));
-        assert_eq!(data["gameUpdates"].as_object().unwrap().len(),11);
+        assert_eq!(data["gameUpdates"].as_object().unwrap().len(),8);
+        assert_eq!(data["gameUpdates"]["8"]["checking"],false);
         assert!(data["gameUpdates"]["7"].is_null());
-        eprintln!("12 simulated 50ms comparisons, first={first:?}, all={:?}",start.elapsed());
     }
 
     #[test]
