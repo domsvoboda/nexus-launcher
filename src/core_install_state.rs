@@ -635,6 +635,42 @@ pub(crate) fn content_launch(profile:&Path,dir:&File,owner:u32,parent:&str)->io:
     Ok((roots,paths,products))
 }
 
+// Called only under the startup profile lock. A new marker alone cannot
+// authenticate a pre-marker receipt whose original device is already gone.
+pub(crate) fn upgrade_builtin_receipts(profile: &Path, lease: &File, owner: u32) -> io::Result<()> {
+    let Ok(root) = crate::core_game_libraries::selected(profile, lease, owner, "default", false) else { return Ok(()) };
+    let info = root.dir.metadata()?;
+    if evidence::mount_id(&root.dir)? != evidence::mount_id(lease)? { return Ok(()); }
+    let start = std::time::Instant::now();
+    for entry in fs::read_dir(beneath(lease))?.take(2048) {
+        if start.elapsed().as_secs() >= 5 { break; }
+        let name = entry?.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(id) = name.strip_prefix(PREFIX).and_then(|s| s.strip_suffix(".json")).filter(|s| valid_leaf(s)) else { continue };
+        let Ok(mut row) = read_json(lease, name, owner) else { continue };
+        let binding = &row["library"];
+        let Some(device) = binding["device"].as_u64() else { continue };
+        if row["schema"] != NAMED_BASE_SCHEMA || row["state"] != "complete" || row["installPayload"]["schema"] != 1
+            || binding["id"] != "default" || binding.get("marker").is_some() || binding["path"].as_str() != root.path.to_str()
+            || binding["inode"] != info.ino() || device == info.dev() || row["device"] != device { continue; }
+        let Ok(leaf) = stage_leaf(id, &row) else { continue };
+        let Ok(game) = descend_game_data(root.dir.try_clone()?, Path::new(leaf), owner) else { continue };
+        let m = game.metadata()?;
+        if m.dev() != info.dev() || row["inode"] != m.ino() || evidence::mount_id(&game)? != evidence::mount_id(&root.dir)?
+            || fs::read_link(beneath(&game))? != root.path.join(leaf) { continue; }
+        let Some(base) = row["base"].as_str().filter(|s| product_id(s)) else { continue };
+        let Ok((_, exe)) = verified_game(&game, base, owner) else { continue };
+        if !evidence::verified_remount(&game, owner, &exe, device, &row["installPayload"]) { continue; }
+        let marker = crate::core_game_libraries::enroll_marker(&root.dir, owner)?;
+        let original = row.clone();
+        row["library"]["marker"] = marker.into();
+        if checked_stage(lease, owner, id, &row).is_ok() && read_json(lease, name, owner)? == original {
+            save(lease, id, &row, false)?;
+        }
+    }
+    Ok(())
+}
+
 fn checked_stage(profile: &File, owner: u32, id: &str, row: &Value) -> io::Result<File> {
     let leaf = stage_leaf(id, row)?;
     let location=crate::core_game_libraries::recorded(&fs::read_link(beneath(profile))?,profile,owner,&row["library"])?;
