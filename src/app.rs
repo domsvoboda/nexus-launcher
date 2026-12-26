@@ -307,6 +307,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         let touch_start = std::cell::Cell::new(None);
         let cursor_anchor: std::cell::Cell<Option<(f64,f64)>>=std::cell::Cell::new(None);
         ui.window().on_winit_window_event(move |_window, event| {
+            // Slint 1.18 turns even a stationary cancellation into a release.
+            // Preserve its phase before dispatch, without swallowing the release.
+            if let winit::event::WindowEvent::Touch(touch) = event {
+                if let Some(ui) = input_ui.upgrade() {
+                    ui.global::<crate::generated::Focus>().set_touch_cancelled(touch.phase == winit::event::TouchPhase::Cancelled);
+                }
+            }
             if let winit::event::WindowEvent::ModifiersChanged(value) = event { modifiers.set(value.state()); }
             if let (Some(host), Some(ui)) = (recording_host.borrow().upgrade(), input_ui.upgrade()) {
                 let recording = host.controller.borrow().guide_shortcut.recording;
