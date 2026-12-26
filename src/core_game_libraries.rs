@@ -122,7 +122,7 @@ fn read_marker(dir: &File, owner: u32) -> io::Result<Option<String>> {
     if !valid_marker(&text) { return Err(invalid("Invalid game-library marker")); }
     Ok(Some(text))
 }
-fn enroll_marker(dir: &File, owner: u32) -> io::Result<String> {
+pub(crate) fn enroll_marker(dir: &File, owner: u32) -> io::Result<String> {
     // Keep an existing safe marker when another profile adds the same folder.
     // Never truncate an existing path, even if it is not one of our markers.
     if let Some(marker) = read_marker(dir, owner)? { return Ok(marker); }
@@ -337,7 +337,11 @@ pub(crate) fn selected_for_install(profile:&Path,lease:&File,owner:u32,key:&str)
     if key=="default" && load(lease,owner)?["builtinHidden"]==true {
         return Err(invalid("The built-in library is not in the list of installation locations"));
     }
-    selected(profile,lease,owner,key,true)
+    let mut location = selected(profile,lease,owner,key,true)?;
+    if key == "default" {
+        location.marker = Some(enroll_marker(&location.dir, owner)?);
+    }
+    Ok(location)
 }
 /// A receipt pins the original root even when its Settings entry was removed.
 pub(crate) fn recorded(
@@ -350,13 +354,24 @@ pub(crate) fn recorded(
         return selected(profile, lease, owner, "default", false);
     }
     if binding["id"] != "default" { return external(profile, binding, owner, Some(lease)); }
-    let location = selected(profile, lease, owner, "default", false)?;
+    let mut location = selected(profile, lease, owner, "default", false)?;
     let m = location.dir.metadata()?;
     if binding["path"].as_str() != location.path.to_str()
-        || binding["device"].as_u64() != Some(m.dev())
+        || binding["device"].as_u64().is_none()
         || binding["inode"].as_u64() != Some(m.ino())
     {
         return Err(invalid("The saved library folder changed"));
+    }
+    match binding.get("marker") {
+        Some(value) => {
+            let expected = marker_value(value).ok_or_else(|| invalid("Invalid game-library marker"))?;
+            if read_marker(&location.dir, owner)?.as_deref() != Some(expected) {
+                return Err(invalid("The saved library folder changed"));
+            }
+            location.marker = Some(expected.to_owned());
+        }
+        None if binding["device"] == m.dev() => (),
+        None => return Err(invalid("The saved library folder changed")),
     }
     Ok(location)
 }
@@ -478,6 +493,7 @@ pub(crate) fn upgrade_legacy(profile: &Path) -> io::Result<()> {
         Err(e) => return Err(e),
     };
     if lease.try_lock().is_err() { return Ok(()); }
+    let builtin = crate::core_install_state::upgrade_builtin_receipts(profile, &lease, owner);
     let mut state = load(&lease, owner)?;
     let mut changed = false;
     for i in 0..state["libraries"].as_array().unwrap().len() {
@@ -488,7 +504,7 @@ pub(crate) fn upgrade_legacy(profile: &Path) -> io::Result<()> {
         }
     }
     if changed { save(&lease, &state)?; }
-    Ok(())
+    builtin
 }
 
 pub(crate) struct SetupFolder {path:PathBuf,external:Option<File>}

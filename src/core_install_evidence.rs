@@ -59,7 +59,7 @@ pub(crate) fn mount_id(file: &File) -> io::Result<u64> {
         .ok_or_else(|| invalid("Could not verify the installation mount"))
 }
 
-#[derive(PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize)]
 struct Stamp {
     dev: u64,
     ino: u64,
@@ -204,6 +204,7 @@ fn inspect(
     executable: &str,
     verify_tails: bool,
     policy: Policy,
+    historical_device: Option<u64>,
 ) -> io::Result<Inspection> {
     let until = Instant::now() + Duration::from_secs(5);
     let mount = mount_id(root)?;
@@ -226,6 +227,13 @@ fn inspect(
     let mut digest = Sha256::new();
     digest.update(b"nexus-install-payload-v1\0");
     let mut add = |name: &str, stamp: &Stamp| -> io::Result<()> {
+        // Only the serialized v1 comparison uses the original device number.
+        // Keep all live mount, ownership and concurrent-change checks intact.
+        let mut stamp = stamp.clone();
+        if let Some(device) = historical_device {
+            if stamp.dev != root_stamp.dev { return Err(invalid("Package output changed device")); }
+            stamp.dev = device;
+        }
         digest.update(
             serde_json::to_vec(&(name, stamp))
                 .map_err(|_| invalid("Invalid package output stamp"))?,
@@ -289,13 +297,17 @@ fn inspect(
 }
 
 pub(crate) fn capture(root: &File, owner: u32, executable: &str) -> io::Result<Value> {
-    inspect(root, owner, executable, true, Policy::GameData).map(|current| current.proof)
+    inspect(root, owner, executable, true, Policy::GameData, None).map(|current| current.proof)
+}
+pub(super) fn verified_remount(root: &File, owner: u32, executable: &str, device: u64, saved: &Value) -> bool {
+    saved["schema"] == 1 && inspect(root, owner, executable, true, Policy::GameData, Some(device))
+        .is_ok_and(|current| current.proof == *saved)
 }
 pub(crate) fn matches_receipt(root: &File, owner: u32, executable: &str, saved: &Value) -> bool {
     saved["schema"] == 1
         && hex(&saved["checkpointSha256"]).is_some()
         && hex(&saved["fileStampSha256"]).is_some()
-        && inspect(root, owner, executable, false, Policy::GameData).is_ok_and(|current| current.proof == *saved)
+        && inspect(root, owner, executable, false, Policy::GameData, None).is_ok_and(|current| current.proof == *saved)
 }
 
 pub(crate) fn trash_files(
@@ -310,7 +322,7 @@ pub(crate) fn trash_files(
             "This installation has no verified package file record",
         ));
     }
-    let current = inspect(root, owner, executable, verify_tails, Policy::Private)?;
+    let current = inspect(root, owner, executable, verify_tails, Policy::Private, None)?;
     if current.proof != *saved {
         return Err(invalid("The installed package changed since installation"));
     }
@@ -359,6 +371,71 @@ mod tests {
         )
         .unwrap();
     }
+    #[test]
+    fn builtin_remount_requires_original_payload_or_bound_marker() {
+        use crate::core_game_libraries::{selected, selected_for_install};
+        use crate::core_install_state::{checked_stage, read_json, save, upgrade_builtin_receipts};
+        let (_root, profile, path) = setup();
+        let lease = File::open(&profile).unwrap();
+        lease.try_lock().unwrap();
+        let owner = lease.metadata().unwrap().uid();
+        let root = selected(&profile, &lease, owner, "default", false).unwrap();
+        write_payload(&path);
+        let game = File::open(&path).unwrap();
+        let info = game.metadata().unwrap();
+        let old = info.dev() + 1;
+        let proof = inspect(&game, owner, EXE, true, Policy::GameData, Some(old)).unwrap().proof;
+        let mut row = json!({"schema":5,"directoryName":ID,"state":"complete","bytes":15,
+            "library":root.binding().unwrap(),"device":old,"inode":info.ino(),"base":"AAA000000001",
+            "offer":"AAA000000001","market":"US","title":"Fixture","selectedAddons":[],
+            "content":"12345678-1234-abcd-9876-123456789abc","installPayload":proof});
+        row["library"]["device"] = old.into();
+        let check = |r: &Value| checked_stage(&lease, owner, ID, r);
+        let upgrade = |r: &Value| {
+            save(&lease, ID, r, false).unwrap();
+            upgrade_builtin_receipts(&profile, &lease, owner).unwrap();
+            read_json(&lease, &format!("rust-install-{ID}.json"), owner).unwrap()
+        };
+        assert!(check(&row).is_err());
+        save(&lease, ID, &row, true).unwrap();
+        let project = || crate::core_install_state::projection(&profile, &lease, owner).unwrap();
+        let (games, downloads) = project();
+        assert!(games.is_empty());
+        assert_eq!(downloads[0]["status"], "failed");
+        for key in ["inode", "device", "installPayload", "state"] {
+            let mut bad = row.clone();
+            bad[key] = Value::Null;
+            assert_eq!(upgrade(&bad), bad);
+        }
+        let mut bad = row.clone();
+        bad["installPayload"]["fileStampSha256"] = "0".repeat(64).into();
+        assert_eq!(upgrade(&bad), bad);
+        let migrated = upgrade(&row);
+        let (games, downloads) = project();
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0]["path"], json!(path));
+        assert_eq!(games[0]["installState"], "ready");
+        assert_eq!(downloads[0]["status"], "completed");
+        let new = selected_for_install(&profile, &lease, owner, "default").unwrap();
+        row["library"]["marker"] = new.marker.as_deref().unwrap().into();
+        assert_eq!(migrated, row, "only the marker may change");
+        assert_eq!(check(&row).unwrap().metadata().unwrap().ino(), info.ino());
+        row["library"] = new.binding().unwrap();
+        row["library"]["device"] = old.into();
+        row.as_object_mut().unwrap().remove("installPayload");
+        assert!(check(&row).is_ok());
+        row["inode"] = (info.ino()+1).into();
+        assert!(check(&row).is_err());
+        row["inode"] = info.ino().into();
+        row["library"]["marker"] = "0".repeat(32).into();
+        assert!(check(&row).is_err());
+        let mut legacy = migrated;
+        legacy["library"].as_object_mut().unwrap().remove("marker");
+        fs::write(path.join(EXE), b"MZ-edited-bytes").unwrap();
+        assert_eq!(upgrade(&legacy), legacy);
+        assert!(check(&legacy).is_err());
+    }
+
     fn pending(profile: &File, owner: u32) -> crate::core_install_state::Receipt<'_> {
         crate::core_install_state::Receipt::begin(
             profile,
