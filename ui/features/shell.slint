@@ -488,6 +488,7 @@ export component GlobalSearch inherits Rectangle {
     in property <[RecentRow]> results;
     in property <string> search-label;
     in property <bool> show-search-all;
+    in property <length> max-results-height;
     callback edited(string);
     callback submitted;
     callback picked(string);
@@ -498,7 +499,17 @@ export component GlobalSearch inherits Rectangle {
     background: Tokens.input-background;
     border-width: 1px;
     border-color: input.has-focus && !Focus.pad ? Tokens.focus-ring : Tokens.control-border;
-    changed query => { if input.text != root.query { input.text = root.query; } }
+    changed query => {
+        if input.text != root.query { input.text = root.query; }
+        results-scroll.content-y = 0px;
+    }
+    changed open => { results-scroll.content-y = 0px; }
+    function reveal-result(y: length, height: length) {
+        if y + results-scroll.content-y < 0px { results-scroll.content-y = -y; }
+        else if y + height + results-scroll.content-y > results-scroll.visible-height {
+            results-scroll.content-y = results-scroll.visible-height - y - height;
+        }
+    }
 
     Image { source: @image-url("../../assets/icons/search.svg"); x: 14px; y: (parent.height - self.height) / 2; width: 18px; height: 18px; }
     input := KeyboardTextInput {
@@ -551,49 +562,64 @@ export component GlobalSearch inherits Rectangle {
         x: 0px;
         y: root.height + 8px;
         width: parent.width;
-        height: 16px + root.results.length * 52px + max(0,root.results.length - 1) * 8px + (root.show-search-all ? 60px : 0px);
+        property <length> full-height: 16px + root.results.length * 52px + max(0,root.results.length - 1) * 8px + (root.show-search-all ? 60px : 0px);
+        height: min(self.full-height, root.max-results-height);
         background: #2e333a;
         border-width: 1px;
         border-color: Tokens.control-border;
         border-radius: Tokens.control-radius;
         clip: true;
-        VerticalLayout {
-            x: 8px;
-            y: 8px;
-            width: parent.width - 16px;
-            height: self.preferred-height;
-            spacing: 8px;
-            for result[i] in root.results : row := Rectangle {
-                height: 52px;
-                horizontal-stretch: 1.0;
-                background: result-area.has-hover ? #373b40 : transparent;
-                GameArt { x: 6px; y: 6px; width: 40px; height: 40px; source: result.art; loaded: result.loaded; }
-                VerticalLayout {
-                    x: 56px;
-                    width: parent.width - 62px;
-                    y: (parent.height - self.preferred-height) / 2;
-                    height: self.preferred-height;
-                    spacing: 3px;
-                    Text { text: result.title; color: Tokens.text; font-size: 12px; font-weight: 650; overflow: elide; }
-                    Text { text: result.detail; color: Tokens.muted; font-size: 10px; overflow: elide; }
+        results-scroll := ScrollView {
+            width: parent.width; height: parent.height;
+            content-width: self.visible-width;
+            content-height: results-box.full-height;
+            suggestions := VerticalLayout {
+                x: 8px;
+                y: 8px;
+                width: parent.width - 16px;
+                height: self.preferred-height;
+                spacing: 8px;
+                for result[i] in root.results : row := Rectangle {
+                    // Track layout, not content-y: manual scrolling must not snap back.
+                    property <length> focus-top: root.open && (Focus.pad || Focus.keyboard) && Focus.focused == result.focus-id ? suggestions.y + self.y : -1px;
+                    property <length> viewport: results-scroll.visible-height;
+                    changed focus-top => { if self.focus-top >= 0px { root.reveal-result(self.focus-top, self.height); } }
+                    changed viewport => { if self.focus-top >= 0px { root.reveal-result(self.focus-top, self.height); } }
+                    height: 52px;
+                    horizontal-stretch: 1.0;
+                    background: result-area.has-hover ? #373b40 : transparent;
+                    GameArt { x: 6px; y: 6px; width: 40px; height: 40px; source: result.art; loaded: result.loaded; }
+                    VerticalLayout {
+                        x: 56px;
+                        width: parent.width - 62px;
+                        y: (parent.height - self.preferred-height) / 2;
+                        height: self.preferred-height;
+                        spacing: 3px;
+                        Text { text: result.title; color: Tokens.text; font-size: 12px; font-weight: 650; overflow: elide; }
+                        Text { text: result.detail; color: Tokens.muted; font-size: 10px; overflow: elide; }
+                    }
+                    Ring {id:result.focus-id;radius:4px;enabled:root.open;}
+                    result-area := TouchArea { clicked => {Focus.request(result.focus-id,Kind.Card);root.picked(result.id);} }
                 }
-                Ring {id:result.focus-id;radius:4px;enabled:root.open;}
-                result-area := TouchArea { clicked => {Focus.request(result.focus-id,Kind.Card);root.picked(result.id);} }
             }
-        }
-        search-all := Rectangle {
-            visible: root.show-search-all;
-            x: 8px;
-            y: 8px + root.results.length * 52px + max(0,root.results.length - 1) * 8px + (root.results.length > 0 ? 8px : 0px);
-            width: parent.width - 16px;
-            height: 52px;
-            background: search-all-area.has-hover ? #373b40 : transparent;
-            if root.results.length > 0: Rectangle { x:0px; y:0px; width: parent.width; height:1px; background:Tokens.line; }
-            if root.loading: Spinner {x:10px;y:16px;spinner-size:20px;}
-            if !root.loading: Image { source: @image-url("../../assets/icons/search.svg"); x: 10px; y: 16px; width: 20px; height: 20px; }
-            Text { x: 42px; y: 0px; height: parent.height; text: root.search-label; color: Tokens.text; font-size: 12px; vertical-alignment: center; }
-            Ring {id:14099;radius:4px;enabled:root.open&&root.show-search-all;}
-            search-all-area := TouchArea { clicked => {Focus.request(14099,Kind.Button);root.submitted();} }
+            search-all := Rectangle {
+                property <length> focus-top: root.open && root.show-search-all && (Focus.pad || Focus.keyboard) && Focus.focused == 14099 ? self.y : -1px;
+                property <length> viewport: results-scroll.visible-height;
+                changed focus-top => { if self.focus-top >= 0px { root.reveal-result(self.focus-top, self.height); } }
+                changed viewport => { if self.focus-top >= 0px { root.reveal-result(self.focus-top, self.height); } }
+                visible: root.show-search-all;
+                x: 8px;
+                y: 8px + root.results.length * 52px + max(0,root.results.length - 1) * 8px + (root.results.length > 0 ? 8px : 0px);
+                width: parent.width - 16px;
+                height: 52px;
+                background: search-all-area.has-hover ? #373b40 : transparent;
+                if root.results.length > 0: Rectangle { x:0px; y:0px; width: parent.width; height:1px; background:Tokens.line; }
+                if root.loading: Spinner {x:10px;y:16px;spinner-size:20px;}
+                if !root.loading: Image { source: @image-url("../../assets/icons/search.svg"); x: 10px; y: 16px; width: 20px; height: 20px; }
+                Text { x: 42px; y: 0px; height: parent.height; text: root.search-label; color: Tokens.text; font-size: 12px; vertical-alignment: center; }
+                Ring {id:14099;radius:4px;enabled:root.open&&root.show-search-all;}
+                search-all-area := TouchArea { clicked => {Focus.request(14099,Kind.Button);root.submitted();} }
+            }
         }
     }
 }
@@ -625,6 +651,7 @@ export component Topbar inherits Rectangle {
     in property <[RecentRow]> results;
     in property <string> search-label;
     in property <bool> show-search-all;
+    in property <length> search-popup-bottom;
     in property <bool> narrow: false;
     in property <bool> show-update;
     in property <string> update-label;
@@ -651,6 +678,7 @@ export component Topbar inherits Rectangle {
         search-label: root.search-label;
         loading: root.search-loading;
         show-search-all: root.show-search-all;
+        max-results-height: max(0px, root.search-popup-bottom - self.y - self.height - 8px);
         edited(value) => { root.edited(value); }
         submitted => { root.submitted(); }
         picked(id) => { root.picked(id); }

@@ -58,6 +58,7 @@ export global Focus {
     in-out property <int> layer: 0;
     in-out property <bool> pad: false;
     in-out property <bool> keyboard: false;
+    in-out property <bool> touch-cancelled: false;
     in-out property <bool> text-entry: false;
     // Geometry of every interactive control in the current frame. The Rust
     // controller replaces this wholesale each frame; navigation never guesses.
@@ -227,7 +228,7 @@ component TouchTapArea inherits TouchArea {
         }
     }
     moved => { if self.tracking-touch && self.outside-tap-slop() { self.swiped = true; } }
-    clicked => { if !self.tracking-touch || (!self.swiped && !self.outside-tap-slop()) { self.tapped(); } }
+    clicked => { if !self.tracking-touch || (!Focus.touch-cancelled && !self.swiped && !self.outside-tap-slop()) { self.tapped(); } }
 }
 
 export component PrimaryButton inherits Rectangle {
