@@ -14,6 +14,9 @@ use crate::core_package_plan::content_id;
 
 #[path = "core_install_evidence.rs"]
 pub(crate) mod evidence;
+#[path = "core_install_identity.rs"]
+mod identity;
+use identity::Binding;
 #[path = "core_msixvc2_receipt.rs"]
 mod msixvc2_receipt;
 
@@ -173,18 +176,17 @@ fn regular_manifest(dir: &File, names: &[&str], owner: u32, limit: u64) -> io::R
 }
 
 pub(crate) fn verified_game(dir: &File, base: &str, owner: u32) -> io::Result<(String,String)> {
-    verified_game_metadata(dir, base, owner, &mut JournalRows::default()).map(|(name, executable, _)| (name, executable))
+    verified_game_metadata(dir, base, owner, &mut JournalRows::default(), Binding::Strict).map(|(name, executable, _)| (name, executable))
 }
 
-fn verified_game_metadata(dir: &File, base: &str, owner: u32, rows: &mut JournalRows) -> io::Result<(String, String, Option<String>)> {
+fn verified_game_metadata(dir: &File, base: &str, owner: u32, rows: &mut JournalRows, binding: Binding<'_>) -> io::Result<(String, String, Option<String>)> {
     let mut config = String::new();
     regular_manifest(dir,&["MicrosoftGame.config"],owner,128*1024)?.take(128*1024+1).read_to_string(&mut config)?;
     if config.len() > 128*1024 { return Err(invalid("Game definition is too large")); }
     let parsed = roxmltree::Document::parse(&config).map_err(|_| invalid("Invalid game definition"))?;
     let game = parsed.root_element();
     if game.tag_name().name() != "Game" { return Err(invalid("Invalid game definition")); }
-    let mut ids = game.children().filter(|node|node.has_tag_name("StoreId"));
-    if ids.next().and_then(|node|node.text()).map(str::trim) != Some(base) || ids.next().is_some() { return Err(invalid("Installed Store ID does not match the selected base game")); }
+    let needs_family = binding.needs_family(game, base)?;
     let identity = game.children().find(|node| node.has_tag_name("Identity"));
     let name = identity.and_then(|node| node.attribute("Name"))
         .filter(|name| !name.is_empty() && name.len() <= 200 && name.bytes().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch,b'.'|b'-')))
@@ -194,15 +196,18 @@ fn verified_game_metadata(dir: &File, base: &str, owner: u32, rows: &mut Journal
     let entries = game.children().filter(|node|node.has_tag_name("ExecutableList"))
         .flat_map(|node| node.children()).filter(|node|node.has_tag_name("Executable"));
     let mut appx = regular_manifest(dir,&["appxmanifest.xml", "AppxManifest.xml"],owner,1024*1024)?;
-    let (executable, require_unique) = match entries.clone().find(|node|node.attribute("TargetDeviceFamily")==Some("PC")) {
-        Some(node) => node.attribute("Name").map(|name| (name, false)),
+    let (executable, require_unique) = if needs_family {
+        Some((binding.verify(dir, game, &mut appx)?, true))
+    } else if let Some(node) = entries.clone().find(|node|node.attribute("TargetDeviceFamily")==Some("PC")) {
+        node.attribute("Name").map(|name| (name, false))
+    } else {
         // The platform may be implicit in a PC package. Confirm it and the
         // same Windows entry point in the desktop manifest; do not infer an
         // entry point from the filesystem or use an explicit non-PC entry.
-        None => desktop_default_executable(&mut appx, name, game, entries.filter(|node| {
+        desktop_default_executable(&mut appx, name, game, entries.filter(|node| {
             node.attribute("TargetDeviceFamily").is_none()
                 && matches!(node.attribute("IsDevOnly").map(str::trim), None | Some("false" | "0"))
-        }))?,
+        }))?
     }.filter(|(name, _)| name.len() <= 240 && name.is_ascii() && name.to_ascii_lowercase().ends_with(".exe"))
         .ok_or_else(||invalid("Installed PC executable is missing"))?;
     let (path, mut binary) = open_windows_package_path(dir, executable, owner, require_unique,
@@ -576,7 +581,11 @@ impl<'a> Receipt<'a> {
     }
 
     /// Caller passes output only after observing a successful child OS exit.
-    pub(crate) fn finish(mut self, stdout: &[u8]) -> io::Result<u64> {
+    pub(crate) fn finish(self, stdout: &[u8]) -> io::Result<u64> {
+        self.finish_with_catalog(stdout, crate::core_content_catalog::base_package_family)
+    }
+
+    fn finish_with_catalog(mut self, stdout: &[u8], lookup: identity::Lookup) -> io::Result<u64> {
         let mut progress = None;
         let mut last = None;
         for line in stdout.split(|b| *b==b'\n').filter_map(|line|line.strip_prefix(b"NEXUS_PROGRESS ")) {
@@ -611,7 +620,20 @@ impl<'a> Receipt<'a> {
             verify_content(self.profile,self.owner,&stage,&self.row,true,&mut JournalRows::default()).map_err(|e|FinalizationFailure::AddonFiles.classify(e))?;
             None
         } else {
-            let (_,executable)=verified_game(&stage,base,self.owner).map_err(|e|FinalizationFailure::GameFiles.classify(e))?;
+            let mut seal = None;
+            let mut rows = JournalRows::default();
+            let (_, executable, _) = verified_game_metadata(&stage, base, self.owner, &mut rows,
+                Binding::Finish(&self.row, lookup, &mut seal)).map_err(|e| FinalizationFailure::GameFiles.classify(e))?;
+            if let Some(seal) = seal {
+                self.row[identity::SEAL] = seal.into();
+                // The public lookup can take time. Reopen the bound directory
+                // and validate the on-disk files against the new proof before saving.
+                let current = checked_stage(self.profile, self.owner, &self.leaf, &self.row)
+                    .map_err(|e| FinalizationFailure::Folder.classify(e))?;
+                let base = self.row["base"].as_str().ok_or_else(||invalid("Invalid base ID"))?;
+                verified_game_metadata(&current, base, self.owner, &mut rows, Binding::Saved(&self.row))
+                    .map_err(|e| FinalizationFailure::GameFiles.classify(e))?;
+            }
             // Optional read-only evidence never makes a verified successful
             // install fail and is never retroactively attached to old data.
             self.fresh_evidence.then(||evidence::capture(&stage,self.owner,&executable).ok()).flatten()
@@ -651,7 +673,7 @@ pub(crate) fn parent_game(profile:&File,owner:u32,leaf:&str)->io::Result<(Value,
 fn scan_parent(profile:&File,owner:u32,leaf:&str,rows:&mut JournalRows)->io::Result<(Value,File)> {
     let (row,dir) = bound_parent(profile,owner,leaf)?;
     let base=row["base"].as_str().filter(|s|product_id(s)).ok_or_else(||invalid("Invalid parent game"))?;
-    verified_game_metadata(&dir,base,owner,rows)?;
+    verified_game_metadata(&dir,base,owner,rows,Binding::Saved(&row))?;
     Ok((row,dir))
 }
 /// Receipt and stage binding only. Removal already has a fresh verified projection.
@@ -844,7 +866,7 @@ pub(crate) fn upgrade_builtin_receipts(profile: &Path, lease: &File, owner: u32)
         if m.dev() != info.dev() || row["inode"] != m.ino() || evidence::mount_id(&game)? != evidence::mount_id(&root.dir)?
             || fs::read_link(beneath(&game))? != root.path.join(leaf) { continue; }
         let Some(base) = row["base"].as_str().filter(|s| product_id(s)) else { continue };
-        let Ok((_, exe)) = verified_game(&game, base, owner) else { continue };
+        let Ok((_, exe, _)) = verified_game_metadata(&game, base, owner, &mut JournalRows::default(), Binding::Saved(&row)) else { continue };
         if !evidence::verified_remount(&game, owner, &exe, device, &row["installPayload"]) { continue; }
         let marker = crate::core_game_libraries::enroll_marker(&root.dir, owner)?;
         let original = row.clone();
@@ -1042,7 +1064,7 @@ pub(crate) fn project_selected(profile: &Path, dir: &File, owner: u32, selected:
                 games.push(game);
             }
         } else if schema!=Some(4) && row["state"]=="complete" && bytes.is_some() {
-            if let Ok((package,executable,installed_version))=checked_stage(dir,owner,leaf,&row).and_then(|stage|verified_game_metadata(&stage,base,owner,&mut rows)) {
+            if let Ok((package,executable,installed_version))=checked_stage(dir,owner,leaf,&row).and_then(|stage|verified_game_metadata(&stage,base,owner,&mut rows,Binding::Saved(&row))) {
                 completed=true;
                 let addons=crate::core_content_install::Addon::parse(&row["selectedAddons"]).ok_or_else(||invalid("Invalid saved add-on selection"))?;
                 for (index, addon) in addons.iter().enumerate() {
@@ -1659,7 +1681,7 @@ mod tests {
         let bad = row(b"wrong");
         let journal = root.path().join(CHECKPOINT_NAME);
         let mut rows = JournalRows::default();
-        let mut check = || verified_game_metadata(&dir, "AAA000000001", owner, &mut rows);
+        let mut check = || verified_game_metadata(&dir, "AAA000000001", owner, &mut rows, Binding::Strict);
         write(CHECKPOINT_NAME, format!("{bad}{good}").as_bytes());
         check().unwrap();
         write("Game.exe", &[74; 8192]);
