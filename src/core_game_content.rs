@@ -72,16 +72,42 @@ pub(crate) fn overlaps_transfer(game: &Value, transfer: &Value) -> bool {
     }
 }
 
-fn installed_products(profile: &Path, saved: &Value, id: &str, owner: u32) -> io::Result<Vec<String>> {
-    let mut products = if saved["origin"] == "import" {
-        crate::core_legacy_content::roots(saved)?.products
+#[derive(Debug, PartialEq, Eq)]
+struct Installed {
+    products: Vec<String>,
+    unavailable: std::collections::BTreeMap<String, &'static str>,
+}
+impl Installed {
+    fn annotate(&self, items: &mut Vec<Value>) {
+        // Retained files outside the bounded Store query still need a local
+        // explanation. Do not synthesize package metadata or license grants.
+        for (product, reason) in &self.unavailable {
+            let item = match items.iter().position(|row| row["productId"] == *product) {
+                Some(i) => &mut items[i],
+                None => {
+                    items.push(json!({"productId":product,"title":product}));
+                    items.last_mut().unwrap()
+                }
+            };
+            item["status"] = json!("unsupported");
+            item["note"] = json!(reason);
+            item["installable"] = json!(false);
+        }
+    }
+}
+
+fn installed_products(profile: &Path, saved: &Value, id: &str, owner: u32) -> io::Result<Installed> {
+    let extended = crate::core_runtime::extended_content(&crate::core::launch_view(profile, id)?, saved);
+    let plan = if saved["origin"] == "import" {
+        crate::core_legacy_content::plan(saved, extended)?
     } else {
         let profile_dir = profile_directory(profile, owner)?;
-        crate::core_install_state::content_products(profile, &profile_dir, owner, id)?
+        crate::core_install_state::content_plan(profile, &profile_dir, owner, id, extended)?
     };
-    products.sort_unstable();
+    let mut products = plan.products;
+    products.sort_unstable_by(|a,b| plan.unavailable.contains_key(a).cmp(&plan.unavailable.contains_key(b)).then(a.cmp(b)));
     products.dedup();
-    Ok(products)
+    Ok(Installed { products, unavailable: plan.unavailable })
 }
 /// The journal stores the sealed parent identity, never a UI-supplied path.
 pub(crate) fn queued_target(profile:&Path,id:&str)->io::Result<(String,bool)> {
@@ -102,9 +128,8 @@ fn browse_target(profile: &Path, id: &str, saved: &Value) -> io::Result<(String,
     let (receipt,base)=crate::core_install_state::parent_game(&lease,owner,id)?;
     let (_,path)=crate::core_play::game_path(profile,saved)?;
     let location=crate::core_game_libraries::recorded(profile,&lease,owner,&receipt["library"])?;
-    if !location.path.to_str().is_some_and(|s|s.len()<190&&!s.contains(';')) {
-        return Err(invalid("Choose a shorter library path without semicolons for managed add-ons."));
-    }
+    // A failure here disables new package downloads, not browsing or licenses.
+    crate::core_install_state::content_location(&location.path, false)?;
     if !crate::core_package_plan::content_id(receipt["content"].as_str().unwrap_or("")) {
         return Err(invalid("This game's library or original package cannot bind a separate add-on"));
     }
@@ -192,7 +217,7 @@ fn read(
         };
         let mut shown = Vec::new();
         let mut discovery = crate::core_content_catalog::discover_with_titles(
-            &base, saved["offerProductId"].as_str(), &installed, &proof, cancel.clone(),
+            &base, saved["offerProductId"].as_str(), &installed.products[..installed.products.len().min(128)], &proof, cancel.clone(),
             |titles| { shown = titles.clone(); publish(titles); },
         )?;
         check(&cancel)?;
@@ -236,7 +261,8 @@ fn read(
         }
     }
     check(&cancel)?;
-    let mut items = discovery.items(&current, &installed)?;
+    let mut items = discovery.items(&current, &installed.products)?;
+    installed.annotate(&mut items);
     let latest = game(profile, id)?;
     let target = target.filter(|key| browse_target(profile, id, &latest).as_ref().ok() == Some(key));
     let reason = location_error.or(apply_access(&mut items, target.is_some(), &current, saved["storeId"].as_str().unwrap()));

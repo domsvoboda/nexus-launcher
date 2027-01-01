@@ -139,6 +139,27 @@ struct PackageOrigin {
 mod install_flow_tests {
     use super::*;
     #[test]
+    fn install_ui_feature_checks_complete_bundle_leaf_in_windows_units() {
+        let mut ctrl = Controller::new(Lang::new("en"));
+        for (path, allowed) in [(format!("/{}", "界".repeat(70)), true),
+                                (format!("/{}", "a".repeat(149)), true),
+                                (format!("/{}", "b".repeat(150)), false)] {
+            let choice = json!({"choices":[], "gameLibraries":{"locations":[{"id":"default",
+                "available":true, "path":path, "availableBytes":1000}]}});
+            ctrl.package_scope = Some(PackageScope { product:"AAA000000001".into(), market:"CZ".into(),
+                identity:"fixture".into(), retry:None, plan:Json::from_value(&choice), library:"default".into(),
+                content:"fixture".into(), addons:vec!["fixture-addon".into()] });
+            ctrl.show_install_location("default");
+            assert_eq!(ctrl.dialog.as_ref().unwrap().confirm.is_some(), allowed);
+            if !allowed {
+                assert_eq!(ctrl.dialog.as_ref().unwrap().detail, crate::core_install_state::CONTENT_PATH_WARNING);
+                ctrl.package_scope.as_mut().unwrap().addons.clear();
+                ctrl.show_install_location("default");
+                assert!(ctrl.dialog.as_ref().unwrap().confirm.is_some(), "base-only selection is unaffected");
+            }
+        }
+    }
+    #[test]
     fn install_ui_feature_keeps_content_and_location_across_exactly_two_steps(){
         let base="12345678-1234-abcd-9876-123456789abc";let addon="22345678-1234-abcd-9876-123456789abc";
         let mut data=json!({"choices":[{"contentId":base,"title":"Fixture base","downloadBytes":100,"installBytes":200,"addons":[{"contentId":addon,"title":"Fixture add-on","installable":true,"downloadBytes":10,"installBytes":20},{"contentId":"license-only","installable":false}]}],"gameLibraries":{"locations":[{"id":"default","name":"Fixture primary","path":"/fixture/primary","available":true,"availableBytes":1000},{"id":"second","name":"Fixture second","path":"/fixture/second","available":true,"availableBytes":50},{"id":"offline","path":"/fixture/offline","available":false,"availableBytes":10000}]}});
@@ -7981,7 +8002,8 @@ impl Controller {
         let enough=available.is_none_or(|n|minimum<=n);
         let mut notes=Vec::new();
         if !enough {notes.push(self.lang.text("Not enough free space in this library."));}
-        let content_path_ok=scope.addons.is_empty()||row.text("path").is_some_and(|s|s.len()<190&&!s.contains(';'));
+        let content_path_ok=scope.addons.is_empty()||row.text("path").is_some_and(|s|
+            crate::core_install_state::content_location(std::path::Path::new(s), true).is_ok());
         if !content_path_ok {notes.push(self.lang.text("Choose a shorter library path without semicolons for managed add-ons."));}
         let during_play=scope.plan.bool_or("duringPlay",false)||game_delays_installs;
         if during_play {notes.push(self.lang.t("native.this_can_download_while_you_play_if_the_qu_8e6c84e6c8"));}

@@ -134,6 +134,37 @@ fn mount(path: &Path) -> OsString {
     }
     OsString::from_vec(arg)
 }
+fn content_mount(root: &[u8]) -> io::Result<PathBuf> {
+    // Pressure-vessel needs Unix paths, not the Z: paths consumed by XGR.
+    let text = std::str::from_utf8(root).map_err(|_| bad())?;
+    let path = match text.strip_prefix("Z:").or_else(|| text.strip_prefix("z:")) {
+        Some(unix) => PathBuf::from(unix.replace('\\', "/")),
+        None => PathBuf::from(text),
+    };
+    crate::core_install_state::ContentRootBudget::default().encode(&path)?;
+    if !path.is_dir() || path.canonicalize()?.as_os_str() != path.as_os_str() {
+        return Err(bad());
+    }
+    Ok(path)
+}
+
+#[test]
+fn content_mount_decodes_only_real_absolute_roots() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().canonicalize().unwrap();
+    let windows = format!("Z:{}", path.to_str().unwrap().replace('/', "\\"));
+    assert_eq!(content_mount(windows.as_bytes()).unwrap(), path);
+    assert_eq!(content_mount(path.as_os_str().as_bytes()).unwrap(), path);
+    assert!(content_mount(b"Z:relative").is_err());
+    assert!(content_mount(b"Z:\\").is_err());
+    assert!(content_mount(format!("{windows}\\..").as_bytes()).is_err());
+    for units in [211, 212] {
+        let leaf = format!("🦀{}", "a".repeat(units - windows.encode_utf16().count() - 3));
+        fs::create_dir(path.join(&leaf)).unwrap();
+        assert_eq!(content_mount(format!("{windows}\\{leaf}").as_bytes()).is_ok(), units == 211);
+    }
+}
+
 fn game_mounts() -> io::Result<Vec<PathBuf>> {
     let mut mounts = vec![std::env::current_dir()?];
     // The short /proc/<core>/fd alias stays in XODUS_SOCKET. Bind only the
@@ -142,12 +173,12 @@ fn game_mounts() -> io::Result<Vec<PathBuf>> {
         mounts.push(socket.parent().ok_or_else(bad)?.canonicalize()?);
     }
     if let Some(roots) = std::env::var_os("XODUS_CONTENT_ROOTS") {
-        mounts.extend(
-            roots
-                .as_bytes()
-                .split(|b| *b == b';')
-                .map(|s| PathBuf::from(OsStr::from_bytes(s))),
-        );
+        for (i, root) in roots.as_bytes().split(|b| *b == b';').enumerate() {
+            // The individual bound of 211 also keeps 128 roots + separators
+            // and terminator below the 32768 UTF-16 environment budget.
+            if i >= 128 { return Err(bad()); }
+            mounts.push(content_mount(root)?);
+        }
     }
     mounts.retain(|p| p.is_absolute() && p.parent().is_some());
     Ok(mounts)
