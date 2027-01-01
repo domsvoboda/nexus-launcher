@@ -106,6 +106,21 @@ impl Steam {
     pub fn identity_environment(&self, command: &mut Command) {
         command.envs(&self.environment);
     }
+    // The injected Steam overlay can own input without changing the XWayland
+    // foreground PID. Keep Steam Input but not that renderer in this test game.
+    // An explicit renderer in per-game launch options wins over the pad lease.
+    pub(crate) fn reserve_kde_guide(&mut self, tools: &mut crate::game_tools::Captured) -> bool {
+        if let Some(preload) = tools.environment.get_mut("LD_PRELOAD") {
+            let renderer = |p: &str| p.rsplit('/').next() == Some("gameoverlayrenderer.so");
+            if preload.split([':', ' ']).any(renderer) {
+                if tools.explicit_preload { return false; }
+                *preload = preload.split([':', ' ']).filter(|p| !p.is_empty() && !renderer(p))
+                    .collect::<Vec<_>>().join(":");
+            }
+        }
+        self.filtered = false; // do not reinsert the renderer inside SteamRT
+        true
+    }
     pub fn overlay_libraries(&self, home: &Path) -> Vec<std::path::PathBuf> {
         if !self.filtered {
             return Vec::new();
@@ -151,6 +166,22 @@ pub(crate) fn forward(command: &mut Command) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn kde_reserves_only_the_implicit_renderer_and_keeps_steam_input() {
+        let value = json!({"environment":{"SteamGameId":"456","SteamVirtualGamepadInfo":"pad"},"overlayFiltered":true});
+        let mut context = Steam::from_value(&value).unwrap();
+        let mut tools = crate::game_tools::Options::parse(&json!({"launchOptions":"LD_PRELOAD=/test/gameoverlayrenderer.so %command%"}))
+            .unwrap().capture(Path::new("/"), false).unwrap();
+        assert!(!context.reserve_kde_guide(&mut tools));
+        assert_eq!(context.value(), value);
+        assert_eq!(tools.environment["LD_PRELOAD"], "/test/gameoverlayrenderer.so");
+        tools.explicit_preload = false;
+        tools.environment.insert("LD_PRELOAD".into(), "/32/gameoverlayrenderer.so:/test/other.so /64/gameoverlayrenderer.so".into());
+        assert!(context.reserve_kde_guide(&mut tools));
+        assert_eq!(tools.environment["LD_PRELOAD"], "/test/other.so");
+        assert!(!context.filtered);
+        assert_eq!(context.value()["environment"], value["environment"]);
+    }
     #[test]
     fn canonical_steam_overlay_marker_has_priority_over_legacy_input() {
         let legacy = |name: &str| match name {

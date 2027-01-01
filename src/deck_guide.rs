@@ -15,7 +15,9 @@ pub(crate) const SESSION: &str = "NEXUS_GUIDE_SESSION";
 pub(crate) const DESKTOP_SESSION: &str = "NEXUS_DESKTOP_GUIDE_SESSION";
 #[path = "desktop_overlay_keyboard.rs"]
 pub(crate) mod keyboard;
-pub(crate) fn desktop() -> bool {
+// Compositor and pad ownership are independent. In particular Steam on KDE
+// has a virtual pad but no Gamescope input-owner property.
+pub(crate) fn kde_wayland() -> bool {
     let eq=|name:&str,value:&str|std::env::var_os(name).as_deref()==Some(std::ffi::OsStr::new(value));
     let display=|name:&str,prefix:&str|std::env::var(name).is_ok_and(|v| {
         let value=if prefix==":" {v.strip_suffix(".0").unwrap_or(&v)}else{&v};
@@ -24,8 +26,14 @@ pub(crate) fn desktop() -> bool {
     eq("XDG_SESSION_TYPE","wayland") && eq("XDG_CURRENT_DESKTOP","KDE")
         && std::env::var_os("XDG_SESSION_DESKTOP").is_none_or(|v|v.to_str().is_some_and(|s|matches!(s.to_ascii_lowercase().as_str(),"kde"|"plasma"|"plasmawayland")))
         && display("WAYLAND_DISPLAY","wayland-") && display("DISPLAY",":")
-        && ["GAMESCOPE_WAYLAND_DISPLAY","GAMESCOPE_MULTIPLE_XWAYLANDS","NEXUS_RUST_GAMESCOPE_GUIDE",
-            "SteamAppId","SteamGameId","SteamOverlayGameId","STEAM_COMPAT_APP_ID","STEAM_COMPAT_DATA_PATH",
+        && ["GAMESCOPE_WAYLAND_DISPLAY","GAMESCOPE_MULTIPLE_XWAYLANDS","NEXUS_RUST_GAMESCOPE_GUIDE"]
+            .iter().all(|key|std::env::var_os(key).is_none())
+}
+pub(crate) fn kde_steam() -> bool {
+    kde_wayland() && crate::steam_context::Steam::current().is_ok_and(|s| s.is_some())
+}
+pub(crate) fn desktop() -> bool {
+    kde_wayland() && ["SteamAppId","SteamGameId","SteamOverlayGameId","STEAM_COMPAT_APP_ID","STEAM_COMPAT_DATA_PATH",
             "STEAM_COMPAT_CLIENT_INSTALL_PATH","STEAM_RUNTIME","SteamClientLaunch","SteamVirtualGamepadInfo",
             "SteamVirtualGamepadInfo_Proton","NEXUS_RUST_STEAM_CONTEXT_INVALID","NEXUS_STEAM_OVERLAY_FILTERED",
             "XODUS_NEXUS_STEAM_OVERLAY_FILTERED"].iter().all(|key|std::env::var_os(key).is_none())
@@ -35,6 +43,16 @@ pub(crate) fn session_key(steam: bool) -> &'static str {
         SESSION
     } else {
         DESKTOP_SESSION
+    }
+}
+// Device enumeration can change after prefix bootstrap. Offer the same
+// operation token to the applicable Wine backends, but arm only the selected
+// node's socket. SDL excludes Steam virtual pads; udev only filters those.
+pub(crate) fn session_keys(steam: bool, tools: &crate::game_tools::Captured) -> &'static [&'static str] {
+    if steam && tools.environment.get("PROTON_NO_STEAMINPUT").map(String::as_str) != Some("1") {
+        &[SESSION, DESKTOP_SESSION]
+    } else {
+        &[DESKTOP_SESSION]
     }
 }
 
@@ -177,6 +195,13 @@ impl Permit {
 // keyboard focus. Wine supplies getpid() in _NET_WM_PID. Never match by title,
 // class, compositor label or the presence of a running game alone.
 fn desktop_window(c: &X, root: u32, session: &str) -> Option<DesktopWindow> {
+    focused_window(c, root, &format!("{DESKTOP_SESSION}={session}"))
+}
+fn has_marker(environment: &[u8], marker: &str) -> bool {
+    environment.split_inclusive(|&b| b == 0)
+        .any(|s| s.strip_suffix(&[0]) == Some(marker.as_bytes()))
+}
+fn focused_window(c: &X, root: u32, marker: &str) -> Option<DesktopWindow> {
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, MapState};
     let active = c
         .get_property(
@@ -236,17 +261,13 @@ fn desktop_window(c: &X, root: u32, session: &str) -> Option<DesktopWindow> {
         .ok()?;
     // SteamRT shares the desktop PID namespace. Never accept a translated or foreign PID.
     if host != pid {return None;}
-    let marker = format!("{DESKTOP_SESSION}={session}");
     let mut environment = Vec::new();
     std::fs::File::open(format!("/proc/{pid}/environ"))
         .ok()?
         .take(262144)
         .read_to_end(&mut environment)
         .ok()?;
-    if !environment
-        .split_inclusive(|&b| b == 0)
-        .any(|s| s.strip_suffix(&[0]) == Some(marker.as_bytes()))
-    {
+    if !has_marker(&environment, marker) {
         return None;
     }
     (c.get_input_focus().ok()?.reply().ok()?.focus == focus && xclient(c, window)? == host)
@@ -265,13 +286,14 @@ impl Foreground {
             window,
         })
     }
-    pub(crate) fn desktop_game(&mut self, session: &str) -> Option<Owner> {
+    pub(crate) fn desktop_game(&mut self, session: &str, steam: bool) -> Option<Owner> {
         use x11rb::connection::Connection;
-        if self.desktop.as_ref().is_none_or(|(id, _)| id != session) {
+        let marker = format!("{}={session}", session_key(steam));
+        if self.desktop.as_ref().is_none_or(|(id, _)| id != &marker) {
             let display = crate::native_overlay::x11_display_name()?;
             let state = std::sync::Arc::new(DesktopState::default());
             let weak = std::sync::Arc::downgrade(&state);
-            let name = session.to_owned();
+            let name = marker.clone();
             std::thread::Builder::new()
                 .name("nexus-desktop-focus".into())
                 .spawn(move || {
@@ -282,7 +304,7 @@ impl Foreground {
                         }
                         let at = Instant::now();
                         let valid = source.as_ref().and_then(|(c, i)| {
-                            desktop_window(c, c.setup().roots.get(*i)?.root, &name)
+                            focused_window(c, c.setup().roots.get(*i)?.root, &name)
                         });
                         let Some(shared) = weak.upgrade() else {
                             break;
@@ -303,7 +325,7 @@ impl Foreground {
                     }
                 })
                 .ok()?;
-            self.desktop = Some((session.to_owned(), state));
+            self.desktop = Some((marker, state));
         }
         self.permit().map(|_| Owner::Game)
     }
@@ -514,7 +536,7 @@ impl Link {
         !self.focused
             && self.opened.is_some_and(|t| {
                 t.elapsed()
-                    < if desktop() {
+                    < if kde_wayland() {
                         Duration::from_millis(600)
                     } else {
                         Duration::from_secs(3)
@@ -600,6 +622,31 @@ impl Link {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn kde_steam_requires_exact_session_and_original_focused_window() {
+        let session = session().unwrap();
+        let marker = format!("{}={session}", session_key(true));
+        assert!(has_marker(format!("X=1\0{SESSION}={session}\0").as_bytes(), &marker));
+        for invalid in [format!("{DESKTOP_SESSION}={session}\0"), format!("{SESSION}=other\0"),
+                        format!("X={marker}\0"), format!("{marker}0\0"), marker.clone()] {
+            assert!(!has_marker(invalid.as_bytes(), &marker));
+        }
+        let state = std::sync::Arc::new(DesktopState::default());
+        let window = DesktopWindow { xid: 2, pid: 3, start: 4 };
+        let permit = Permit { state: std::sync::Arc::downgrade(&state), window };
+        let set = |sample| *state.current.lock().unwrap() = sample;
+        set(Some((Instant::now(), window)));
+        assert!(permit.current());
+        for other in [DesktopWindow { xid: 5, ..window }, DesktopWindow { pid: 6, ..window },
+                      DesktopWindow { start: 7, ..window }] {
+            set(Some((Instant::now(), other)));
+            assert!(!permit.current());
+        }
+        set(Some((Instant::now() - Duration::from_millis(100), window)));
+        assert!(!permit.current());
+        set(None);
+        assert!(!permit.current());
+    }
     #[test]
     fn steam_keyboard_requires_live_composer_same_game_and_fresh_mode_two() {
         let at = Instant::now();
