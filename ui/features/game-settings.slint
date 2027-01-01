@@ -22,6 +22,10 @@ export struct LaunchToolFields {
     launch-options-label: string,
     launch-options-example: string,
     launch-options-help: string,
+    xbox-label: string,
+    xbox-help: string,
+    xbox-compatibility: bool,
+    xbox-notice: string,
     dual-sense: ControllerModeFieldData,
     dual-shock: ControllerModeFieldData,
     mango-hud: bool,
@@ -58,7 +62,10 @@ component GameToggle inherits Rectangle {
     copy := VerticalLayout {
         x: 56px; width: root.width - 56px; y: 12px; height: self.preferred-height; spacing: 5px;
         Text { text: root.label; color: Tokens.text; opacity: root.enabled ? 1 : 0.55; font-size: 15px; font-weight: 600; wrap: word-wrap; }
-        if root.description != "": Text { text: root.description; color: #c2c6cd; font-size: 14px; wrap: word-wrap; }
+        if root.description != "": Rectangle {
+            height: help.preferred-height;
+            help := Text { x: -56px; width: parent.width; text: root.description; color: #c2c6cd; font-size: 14px; wrap: word-wrap; }
+        }
     }
     TouchArea {
         enabled: root.enabled;
@@ -174,11 +181,13 @@ export component GameSettingsDialog inherits Rectangle {
                     toggled(value) => { root.edited("cloud-saves-disabled", value ? "true" : "false"); }
                 }
                 Rectangle { height: 1px; background: #41444a; }
-                HorizontalLayout {
-                    spacing: 12px; height: 44px;
-                    Image { width: 22px; height: 22px; y: 11px; source: @image-url("../../assets/nexus-mark.svg"); colorize: #d5d6da; }
-                    Text { text: root.tools.tools-tab; color: Tokens.text; font-size: 20px; font-weight: 650; vertical-alignment: center; overflow: elide; }
+                Text { height: 44px; text: root.tools.tools-tab; color: Tokens.text; font-size: 20px; font-weight: 650; vertical-alignment: center; overflow: elide; }
+                GameToggle {
+                    label: root.tools.xbox-label; description: root.tools.xbox-help;
+                    checked: root.tools.xbox-compatibility; enabled: !root.busy; focus-id: 5307;
+                    toggled(value) => { root.edited("xbox-compatibility", value ? "true" : "false"); }
                 }
+                if root.tools.xbox-notice != "": Text { text: root.tools.xbox-notice; color: #d7dbe0; font-size: 13px; wrap: word-wrap; }
                 for entry in [root.tools.dual-sense, root.tools.dual-shock]: ControllerModeField {
                     field: entry; enabled: !root.busy;
                     restore-keyboard-focus: !root.picker-visible && root.last-picker-opener == entry.focus-id;

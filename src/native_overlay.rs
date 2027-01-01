@@ -1151,6 +1151,7 @@ pub(crate) struct Worker {
     mailbox: Arc<Mutex<Mailbox>>,
     task: Option<JoinHandle<std::result::Result<(), String>>>,
 }
+type DesktopSession = (String, crate::platform::guide_shortcut::ModalShortcut);
 impl Worker {
     pub(crate) fn start(panel: Panel, side: Side) -> io::Result<Self> {
         Self::start_on(panel, side, DisplayCapability::Ready, None)
@@ -1161,9 +1162,9 @@ impl Worker {
         backend: DisplayCapability,
         process: Option<GuideProcess>,
     ) -> io::Result<Self> {
-        Self::start_mode(panel,side,backend,process,false,None)
+        Self::start_mode(panel,side,backend,process,false,None,None)
     }
-    pub(crate) fn start_mode(panel:Panel,side:Side,backend:DisplayCapability,process:Option<GuideProcess>,controller:bool,permit:Option<crate::deck_guide::Permit>)->io::Result<Self>{
+    pub(crate) fn start_mode(panel:Panel,side:Side,backend:DisplayCapability,process:Option<GuideProcess>,controller:bool,permit:Option<crate::deck_guide::Permit>,desktop_session:Option<DesktopSession>)->io::Result<Self>{
         let mailbox = Arc::new(Mutex::new(Mailbox {
             update: Some(panel),
             ..Default::default()
@@ -1173,7 +1174,7 @@ impl Worker {
             .name("nexus-overlay-view".into())
             .spawn(move || {
                 match backend {
-                    DisplayCapability::Ready => run(&render, side, process,controller,permit),
+                    DisplayCapability::Ready => run(&render, side, process,controller,permit,desktop_session),
                     DisplayCapability::X11Ready => x11::run(&render, side, process),
                     _ => Err("No verified Guide display backend".into()),
                 }
@@ -1497,6 +1498,30 @@ impl Host {
             .window()
             .dispatch_event(WindowEvent::WindowActiveChanged(false));
     }
+    fn key(&mut self, key: u32, pressed: bool) {
+        if !pressed {
+            if self.escape_close == Some(key) {
+                self.escape_close = None;
+                self.dismiss = true;
+            }
+            return;
+        }
+        // evdev KEY_ESC must also work without a usable compose map.
+        let press = match &self.keymap {
+            Some(map) => map.press(key),
+            None if key == 1 => Some(keyboard::Press::Escape),
+            _ => None,
+        };
+        match press {
+            Some(keyboard::Press::Text(text)) if self.wants_keyboard => {
+                self.window.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+                self.window.window().dispatch_event(WindowEvent::KeyReleased { text });
+            }
+            Some(keyboard::Press::Escape) if self.wants_keyboard => self.stop_typing(),
+            Some(keyboard::Press::Escape) => self.escape_close = Some(key),
+            _ => {}
+        }
+    }
 }
 impl Dispatch<wl_keyboard::WlKeyboard, ()> for Host {
     fn event(
@@ -1567,35 +1592,12 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Host {
                 key,
                 state: WEnum::Value(wl_keyboard::KeyState::Pressed),
                 ..
-            } if host.keyboard_focused => {
-                // evdev KEY_ESC must also work without a usable compose map.
-                let press = match &host.keymap {
-                    Some(map) => map.press(key),
-                    None if key == 1 => Some(keyboard::Press::Escape),
-                    None => None,
-                };
-                match press {
-                    Some(keyboard::Press::Text(text)) if host.wants_keyboard => {
-                        host.window
-                            .window()
-                            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
-                        host.window
-                            .window()
-                            .dispatch_event(WindowEvent::KeyReleased { text });
-                    }
-                    Some(keyboard::Press::Escape) if host.wants_keyboard => host.stop_typing(),
-                    Some(keyboard::Press::Escape) => host.escape_close = Some(key),
-                    _ => {}
-                }
-            }
+            } if host.keyboard_focused => host.key(key, true),
             wl_keyboard::Event::Key {
                 key,
                 state: WEnum::Value(wl_keyboard::KeyState::Released),
                 ..
-            } if host.keyboard_focused && host.escape_close == Some(key) => {
-                host.escape_close = None;
-                host.dismiss = true;
-            }
+            } if host.keyboard_focused => host.key(key, false),
             _ => {}
         }
     }
@@ -2506,7 +2508,7 @@ fn release_editor(host:&mut Host, queue:&mut EventQueue<Host>, compositor:&wl_co
     Ok(false)
 }
 
-fn run(mailbox: &Arc<Mutex<Mailbox>>, side: Side, process: Option<GuideProcess>,controller:bool,mut permit:Option<crate::deck_guide::Permit>) -> Result<()> {
+fn run(mailbox: &Arc<Mutex<Mailbox>>, side: Side, process: Option<GuideProcess>,controller:bool,mut permit:Option<crate::deck_guide::Permit>,desktop_session:Option<DesktopSession>) -> Result<()> {
     let mut registry = display::Registry::current()?;
     let mut queue = registry.queue::<Host>();
     let qh = queue.handle();
@@ -2544,15 +2546,18 @@ fn run(mailbox: &Arc<Mutex<Mailbox>>, side: Side, process: Option<GuideProcess>,
     let (anchor, (top, right, bottom, left)) = placed.wayland(side, centered);
     role.set_anchor(anchor);
     role.set_margin(top, right, bottom, left);
-    // Only the desktop pad path has a permit. Keep KWin's active fullscreen
-    // window in place while Wine owns pad capture. Do not activate the layer
-    // just to browse; the ordinary shortcut and Gamescope keep their policy.
+    // Activating a layer lowers KWin's fullscreen game below desktop panels.
+    // Keep the pad lease separate from the desktop shortcut. Gamescope and
+    // unverified or non-fullscreen windows retain the compositor keyboard.
     use zwlr_layer_surface_v1::KeyboardInteractivity;
     let game_focus = permit.clone();
     let desktop_pad = game_focus.is_some();
+    let (session, shortcut) = desktop_session.filter(|_| !controller && !desktop_pad).unzip();
+    let mut modal = crate::deck_guide::keyboard::Modal::for_game(session);
+    let nonactivating = desktop_pad || modal.is_some();
     let mut requesting_keyboard: Option<Instant> = None;
-    role.set_exclusive_zone(if centered || desktop_pad { -1 } else { 0 });
-    role.set_keyboard_interactivity(if desktop_pad { KeyboardInteractivity::None } else { KeyboardInteractivity::Exclusive });
+    role.set_exclusive_zone(if centered || nonactivating { -1 } else { 0 });
+    role.set_keyboard_interactivity(if nonactivating { KeyboardInteractivity::None } else { KeyboardInteractivity::Exclusive });
     let cursor = arrow_cursor(&shm, &compositor, &qh)?;
     surface.commit();
     let mut host = Host {
@@ -2589,9 +2594,24 @@ fn run(mailbox: &Arc<Mutex<Mailbox>>, side: Side, process: Option<GuideProcess>,
     let mut previous = None;
     let mut navigation=pad::Navigation::default();
     let (mut revision,mut submitted,mut displayed)=(1u64,0u64,0u64);
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + if modal.is_some() { Duration::from_millis(500) } else { Duration::from_secs(3) };
+    if let Some(input) = &mut modal {
+        if mailbox.lock().map_err(|_| "Overlay owner is unavailable")?.stopped { return Ok(()); }
+        input.acquire()?;
+        host.window.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+    }
     loop {
         registry.dispatch_pending()?;
+        if let Some(input) = &mut modal {
+            if !input.dispatch(shortcut.as_ref(), |key, state, pressed| {
+                if host.dismiss || (!host.wants_keyboard && key != 1) { return; }
+                if let Some(map) = &host.keymap {
+                    map.modifiers((state & 0xff).into(), 0, 0, ((state >> 13) & 3).into());
+                }
+                host.key(key, pressed);
+            })? { host.dismiss = true; }
+        }
+        let has_keyboard = host.keyboard_focused || modal.is_some();
         if selected
             .as_ref()
             .is_some_and(|(id, _)| !registry.has_output(*id))
@@ -2632,8 +2652,8 @@ fn run(mailbox: &Arc<Mutex<Mailbox>>, side: Side, process: Option<GuideProcess>,
             }
             if frames>state.frames {displayed=submitted;}
             state.frames = frames;
-            state.focused_at=((host.keyboard_focused || browsing || requesting_keyboard.is_some()) && frames>0).then(Instant::now);
-            state.composing=host.wants_keyboard && host.keyboard_focused;
+            state.focused_at=((has_keyboard || browsing || requesting_keyboard.is_some()) && frames>0).then(Instant::now);
+            state.composing=host.wants_keyboard && has_keyboard;
             (state.update.take(),state.pad.take())
         };
         if frames == 0 && Instant::now() >= deadline {
@@ -2661,7 +2681,7 @@ fn run(mailbox: &Arc<Mutex<Mailbox>>, side: Side, process: Option<GuideProcess>,
             panel.game_dialog.is_none() && panel.chat.is_some() && !panel.party.open && panel.profile.is_none() && panel.party.input_note.is_none()
         });
         let recipient = previous.as_ref().is_some_and(|p| p.recipient.visit > 0 || p.game_dialog.is_some());
-        let can_compose = (chat || recipient) && host.keymap.is_some() && (host.keyboard_focused || browsing || requesting_keyboard.is_some());
+        let can_compose = (chat || recipient) && host.keymap.is_some() && (has_keyboard || browsing || requesting_keyboard.is_some());
         if compose.replace(false) && can_compose {
             if browsing {
                 if !game_focus.as_ref().is_some_and(|p| p.verify()) {host.dismiss=true;continue;}
@@ -2676,7 +2696,7 @@ fn run(mailbox: &Arc<Mutex<Mailbox>>, side: Side, process: Option<GuideProcess>,
             host.stop_typing();
         }
         view.set_can_compose(can_compose);
-        let typing = host.keyboard_focused && host.wants_keyboard;
+        let typing = has_keyboard && host.wants_keyboard;
         if view.get_typing() != typing {
             view.set_typing(typing);
             if typing {
@@ -2713,7 +2733,7 @@ fn run(mailbox: &Arc<Mutex<Mailbox>>, side: Side, process: Option<GuideProcess>,
                 let (anchor, (top, right, bottom, left)) = placed.wayland(side, centered);
                 if changed {
                     layer.role.set_anchor(anchor);
-                    layer.role.set_exclusive_zone(if centered || desktop_pad { -1 } else { 0 });
+                    layer.role.set_exclusive_zone(if centered || nonactivating { -1 } else { 0 });
                 }
                 layer.role.set_margin(top, right, bottom, left);
                 layer.surface.commit();
@@ -2745,6 +2765,7 @@ fn run(mailbox: &Arc<Mutex<Mailbox>>, side: Side, process: Option<GuideProcess>,
         if !pending && host.layer.as_ref().is_some_and(|layer|layer.frame_pending){submitted=revision;}
         dispatch(&mut queue, &mut host)?;
     }
+    drop(modal);
     drop(host.layer.take());
     if let Some(cursor) = host.cursor.take() {
         cursor.destroy();
@@ -3550,6 +3571,34 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(10));
         }
+    }
+    #[test]
+    #[ignore = "requires a private KWin fullscreen XWayland game and synthetic input"]
+    fn desktop_fullscreen_keyboard_and_compose() {
+        assert_eq!(std::env::var("NEXUS_PRIVATE_GUIDE_WAYLAND_TEST").as_deref(), Ok("yes"));
+        let session = "abcdfabcdabcdabcd123456789012345";
+        use crate::deck_guide::keyboard::Modal;
+        assert!(Modal::for_game(Some("b0000000000000000000000000000000".into())).is_none());
+        assert!(Modal::for_game(Some(session.into())).is_some());
+        let mut panel = sample_panel();
+        panel.chat = Some(Chat { token: 1, name: "Fixture".into(), online: true, ..Default::default() });
+        let worker = Worker::start_mode(panel, Side::Left, DisplayCapability::Ready, None,
+            false, None, Some((session.into(), Default::default()))).unwrap();
+        wait_frame(&worker, 1).unwrap();
+        private_input("compose-start");
+        wait_until(|| worker.composing());
+        private_input("compose-send");
+        let mut actions = Vec::new();
+        wait_until(|| { actions.extend(worker.actions()); !actions.is_empty() });
+        assert_eq!(actions, [Action::Send(1, "Hi".into())]);
+        private_input("escape-hold");
+        wait_until(|| !worker.composing());
+        assert!(worker.mapped());
+        private_input("escape-hold");
+        wait_until(|| worker.finished());
+        assert!(worker.stopping());
+        worker.reap().unwrap();
+        private_input("after");
     }
     #[test]
     #[ignore = "requires a private KWin fullscreen pointer-lock fixture"]

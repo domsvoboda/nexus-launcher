@@ -250,6 +250,17 @@ pub(crate) fn initialize_image(core: bool) {
     });
 }
 
+/// A persistent shortcut must still point to the image captured on startup.
+/// This is a read-only check, not the updater's writable-install policy.
+pub(crate) fn current_image() -> io::Result<PathBuf> {
+    let path = crate::app_paths::shortcut_entry()?;
+    let meta = fs::symlink_metadata(&path)?;
+    if !meta.is_file() || IMAGE_ID.get() != Some(&Some((meta.dev(), meta.ino()))) {
+        return Err(local_error());
+    }
+    Ok(path)
+}
+
 pub(crate) fn forward_image_identity(command: &mut std::process::Command) {
     if let Some(Some((dev, ino))) = IMAGE_ID.get() {
         command.env(IMAGE_ID_ENV, format!("{dev}:{ino}"));

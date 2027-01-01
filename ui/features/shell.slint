@@ -1,4 +1,4 @@
-import { PadScrollHook, PadScrollLayer } from "../primitives.slint";
+import { PadScrollHook, PadScrollLayer, TouchTapArea } from "../primitives.slint";
 import { SearchField } from "../primitives.slint";
 // App shell (ui-inventory S-01): 242px sidebar (82px below 1100), 62px topbar,
 // page router slot, social toggle, toasts and pad hints. Home is the only page
@@ -122,6 +122,8 @@ export component Sidebar inherits Rectangle {
     in property <[RecentRow]> recents;
     in property <string> recents-label;
     in property <string> account-name;
+    in property <bool> players-open;
+    in property <string> players-label;
     in property <string> membership;
     in property <bool> membership-badge;
     in property <image> avatar;
@@ -176,7 +178,11 @@ export component Sidebar inherits Rectangle {
                 y: 0px;
                 width: root.compact ? 44px : parent.width - 48px;
                 height: root.compact ? 44px : 58px;
-                background: account-area.has-hover ? Tokens.dark-hover : transparent;
+                background: root.players-open || account-area.has-hover ? #303237 : transparent;
+                accessible-role: button;
+                accessible-label: root.players-label;
+                accessible-description: root.account-name;
+                accessible-action-default => { root.account-clicked(); }
                 border-radius: 12px;
                 AccountAvatar {
                     avatar-size: root.compact ? 36px : 40px;
@@ -187,15 +193,19 @@ export component Sidebar inherits Rectangle {
                 }
                 if !root.compact : VerticalLayout {
                     x: 60px;
-                    width: parent.width - 66px;
+                    width: parent.width - 82px;
                     y: (parent.height - self.height) / 2;
                     height: self.preferred-height;
                     spacing: 2px;
                     Text { text: root.account-name; color: Tokens.text; font-size: 14px; font-weight: 650; overflow: elide; }
                     Text { visible: root.membership != ""; text: root.membership; color: #b9c3c0; font-size: 11px; font-weight: root.membership-badge ? 550 : 400; overflow: elide; }
                 }
+                if !root.compact: Image {
+                    x: parent.width - 23px; y: (parent.height - 14px) / 2;
+                    width: 14px; height: 14px; source: @image-url("../../assets/icons/chevron-down.svg");
+                }
                 ring1 := Ring { id: root.account-id; radius: parent.border-radius; }
-                account-area := TouchArea { clicked => { Focus.request(root.account-id, Kind.Button); root.account-clicked(); } }
+                account-area := TouchTapArea { guard-touch-swipe: true; tapped => { Focus.request(root.account-id, Kind.Button); root.account-clicked(); } }
             }
             bell := Rectangle {
                 x: root.compact ? (parent.width - self.width) / 2 : parent.width - self.width;

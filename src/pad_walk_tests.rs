@@ -1,6 +1,7 @@
 mod pad_walk_tests {
     use super::*;
     include!("console_walk_tests.rs");
+    include!("player_panel_tests.rs");
     use crate::{
         generated::Focus,
         input::{PadFrame, PadInput, Rect, REPEAT_FIRST, REPEAT_NEXT},
@@ -705,9 +706,14 @@ mod pad_walk_tests {
         w.press(ACCEPT);
         assert!(w.ui.get_dialog_game_settings());
         w.expect("library", 5301);
-        for id in [5302, 5305, 5310, 5311, 5313, 5315, 5303] {
+        for id in [5302, 5305, 5307, 5310, 5311, 5313, 5315, 5303] {
             w.press(DOWN);
             w.expect("library", id);
+            if id == 5307 {
+                assert!(!w.ui.get_game_settings_launch_tools().xbox_compatibility);
+                w.press(ACCEPT);
+                assert!(w.ui.get_game_settings_launch_tools().xbox_compatibility);
+            }
             if id == 5315 {
                 assert!(w.rect().bottom <= 630.);
                 w.capture("field-revealed");

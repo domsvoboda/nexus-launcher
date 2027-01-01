@@ -4,8 +4,10 @@ import json
 import os
 import re
 import subprocess
+import time
 import urllib.request
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 
 
 def get(path):
@@ -14,11 +16,36 @@ def get(path):
         return json.load(response)
 
 
+def metadata(request, stage, path):
+    # Retry only the failed read, never the build. Do not log response bodies.
+    for attempt in range(1, 4):
+        delay = 2 ** attempt
+        try:
+            return request(path)
+        except HTTPError as error:
+            reason = f'HTTP {error.code}'
+            retry_after = (error.headers or {}).get('Retry-After')
+            error.close()
+            if error.code not in (408, 429, 500, 502, 503, 504) and not (error.code == 403 and retry_after):
+                break
+            if retry_after is not None:
+                if not re.fullmatch(r'[0-9]{1,2}', retry_after) or int(retry_after) > 10:
+                    break  # Never retry sooner than requested or wait indefinitely.
+                delay = max(delay, int(retry_after))
+        except (URLError, TimeoutError, ConnectionError) as error:
+            reason = type(error).__name__
+        if attempt < 3:
+            print(f'PR evidence: {stage} failed ({reason}); retrying in {delay}s.')
+            time.sleep(delay)
+    raise SystemExit(f'Cannot verify PR evidence: {stage} failed ({reason}, attempts: {attempt}). '
+                     'Stopping without compilation.')
+
+
 def passed(item):
     return item['status'] == 'completed' and item['conclusion'] == 'success'
 
 
-def verified_run(env, before, parents, tree, request=get):
+def verified_run(env, before, parents, request=get):
     repo, sha = env['GITHUB_REPOSITORY'], env['GITHUB_SHA']
     ref = env['GITHUB_WORKFLOW_REF']
     workflow = ref.removeprefix(repo + '/').removesuffix('@refs/heads/main')
@@ -29,14 +56,14 @@ def verified_run(env, before, parents, tree, request=get):
     head = parents[1]
     # Closed PRs can disappear from workflow_runs[].pull_requests. Bind the
     # merge commit itself, not just a branch name or a successful head SHA.
-    pr, = request(f'{repo}/commits/{sha}/pulls')
+    pr, = metadata(request, 'merged PR', f'{repo}/commits/{sha}/pulls')
     if not (pr['merged_at'] and pr['merge_commit_sha'] == sha and
             pr['head']['repo']['full_name'] == pr['base']['repo']['full_name'] == repo and
             pr['head']['ref'] == 'develop' and pr['head']['sha'] == head and
             pr['base']['ref'] == 'main' and pr['base']['sha'] == before):
         return None
-    runs = request(f'{repo}/actions/workflows/{Path(workflow).name}/runs?'
-                   f'event=pull_request&branch=develop&head_sha={head}&per_page=1')
+    runs = metadata(request, 'workflow runs', f'{repo}/actions/workflows/{Path(workflow).name}/runs?'
+                    f'event=pull_request&branch=develop&head_sha={head}&per_page=1')
     if runs['total_count'] != 1:
         return None
     run, = runs['workflow_runs']
@@ -46,7 +73,7 @@ def verified_run(env, before, parents, tree, request=get):
             pr['created_at'] <= run['created_at'] <= run['updated_at'] <= pr['merged_at']):
         return None
     rid, attempt = run['id'], run['run_attempt']
-    jobs = request(f'{repo}/actions/runs/{rid}/attempts/{attempt}/jobs')['jobs']
+    jobs = metadata(request, 'attempt jobs', f'{repo}/actions/runs/{rid}/attempts/{attempt}/jobs')['jobs']
     job, = [j for j in jobs if j['name'] == env['GITHUB_JOB']]
     if not (passed(job) and job['head_sha'] == head and job['run_id'] == rid and
             job['run_attempt'] == attempt):
@@ -58,10 +85,10 @@ def verified_run(env, before, parents, tree, request=get):
     merge = marker['name'].removeprefix(prefix)
     if not passed(marker) or not re.fullmatch('[0-9a-f]{40}', merge):
         return None
-    tested = request(f'{repo}/git/commits/{merge}')
-    if (tested['sha'] == merge and tested['tree']['sha'] == tree and
+    tested = metadata(request, 'tested merge', f'{repo}/git/commits/{merge}')
+    if (tested['sha'] == merge and re.fullmatch('[0-9a-f]{40}', tested['tree']['sha']) and
             [p['sha'] for p in tested['parents']] == parents):
-        return f'https://github.com/{repo}/actions/runs/{rid}/attempts/{attempt}'
+        return tested['tree']['sha'], f'https://github.com/{repo}/actions/runs/{rid}/attempts/{attempt}'
     return None
 
 
@@ -76,11 +103,15 @@ def select(env, request=get):
             raw = subprocess.check_output(['git', 'cat-file', 'commit', 'HEAD']).split(b'\n\n', 1)[0]
             parents = re.findall(r'^parent ([a-f0-9]{40})$', raw.decode(), re.M)
             tree = raw.splitlines()[0].decode().removeprefix('tree ')
-            proof = verified_run(env, before, parents, tree, request)
-            if proof:
-                return 'source-only', f'Full source verified for tree `{tree}`: {proof}'
+            proof = verified_run(env, before, parents, request)
+            if not proof or not re.fullmatch('[0-9a-f]{40}', tree):
+                raise SystemExit('Missing or mismatched PR evidence. Stopping without compilation.')
+            tested_tree, url = proof
+            if tested_tree == tree:
+                return 'source-only', f'Full source verified for tree `{tree}`: {url}'
+            return 'full', f'PR validated `{tested_tree}`, not the pushed tree `{tree}`. Full checks required.'
         except Exception as error:
-            print(f'No conclusive PR evidence ({type(error).__name__}); running full checks.')
+            raise SystemExit(f'Cannot verify PR evidence ({type(error).__name__}). Stopping without compilation.') from None
     return 'full', 'Full source validation required.'
 
 

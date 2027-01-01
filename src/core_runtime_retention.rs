@@ -201,6 +201,19 @@ pub(crate) fn managed_runtime_root(runtime: &Path) -> Option<&Path> {
     Some(root)
 }
 
+/// Only expose the alias used by this captured build. Unlike current_files,
+/// container setup (including Stop) must never create or redirect a link.
+pub(crate) fn prefix_files_alias(runtime: &Path) -> Option<PathBuf> {
+    managed_runtime_root(runtime)?;
+    let family = Dir::capture(runtime.parent()?.parent()?).ok()?;
+    let (id, pinned) = read_alias(&family).ok()??;
+    if pinned || runtime.file_name()? != OsStr::new(&id) {
+        return None;
+    }
+    checked_alias_files(&family, &id).ok()?;
+    Some(family.path.join(SHARED))
+}
+
 pub(crate) fn current_files(runtime: &Path) -> io::Result<Option<PathBuf>> {
     let Some(root) = managed_runtime_root(runtime) else {
         return Ok(None);
@@ -420,7 +433,8 @@ fn prefix_roots(runtime: &Dir, profile: &Path) -> io::Result<(BTreeSet<PathBuf>,
     let mut roots = BTreeSet::from([
         runtime.path.parent().ok_or_else(deferred)?.to_path_buf(),
         home.join(".local/share/xodus-nexus"),
-        xdg("XDG_DATA_HOME", ".local/share").join("nexus"),
+        if crate::app_paths::APPIMAGE && !cfg!(test) { crate::app_paths::instance_data_directory()? }
+        else { xdg("XDG_DATA_HOME", ".local/share").join("nexus") },
     ]);
     if let Some(old) = crate::core_import::legacy_profile(&xdg("XDG_CONFIG_HOME", ".config"))? {
         // An older client has no shared runtime lease. Do not collect under it.

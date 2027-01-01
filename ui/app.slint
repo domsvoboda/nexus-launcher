@@ -16,6 +16,8 @@ import { RemoveGameDialog } from "features/remove-game.slint";
 import { QueuePage } from "features/queue.slint";
 import { GameSettingsDialog, LaunchToolFields, ControllerModeFieldData } from "features/game-settings.slint";
 import { SettingsPage } from "features/settings.slint";
+import { PlayerPanel, PlayerPanelData } from "features/players.slint";
+export { PlayerPanelData, SavedPlayerRow } from "features/players.slint";
 import { ReleaseNotesPage, NotesView } from "features/release-notes.slint";
 import { QueuePreviewRow, UpdateMeter, DownloadRow, GameUpdateRow, FactRow, GalleryThumb, AchievementRow, RuntimeFamilyRow, LibraryLocationRow, ToggleRow } from "models.slint";
 import { GameDetailPage, GalleryLightbox, AchievementsDialog } from "features/detail.slint";
@@ -111,6 +113,14 @@ export component App inherits Window {
     in-out property <int> sidebar-capacity: 5;
     in property <string> recents-label;
     in property <string> account-name;
+    in property <bool> players-open;
+    in property <string> players-label;
+    in property <PlayerPanelData> player-panel;
+    in property <bool> players-reveal-request;
+    out property <bool> players-selection-clipped;
+    in-out property <bool> settings-show-accounts;
+    in-out property <bool> settings-show-storage;
+    changed players-open => { if !root.dialog-open { root.focus-navigation(); } }
     in property <string> membership;
     in property <bool> membership-badge;
     in property <image> avatar;
@@ -126,7 +136,7 @@ export component App inherits Window {
     private property <bool> header-social: !root.booting && !root.pad && (root.detail-open || root.page == "settings" || root.page == "downloads" || root.page == "release-notes");
     private property <bool> floating-social: !root.booting && !root.pad && !root.header-social && root.page != "home" && root.page != "library" && root.page != "store";
     out property <bool> queue-preview-visible: root.queue-hovered && root.queue-preview-count > 0 && root.height >= 150px
-        && !root.booting && !root.first-run && !root.pad && !root.dialog-open && !root.picker-open
+        && !root.booting && !root.first-run && !root.pad && !root.dialog-open && !root.picker-open && !root.players-open
         && !root.shutdown-pending && !root.notifications-open && !root.social-open && !root.gallery-open
         && !root.achievements-dialog-open && !root.content-open && !root.search-open;
     in property <int> unread-count: 0;
@@ -435,6 +445,12 @@ export component App inherits Window {
     in property <string> settings-runtime-check-busy;
     in property <[RuntimeFamilyRow]> settings-runtime-families;
     in property <[LibraryLocationRow]> settings-library-locations;
+    in property <string> storage-root;
+    in property <string> storage-heading;
+    in property <string> storage-help;
+    in property <string> storage-move;
+    in property <string> storage-restore;
+    in property <bool> storage-enabled;
     in property <bool> settings-libraries-visible;
     in property <string> settings-libraries-title;
     in property <string> settings-library-add;
@@ -808,19 +824,21 @@ export component App inherits Window {
     in property <string> social-runtime-error;
 
     // First run wizard.
-    in property <string> wizard-overline;
+    in property <image> wizard-ambient;
+    in property <string> wizard-heading;
     in property <string> wizard-title;
-    in property <string> wizard-disclaimer-title;
-    in property <string> wizard-disclaimer-lead;
-    in property <string> wizard-disclaimer-strong;
-    in property <string> wizard-disclaimer-report;
-    in property <string> wizard-disclaimer-link;
+    in property <string> wizard-report;
+    in property <string> wizard-data;
+    in property <string> wizard-data-label;
+    in property <string> wizard-data-hint;
+    in property <bool> wizard-data-enabled;
+    in property <bool> wizard-recovery;
     in property <string> wizard-choose-hint;
     in property <string> wizard-folder-label;
     in property <string> wizard-folder-hint;
     in property <string> wizard-browse-label;
-    in property <string> wizard-account-title;
-    in property <string> wizard-account-state;
+    in property <string> wizard-login;
+    in property <bool> wizard-login-enabled;
     in property <string> wizard-start;
     in property <bool> wizard-saving: false;
     in property <string> wizard-install-root;
@@ -951,7 +969,7 @@ export component App inherits Window {
     in property <string> pad-hint-social-label;
     private property <bool> show-pad-hints: root.pad && !root.booting && !root.shutdown-pending && !root.first-run
         && !root.dialog-open && !root.install-content-open && !(root.picker-open && root.picker-steam) && !root.gallery-open
-        && !root.achievements-dialog-open && !root.content-open;
+        && !root.achievements-dialog-open && !root.content-open && !root.players-open;
     // Both the page viewport and the visible dock end at the same boundary.
     out property <float> pad-bottom-inset: root.show-pad-hints ? pad-hints.height / 1px : 0;
 
@@ -1042,6 +1060,8 @@ export component App inherits Window {
             capacity-changed(count) => { root.sidebar-capacity = count; }
             recents-label: root.recents-label;
             account-name: root.account-name;
+            players-open: root.players-open;
+            players-label: root.players-label;
             membership: root.membership;
             membership-badge: root.membership-badge;
             avatar: root.avatar;
@@ -1439,6 +1459,8 @@ export component App inherits Window {
                 }
 
                 if root.page=="settings"&&!root.detail-open: SettingsPage {
+                    show-accounts <=> root.settings-show-accounts;
+                    show-storage <=> root.settings-show-storage;
                     reduce-motion: root.reduce-motion;
                     pad: root.pad;
                     language-options: root.settings-language-options;
@@ -1581,6 +1603,12 @@ export component App inherits Window {
                     runtime-check-busy: root.settings-runtime-check-busy;
                     runtime-families: root.settings-runtime-families;
                     library-locations: root.settings-library-locations;
+                    data-root: root.storage-root;
+                    data-heading: root.storage-heading;
+                    data-help: root.storage-help;
+                    data-move: root.storage-move;
+                    data-restore: root.storage-restore;
+                    data-enabled: root.storage-enabled;
                     libraries-visible: root.settings-libraries-visible;
                     libraries-title: root.settings-libraries-title;
                     library-add: root.settings-library-add;
@@ -2089,30 +2117,30 @@ export component App inherits Window {
             FirstRunWizard {
                 width: parent.width;
                 height: parent.height;
-                overline: root.wizard-overline;
+                ambient: root.wizard-ambient;
+                heading: root.wizard-heading;
                 title: root.wizard-title;
-                disclaimer-title: root.wizard-disclaimer-title;
-                disclaimer-lead: root.wizard-disclaimer-lead;
-                disclaimer-strong: root.wizard-disclaimer-strong;
-                disclaimer-report: root.wizard-disclaimer-report;
-                disclaimer-link-label: root.wizard-disclaimer-link;
-                choose-hint: root.wizard-choose-hint;
+                report: root.wizard-report;
+                data-root: root.wizard-data;
+                data-label: root.wizard-data-label;
+                data-hint: root.wizard-data-hint;
+                data-enabled: root.wizard-data-enabled;
+                recovery: root.wizard-recovery;
+                later: root.wizard-choose-hint;
                 folder-label: root.wizard-folder-label;
                 folder-hint: root.wizard-folder-hint;
                 browse-label: root.wizard-browse-label;
-                account-title: root.wizard-account-title;
-                account-state: root.wizard-account-state;
-                provider-status: root.credential-check-status;
-                sign-in-label: root.settings-account-login-label;
-                sign-in-enabled: root.settings-account-login-enabled && !root.wizard-saving;
+                sign-in-label: root.wizard-login != "" || root.wizard-recovery ? root.wizard-login : root.settings-account-login-label;
+                sign-in-enabled: (root.wizard-login-enabled || root.settings-account-login-enabled) && !root.wizard-saving;
                 sign-in-busy: root.settings-account-login-busy;
-                sign-in-hint: root.wizard-signin-hint;
+                sign-in-hint: root.toast-visible ? root.toast-message : root.wizard-signin-hint;
                 sign-in => { root.intent("wizard-sign-in", "", ""); }
                 start-label: root.wizard-start;
                 saving: root.wizard-saving;
                 install-root: root.wizard-install-root;
                 folder-enabled: root.wizard-folder-enabled;
                 start-enabled: root.wizard-start-enabled;
+                browse-data => { root.intent("wizard-data", "", ""); }
                 browse => { root.intent("wizard-browse", "", ""); }
                 field-edited(value) => { root.intent("wizard-field", value, ""); }
                 start => { root.intent("wizard-start", "", ""); }
@@ -2242,6 +2270,19 @@ export component App inherits Window {
             }
         }
 
+        if root.players-open && !root.booting: PlayerPanel {
+            init => { root.players-selection-clipped = self.selection-clipped; }
+            changed selection-clipped => { root.players-selection-clipped = self.selection-clipped; }
+            reveal-request: root.players-reveal-request;
+            compact: root.narrow-sidebar;
+            data: root.player-panel;
+            title: root.players-label;
+            close-label: root.close-label;
+            account-name: root.account-name;
+            avatar: root.avatar;
+            avatar-loaded: root.avatar-loaded;
+            action(kind, target) => { root.intent(kind, target, ""); }
+        }
         if root.dialog-open && root.dialog-game-settings && !root.booting: GameSettingsDialog {
             width: parent.width;
             height: parent.height;
@@ -2307,6 +2348,7 @@ export component App inherits Window {
             }
             if !root.dialog-game-removal: DialogShell {
                 steam: root.dialog-steam;
+                guard-touch-dismiss: root.players-open;
                 width: parent.width;
                 height: parent.height;
                 title: root.dialog-title;

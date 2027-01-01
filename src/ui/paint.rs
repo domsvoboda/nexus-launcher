@@ -366,7 +366,7 @@ pub fn paint(ctrl: &mut Controller, ui: &App, textures_only: bool) {
     let cancelling = account_action == Some(crate::domain::wire::CANCEL_LOGIN);
     let label = if cancelling { ctrl.lang().text("Cancel sign-in") }
         else if account_action == Some("login") { ctrl.lang().t("ui.sign_in_bfd402b") }
-        else { ctrl.lang().t("ui.refresh_0e91610") };
+        else { ctrl.lang().t("offline.refresh") };
     ui.set_credential_check_label(label.into());
     ui.set_credential_check_enabled(account_action.is_some() && (!account_busy || cancelling));
     ui.set_credential_check_busy(account_busy && !cancelling);
@@ -432,6 +432,35 @@ pub fn paint(ctrl: &mut Controller, ui: &App, textures_only: bool) {
     let avatar = ctrl.peek_avatar(auth.avatar.as_deref());
     ui.set_avatar(avatar.clone().unwrap_or_default());
     ui.set_avatar_loaded(avatar.is_some());
+    ui.set_players_label(t.t("players.title").into());
+    ui.set_players_open(ctrl.players_open);
+    if ctrl.players_open {
+        use crate::generated::{PlayerPanelData, SavedPlayerRow};
+        let current = auth.player.as_deref().or_else(|| auth.username.as_deref().filter(|_| auth.stored == Some(true)));
+        let saved = ctrl.saved_players().into_iter().flat_map(|list| list.items("accounts").iter())
+            .filter_map(Json::as_str).filter(|name| Some(*name) != current)
+            .map(|name| SavedPlayerRow {
+                name: name.into(), initial: name.chars().take(1).collect::<String>().to_uppercase().into(),
+            }).collect();
+        let store = match auth.stored {
+            Some(true) => auth.username.clone().unwrap_or_else(|| t.t("ui.microsoft_account_6c2b1f2")),
+            Some(false) => t.t("ui.not_signed_in_491fc91"),
+            None => t.t("ui.status_unavailable_7eb5af9"),
+        };
+        ui.set_player_panel(PlayerPanelData {
+            saved: sync_control_rows(ui.get_player_panel().saved, saved, |a,b| a.name == b.name),
+            active: current.is_some(), can_switch: ctrl.player_switch_enabled(), can_add: ctrl.player_add_enabled(),
+            current: t.t(if current.is_some() { "players.current" } else { "players.manage" }).into(),
+            profile: t.t(if ctrl.can_open_full_profile("me") { "social.view_profile_d4788f" } else { "players.manage" }).into(),
+            saved_label: t.t("players.saved").into(), switch_label: t.t("players.switch").into(),
+            add: t.t("players.add").into(), manage: t.t("players.manage").into(),
+            store_label: t.t("auth.store_account").into(), store: store.into(),
+            subscription: if ui.get_membership_badge() { ui.get_membership() } else { Default::default() },
+            note: ctrl.player_panel_note(&auth).into(),
+        });
+    } else if !ui.get_player_panel().store_label.is_empty() {
+        ui.set_player_panel(Default::default());
+    }
 
     paint_queue_preview(ctrl, ui, &t, &snapshot, &games);
 
@@ -697,7 +726,7 @@ pub fn paint(ctrl: &mut Controller, ui: &App, textures_only: bool) {
         }
         .into(),
     );
-    ui.set_gamepass_retry(t.t("ui.try_again_d8b839").into());
+    ui.set_gamepass_retry(t.t("social.try_again_d8b839").into());
 
     }
     // First run: blocks the app until `firstRunCompleted` is written.
@@ -741,6 +770,29 @@ pub fn paint(ctrl: &mut Controller, ui: &App, textures_only: bool) {
     paint_overlays(ctrl, ui);
 }
 
+fn content_policy(t: &crate::i18n::Lang, can_install: bool, separate_player: bool) -> String {
+    let mut notes = Vec::new();
+    if separate_player {
+        notes.push(t.t("ui.content_store_account"));
+    }
+    if !can_install {
+        notes.push(t.t("native.add_on_installation_is_unavailable_2e742b8a8b"));
+    }
+    notes.join("\n")
+}
+
+#[test]
+fn content_store_account_note_is_localized_and_preserves_install_warning() {
+    use crate::i18n::Lang;
+    let en = Lang::new("en");
+    let note = content_policy(&en, true, true);
+    assert!(note.contains("active Store account") && note.contains("Xbox player"));
+    assert!(content_policy(&en, true, false).is_empty());
+    assert_eq!(content_policy(&en, false, true), format!("{note}\n{}", content_policy(&en, false, false)));
+    assert!(content_policy(&Lang::new("cs"), true, true).contains("aktivním účtu"));
+    assert_eq!(content_policy(&Lang::new("xx-YY"), true, true), note);
+}
+
 /// DLC/content dialog (renderer `GameContentDialog` + `ContentList`). Item
 /// statuses and their action enablement come from the applied plan.
 fn paint_content(ctrl: &mut Controller, ui: &App) {
@@ -762,8 +814,7 @@ fn paint_content(ctrl: &mut Controller, ui: &App) {
     ui.set_content_banner(ctrl.peek_hero(banner.as_deref()).unwrap_or_default());
     ui.set_content_game_title(game.as_ref().map(|game| game.title.clone()).unwrap_or_default().into());
     let can_install = ctrl.implemented("install-game-content");
-    ui.set_content_policy(if can_install { String::new() }
-        else { t.t("native.add_on_installation_is_unavailable_2e742b8a8b") }.into());
+    ui.set_content_policy(content_policy(&t, can_install, AuthVm::from_json(&snapshot).player.is_some()).into());
     ui.set_content_loading_label(if content.waiting_for_transfer {
         if ctrl.library_install_active() {
             t.t("native.waiting_for_the_active_transfer_to_finish_7be999ea95")
@@ -773,7 +824,7 @@ fn paint_content(ctrl: &mut Controller, ui: &App) {
     ui.set_content_runtime_warning(
         if plan.flag("runtimeSupported") == Some(false) { plan.text("runtimeReason").map(|reason|t.text(reason)).unwrap_or_else(||t.t("ui.update_the_nexus_runtime_in_settings_before_inst_ace6eca")) } else { String::new() }.into(),
     );
-    ui.set_content_refresh_label(t.t("ui.refresh_0e91610").into());
+    ui.set_content_refresh_label(t.t("offline.refresh").into());
     ui.set_content_close_label(t.t("ui.close_7d9eb7a").into());
     ui.set_content_empty_label(if content.retry.is_some() { t.text("This add-on is no longer listed for the installed game.") }
         else { t.t("ui.no_related_add_ons_were_found_for_this_game_37fb940") }.into());
@@ -873,7 +924,7 @@ fn paint_social(ctrl: &mut Controller, ui: &App) {
     ui.set_social_request_accept(t.t("ui.accept_89713b9").into());
     ui.set_social_request_decline(t.t("social.request_decline").into());
     ui.set_social_chats_title(t.t("social.chats_ef5b40").into());
-    ui.set_social_refresh(t.t("ui.refresh_0e91610").into());
+    ui.set_social_refresh(t.t("offline.refresh").into());
     ui.set_social_back(t.text("Back").into());
     ui.set_social_new_chat(t.text("New chat").into());
     ui.set_social_search_label(t.text("Search players").into());
@@ -1024,20 +1075,19 @@ fn paint_social(ctrl: &mut Controller, ui: &App) {
     let history=social.profile_games.as_ref().map(|games|games.items("items").iter().take(100).map(|game|{
         let art=ctrl.peek_art(game.text("imageUrl"));
         let mut detail=Vec::new();
-        if let Some(last)=game.text("lastPlayed").and_then(|last|chrono::DateTime::parse_from_rfc3339(last).ok()) {
-            let pattern = match t.code().split('-').next() { Some("en") => "%-d %b %Y, %H:%M", Some("cs" | "sk" | "de") => "%-d. %-m. %Y, %H:%M", _ => "%-d/%-m/%Y, %H:%M" };
-            detail.push(format!("{}: {}",t.t("ui.last_played_63abe4e"),last.with_timezone(&chrono::Local).format(pattern)));
+        if let Some(last)=game.text("lastPlayed").and_then(|last|t.history_timestamp(last)) {
+            detail.push(format!("{}: {last}",t.t("ui.last_played_63abe4e")));
         }
-        for (current, total, progress, no_total) in [
-            ("achievementsUnlocked", "achievementsTotal", "social.achievement_progress", "social.achievements_unlocked"),
-            ("currentGamerscore", "totalGamerscore", "social.gamerscore_progress", "social.gamerscore"),
+        for (current, total, progress, no_total, parameter) in [
+            ("achievementsUnlocked", "achievementsTotal", "social.achievement_progress", "social.achievements_unlocked", "count"),
+            ("currentGamerscore", "totalGamerscore", "social.gamerscore_progress", "native.gamerscore_value", "total"),
         ] {
             let Some(count)=game.number(current).filter(|count|count.is_finite() && *count>=0.0 && count.fract()==0.0) else {continue;};
             let max=game.number(total).filter(|max|*max>0.0 && *max>=count && max.fract()==0.0);
             if let Some(max) = max {
                 detail.push(t.t_values(progress, &[("count", &format!("{count:.0}")), ("total", &format!("{max:.0}"))]));
             } else if count > 0.0 {
-                detail.push(t.t_values(no_total, &[("count", &format!("{count:.0}"))]));
+                detail.push(t.t_values(no_total, &[(parameter, &format!("{count:.0}"))]));
             }
         }
         crate::generated::ProfileGame{title:game.string("name").into(),detail:detail.join("\n").into(),art:art.clone().unwrap_or_default(),loaded:art.is_some()}
@@ -1875,36 +1925,45 @@ fn paint_offline_permissions(ctrl:&Controller,ui:&App,t:&crate::i18n::Lang) {
     ui.set_settings_offline_limit(limit.into());
 }
 
-/// First-run wizard labels (renderer/App.tsx `FirstRunWizard`). Every string is
-/// an existing catalog key; the account line mirrors `backendSetupHint`.
+/// A pre-Core setup has no account capability snapshot yet. Signing in there
+/// commits the same folder selections and opens the normal account flow.
 fn paint_wizard(ctrl: &mut Controller, ui: &App) {
     let t = ctrl.lang().clone();
-    let snapshot = ctrl.snapshot().clone();
-    let settings = SettingsVm::from_json(&snapshot);
-    ui.set_first_run(!settings.first_run_completed && ctrl.has_snapshot());
-    if settings.first_run_completed {return;}
-    ui.set_wizard_overline(t.t("ui.welcome_26ded03").into());
-    ui.set_wizard_title(t.t("ui.set_up_nexus_e3954fb").into());
-    ui.set_wizard_disclaimer_title(t.t("ui.independent_unofficial_project_4197cf7").into());
-    ui.set_wizard_disclaimer_lead(t.t("ui.nexus_is_built_on_xodus_but_it_is_551be13").into());
-    ui.set_wizard_disclaimer_strong(t.t("ui.not_an_official_xodus_project_d61df4f").into());
-    ui.set_wizard_disclaimer_report(t.t("ui.please_report_nexus_issues_only_in_the_c9de146").into());
-    ui.set_wizard_disclaimer_link(t.t("ui.nexus_repository_068a220").into());
-    ui.set_wizard_choose_hint(t.t("ui.choose_where_games_install_everything_else_can_b_5cfa4a3").into());
+    ui.set_first_run(ctrl.wizard_active());
+    if !ui.get_first_run() {return;}
+    if ui.get_wizard_ambient().size().width==0 {
+        if let Some(pixels)=Ambient::render(slint::SharedPixelBuffer::new(1,1),800,500){ui.set_wizard_ambient(slint::Image::from_rgb8(pixels));}
+    }
+    let recover=ctrl.storage.recovery;
+    let previous=crate::app_paths::storage::previous();
+    let confirm=ctrl.storage.confirm_back;
+    ui.set_wizard_heading(t.t(if recover {"storage.title"}else{"storage.folders"}).into());
+    ui.set_wizard_title(t.t("storage.welcome").into());
+    ui.set_wizard_report(t.t("storage.report").into());
+    ui.set_wizard_choose_hint(t.t(if recover {"storage.missing"}else{"storage.later"}).into());
+    ui.set_wizard_data_label(t.t("storage.data").into());
+    ui.set_wizard_data_hint(t.t("storage.includes").into());
+    ui.set_wizard_data(ctrl.storage.root().display().to_string().into());
+    ui.set_wizard_data_enabled(ctrl.storage.bootstrap && !recover);
+    ui.set_wizard_recovery(recover);
     ui.set_wizard_folder_label(t.t("ui.games_folder_4253203").into());
     ui.set_wizard_folder_hint(if crate::platform::chooser::valid_path(&ctrl.settings.install_root) {
-        t.t("ui.new_games_download_and_extract_into_this_folder_a8af21b")
+        t.t("storage.games")
     } else {t.text("Choose an absolute games folder or use Browse.")}.into());
     ui.set_wizard_browse_label(t.t("ui.browse_3227aa9").into());
-    ui.set_wizard_account_title(t.t("ui.microsoft_account_6c2b1f2").into());
-    let auth = AuthVm::from_json(&snapshot);
-    ui.set_wizard_account_state(account_storage_note(ctrl, &auth).into());
-    ui.set_wizard_start(t.t("ui.start_using_nexus_0eef2be").into());
+    ui.set_wizard_login(if recover && previous.is_some(){t.t(if confirm{"ui.cancel_19766ed"}else{"storage.back"})}
+        else if ctrl.storage.bootstrap && !recover {t.t("native.sign_in_with_microsoft_92fa49e988")}else{String::new()}.into());
+    ui.set_wizard_login_enabled(ctrl.storage.bootstrap && (recover || ctrl.wizard_can_finish()));
+    ui.set_wizard_start(t.t(if confirm {"storage.back"}else if recover {"social.try_again_d8b839"}else{"ui.start_using_nexus_0eef2be"}).into());
     ui.set_wizard_saving(ctrl.wizard_saving);
     ui.set_wizard_folder_enabled(ctrl.wizard_can_edit());
-    ui.set_wizard_start_enabled(ctrl.wizard_can_finish());
+    ui.set_wizard_start_enabled(recover || ctrl.wizard_can_finish());
     ui.set_wizard_install_root(ctrl.settings.install_root.clone().into());
-    ui.set_wizard_signin_hint(t.t("ui.signing_in_can_also_be_done_later_from_settings_7753fd0").into());
+    let hint=if confirm {t.t_values("storage.revert",&[("path",&previous.unwrap_or_default().display().to_string())])}
+        else if recover {String::new()}else if ctrl.storage.bootstrap {t.t("storage.optional")}
+        else {let auth=AuthVm::from_json(ctrl.snapshot());let status=account_availability(ctrl);
+            if ctrl.account_busy() || auth.stored==Some(true) {account_storage_note(ctrl,&auth)}else if status.is_empty(){t.t("storage.optional")}else{status}};
+    ui.set_wizard_signin_hint(hint.into());
 }
 
 fn game_release_date(raw: &str) -> Option<chrono::NaiveDate> {
@@ -2006,7 +2065,7 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
         else if text_column >= 690.0 { 3 } else { 2 };
     ui.set_detail_gallery_title(t.t("ui.screenshots_067348c").into());
     ui.set_detail_info_title(t.t("ui.game_information_978fa44").into());
-    ui.set_detail_refresh(t.t("ui.refresh_0e91610").into());
+    ui.set_detail_refresh(t.t("offline.refresh").into());
     ui.set_detail_manage_label(t.t("ui.manage_5a23444").into());
     ui.set_detail_store_label(t.t("ui.store_page_9c667df").into());
     ui.set_detail_about_expanded(detail.about_expanded);
@@ -2127,7 +2186,7 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
     ui.set_detail_play_mode(if launch_busy { "stop" } else if installed { "play" } else { "install" }.into());
     ui.set_detail_play_label(if operation.is_some_and(|op|op.text("status")==Some("finalizing")){t.text("Finishing saves...")}else if launch_busy { t.t("ui.stop_cae7d57") } else if installed { t.t("ui.play_436e610") }
         else if queued { t.t("ui.in_install_queue_7c818f2") } else if install_pending { t.t("ui.preparing_5d1fa38") }
-        else if install_retry { t.t("ui.try_again_d8b839") } else if ctrl.detail_checks_package() { t.text("Check packages") }
+        else if install_retry { t.t("social.try_again_d8b839") } else if ctrl.detail_checks_package() { t.text("Check packages") }
         else if ctrl.detail_bundle_install() { t.t("ui.verify_and_install_27d773b") }
         else if ctrl.detail_subscription_base().is_some() { t.t("native.install_base_game_0d86450a4f") }
         else { t.t("ui.install_569ca49") }.into());
@@ -2673,7 +2732,7 @@ fn paint_queue(ctrl: &mut Controller, ui: &App) {
                 Some("update") => t.text("Check update again"),
                 Some("content") => t.text("Check add-on again"),
                 _ if ctrl.install_preview_pending(&task.id) => t.t("ui.preparing_5d1fa38"),
-                _ if ctrl.install_preview_retry(&task.id) => t.t("ui.try_again_d8b839"),
+                _ if ctrl.install_preview_retry(&task.id) => t.t("social.try_again_d8b839"),
                 _ => t.t("ui.retry_installation_c427806"),
             }.into(),
             show_remove: task.terminal() && ctrl.implemented("remove-download") && (!ctrl.queue_updates || history.contains_key(&task.id)
@@ -2730,6 +2789,12 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     let draft = ctrl.settings.clone();
 
     ui.set_settings_libraries_visible(ctrl.implemented("add-game-library"));
+    ui.set_storage_root(if ctrl.storage.enabled {ctrl.storage.root().display().to_string()}else{String::new()}.into());
+    ui.set_storage_heading(t.t("storage.data").into());
+    ui.set_storage_help(t.t("storage.change").into());
+    ui.set_storage_move(t.t("storage.move").into());
+    ui.set_storage_restore(if crate::app_paths::storage::previous().is_some(){t.t("storage.back")}else{String::new()}.into());
+    ui.set_storage_enabled(ctrl.storage_idle());
     ui.set_settings_libraries_title(t.text("Game libraries").into());
     ui.set_settings_library_add(t.text("Add library").into());
     ui.set_settings_library_default(t.text("Make default").into());
@@ -2760,7 +2825,7 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
         t.t("settings.index_offline").into(),
         t.t("settings.index_backend").into(),
         t.t("settings.index_runtime").into(),
-        t.t("native.game_libraries_e3ec15545d").into(),
+        t.t(if ctrl.storage.enabled {"storage.title"}else{"native.game_libraries_e3ec15545d"}).into(),
         t.t("ui.downloads_d5fdc1a").into(),
         t.t("settings.index_shaders").into(),
         t.t("native.advanced_9f088dbebd").into(),
@@ -3077,7 +3142,7 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
         ui.set_settings_guide_side_value(t.t(if shortcut.side == crate::native_overlay::Side::Right { "settings.guide_right" } else { "settings.guide_left" }).into());
         ui.set_settings_guide_side_enabled(available && !shortcut.recording);
         ui.set_settings_guide_shortcut_binding(if shortcut.recording { t.text("Press a shortcut, or Esc to cancel") } else if shortcut.binding().is_empty() { t.t("native.not_assigned_13075c2336") } else { shortcut.binding().to_owned() }.into());
-        ui.set_settings_guide_shortcut_record(if shortcut.recording { t.t("settings.guide_cancel_recording") } else { t.t("native.change_shortcut_908fd5139a") }.into());
+        ui.set_settings_guide_shortcut_record(if shortcut.recording { t.t("ui.cancel_19766ed") } else { t.t("native.change_shortcut_908fd5139a") }.into());
         ui.set_settings_guide_shortcut_record_enabled(available && (shortcut.can_record() || shortcut.can_edit_on_desktop()));
     }
     ui.set_settings_verbose_label(t.t("ui.verbose_game_logs_58e750b").into());
@@ -3195,7 +3260,7 @@ fn paint_store(ctrl: &mut Controller, ui: &App) {
     ui.set_store_featured_title(t.t("store.chart_games").into());
     ui.set_store_top_paid_title(t.t("ui.top_paid_games_8040f77").into());
     ui.set_store_loading(if state.searching{t.text("Searching games...")}else{t.t("ui.loading_live_store_collection_20763b0")}.into());
-    ui.set_store_try_again(t.t("ui.try_again_d8b839").into());
+    ui.set_store_try_again(t.t("social.try_again_d8b839").into());
     ui.set_store_no_more_pages(t.t("store.no_more_pages").into());
     ui.set_store_load_more(t.t("ui.load_more_results_e03f1e4").into());
     ui.set_store_empty_title(t.t("ui.featured_games_are_temporarily_unavailable_3901a69").into());
@@ -3296,7 +3361,7 @@ fn paint_store(ctrl: &mut Controller, ui: &App) {
         } else if preparing {
             t.t("ui.preparing_5d1fa38")
         } else if can_install && ctrl.install_preview_retry(id) {
-            t.t("ui.try_again_d8b839")
+            t.t("social.try_again_d8b839")
         } else if bundle {
             t.t("ui.verify_and_install_27d773b")
         } else if base.is_some() {
@@ -3447,6 +3512,14 @@ fn paint_overlays(ctrl: &mut Controller, ui: &App) {
                 ("command", "PROTON_ENABLE_WAYLAND=1 gamemoderun %command% --launcher-skip"),
             ]).into(),
             launch_options_help: t.text("NAME=value and wrappers before %command%, game arguments after it.").into(),
+            xbox_label: t.t("controllers.xbox_compatibility").into(),
+            xbox_help: t.t("controllers.xbox_help").into(),
+            xbox_compatibility: draft.xbox_compatibility,
+            xbox_notice: if draft.xbox_compatibility && !tools.launch_options.is_empty()
+                && crate::game_tools::Options::parse(&serde_json::json!({"launchOptions":tools.launch_options}))
+                    .is_ok_and(|options| options.manual_controller_id()) {
+                t.t("controllers.xbox_manual").into()
+            } else { Default::default() },
             dual_sense: controller_field(DUAL_SENSE, 5310, previous.dual_sense.options),
             dual_shock: controller_field(DUAL_SHOCK_4, 5311, previous.dual_shock.options),
             mango_hud: tools.mango_hud, gamescope: tools.gamescope,
@@ -3528,11 +3601,11 @@ fn paint_overlays(ctrl: &mut Controller, ui: &App) {
                 "diagnostic-report" | "backend-diagnostics" => "diagnostic",
                 "runtime-import-confirm" | "runtime-import-running" | "runtime-import-result"
                 | "runtime-update-confirm" | "runtime-rollback-confirm" | "parity-review" => "runtime",
-                "save-import-running" | "save-import-result" => "folder",
+                "save-import-running" | "save-import-result" | "storage-review" | "storage-scan" => "folder",
                 "cloud-compare-info" | "cloud-launch-review" => "cloud",
                 _ => "",
             }.into());
-            ui.set_dialog_scroll_detail(matches!(dialog.kind.as_str(), "package-preview" | "component-update-result" | "component-restart" | "backend-package-check" | "diagnostic-report" | "backend-diagnostics" | "runtime-import-confirm" | "runtime-import-result"));
+            ui.set_dialog_scroll_detail(matches!(dialog.kind.as_str(), "storage-review" | "package-preview" | "component-update-result" | "component-restart" | "backend-package-check" | "diagnostic-report" | "backend-diagnostics" | "runtime-import-confirm" | "runtime-import-result"));
             ui.set_dialog_log_style(matches!(dialog.kind.as_str(),"diagnostic-report"|"backend-diagnostics"));
             ui.set_dialog_cancel(if runtime.is_some_and(|v|v.flag("stopping")==Some(true)) {t.t("native.cancelling_20d55e8c33")}
                 else if cleanup {t.t("ui.stop_cae7d57")} else {dialog.cancel.clone()}.into());

@@ -401,7 +401,7 @@ fn messages(rows: &[Value], peer: &str, lang: &crate::i18n::Lang) -> Vec<Message
                 when,
                 Message {
                     author: if mine {
-                        lang.t("ui.you_08b0419")
+                        lang.t("social.party_you")
                     } else {
                         peer.to_owned()
                     },
@@ -517,6 +517,12 @@ impl Controller {
         }
         self.paint(ui);
     }
+    fn desktop_guide_session(&self) -> Option<&str> {
+        self.snapshot.child("gameOperation")
+            .filter(|op| !self.deck.captured() && op.text("status") == Some("running")
+                && op.text("steamGameId").is_none() && crate::deck_guide::desktop())
+            .and_then(|op| op.text("guideSession"))
+    }
     pub(crate) fn advance_guide_shortcut(&mut self, ui: &App, connected: bool) {
         let display_changed = connected && self.guide_display.poll();
         let before = self.guide_shortcut.status.clone();
@@ -531,9 +537,10 @@ impl Controller {
         {
             self.finish_guide_recording(ui, None);
         }
+        let wait_release = self.desktop_guide_session().is_some();
         let press = self
             .guide_shortcut
-            .poll(available, || self.lang.text("Open or close Nexus Overlay"));
+            .poll(available, wait_release, || self.lang.text("Open or close Nexus Overlay"));
         if press {
             self.toggle_guide_from_shortcut(ui, connected);
         }
@@ -726,11 +733,13 @@ impl Controller {
         let permit=if self.deck.captured() && crate::deck_guide::desktop() {
             let Some(permit)=self.deck_focus.permit() else {return;};Some(permit)
         }else{None};
+        let desktop_session = self.desktop_guide_session()
+            .map(|session| (session.to_owned(), self.guide_shortcut.modal_shortcut()));
         match Worker::start_mode(
             panel.clone(),
             self.guide_shortcut.side,
             self.guide_display.status,
-            process, self.deck.captured(),permit,
+            process, self.deck.captured(),permit,desktop_session,
         ) {
             Ok(worker) => {
                 let mut guide = Guide::new(scope, worker, panel);
@@ -1868,7 +1877,7 @@ impl Controller {
                 } else if !guide.panel.chat_available {
                     lang.t("native.xbox_messages_are_unavailable_f2a59a32dc")
                 } else {
-                    format!("{count} {}", lang.t("ui.online_0d21bd5").to_lowercase())
+                    lang.online_count(count)
                 };
                 // A kept picture is republished only when its exact validated
                 // source is still current, so this snapshot never carries a

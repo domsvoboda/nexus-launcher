@@ -14,6 +14,9 @@ const FIELDS: &[&str] = &[
     "locale",
     "runtime",
     "launchTools",
+    // Older launchers reject unknown launchTools keys. Keep the opt-in
+    // separate so toggling it never rewrites an existing manual command.
+    "xboxControllerCompatibility",
     "runtimePrefixIdentity",
     "runtimePrefixDataRoot",
     "lastPlayed",
@@ -34,7 +37,7 @@ fn locale(text: &str) -> io::Result<String> {
 fn normalize(patch: &Value) -> io::Result<Value> {
     let fields = patch
         .as_object()
-        .filter(|o| !o.is_empty() && o.len() <= 5)
+        .filter(|o| !o.is_empty() && o.len() <= 6)
         .ok_or_else(|| invalid("Invalid game preferences"))?;
     let mut result = json!({});
     for (key, value) in fields {
@@ -91,6 +94,7 @@ fn normalize(patch: &Value) -> io::Result<Value> {
                 crate::game_tools::Options::parse(&normalized)?;
                 result[key] = normalized;
             }
+            "xboxControllerCompatibility" if value.is_boolean() => result[key] = value.clone(),
             "cloudSavesDisabled" => {
                 let disabled = value
                     .as_bool()
@@ -365,7 +369,7 @@ mod tests {
         let mut state=view.clone();
         state["gamePreferences"][id]["lastPlayed"]="previous stamp".into();
         crate::core_import::save(&lease,&state).unwrap();
-        let patch=json!({"locale":"cs-CZ","launchTools":{"launchOptions":"TEST=1 %command%"}});
+        let patch=json!({"locale":"cs-CZ","launchTools":{"launchOptions":"TEST=1 %command%"},"xboxControllerCompatibility":true});
         assert!(update(&profile,id,&patch).is_err(),"The ordinary independent lock must still fail");
         assert_ne!(id,transfer_id);
         assert!(update_during_download(&other_profile,id,&view,&patch,lock.duplicate().unwrap()).is_err());
@@ -380,6 +384,8 @@ mod tests {
         let updated=update_during_download(&profile,id,&view,&patch,lock).unwrap();
         assert_eq!(updated["locale"],"cs-CZ");
         assert_eq!(updated["launchTools"]["launchOptions"],"TEST=1 %command%");
+        assert_eq!(updated["xboxControllerCompatibility"], true);
+        state["gamePreferences"][id]["xboxControllerCompatibility"] = true.into();
         state["gamePreferences"][id]["locale"]="cs-CZ".into();
         state["gamePreferences"][id]["launchTools"]=patch["launchTools"].clone();
         assert_eq!(read_state(&lease,owner).unwrap(),state);
@@ -433,6 +439,24 @@ mod tests {
         assert_eq!(game["path"], "/original/game");
         assert_eq!(game["runtime"], "nexus-cachyos");
         assert_eq!(game["runtimePrefixIdentity"]["layout"], "game");
+    }
+    #[test]
+    fn xbox_preference_is_per_game_and_keeps_the_legacy_command_intact() {
+        let manual = "PROTON_SPOOF_STEAMINPUT_VIDPID=1  %command% '--literal value'";
+        let mut game = json!({"id":"one", "launchTools":{"launchOptions":manual}});
+        let mut other = json!({"id":"two"});
+        for enabled in [true, false] {
+            let patch = normalize(&json!({"xboxControllerCompatibility":enabled})).unwrap();
+            let state = json!({"gamePreferences":{"one":patch}});
+            project(&mut game, &state);
+            project(&mut other, &state);
+            assert_eq!(game["xboxControllerCompatibility"], enabled);
+            assert!(other.get("xboxControllerCompatibility").is_none());
+            assert_eq!(game["launchTools"], json!({"launchOptions":manual}));
+        }
+        for value in [Value::Null, json!(1), json!("true")] {
+            assert!(normalize(&json!({"xboxControllerCompatibility":value})).is_err());
+        }
     }
     #[test]
     fn controller_overrides_normalize_legacy_values_and_preserve_explicit_opt_out() {

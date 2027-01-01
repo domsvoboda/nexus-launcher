@@ -135,11 +135,16 @@ impl Locations {
         };
         Ok(Self {
             config: xdg("XDG_CONFIG_HOME", ".config"),
-            dest: xdg("XDG_DATA_HOME", ".local/share").join("nexus"),
+            dest: if crate::app_paths::APPIMAGE && !cfg!(test) { crate::app_paths::instance_data_directory()? }
+                else { xdg("XDG_DATA_HOME", ".local/share").join("nexus") },
             home,
         })
     }
     fn destination(&self, create: bool, uid: u32) -> io::Result<File> {
+        if crate::app_paths::storage::available() {
+            if self.dest != crate::app_paths::instance_data_directory()? { return Err(denied()); }
+            return crate::app_paths::storage::open_data(uid, false).map(|p|p.0);
+        }
         let parts = self.dest.strip_prefix("/").map_err(|_| denied())?;
         let mut dir = directory(Path::new("/"))?;
         for part in parts.components() {
@@ -1469,6 +1474,31 @@ fn write_pending(
     file.write_all(&bytes)?;
     file.sync_all()?;
     compat.sync_all()
+}
+
+/// A pending import's receipt pins the original inventory, including inodes.
+/// Only reissue that proof after verifying the original and the copied binding.
+/// The caller has already compared all copied bytes and link targets.
+pub(crate) fn relocate_pending(source: &File, copy: &File, name: &OsStr, uid: u32) -> io::Result<()> {
+    if !entry_exists(&beneath(source).join(PENDING))? { return Ok(()); }
+    let name = name.to_str().ok_or_else(pending_denied)?;
+    let id = crate::core_prefix::named_game(source, name)?;
+    if crate::core_prefix::named_game(copy, name)? != id { return Err(pending_denied()); }
+    let (dir, mut receipt, pin) = read_pending(source, &id, uid)?.ok_or_else(pending_denied)?;
+    let cancel = AtomicBool::new(false);
+    verify_pending_inventory(source, &dir, &receipt, pin, uid, &cancel)?;
+    let next = child(copy, OsStr::new(PENDING), uid, false)?;
+    let pin = pending_pin(&next, uid)?;
+    receipt.device = pin.device;
+    receipt.inode = pin.inode;
+    receipt.inventory = pending_inventory(&next, &receipt.links, &receipt.old_runtime, uid, pin.device, &cancel)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(beneath(copy))?;
+    serde_json::to_writer(&mut tmp, &receipt)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(beneath(copy).join(PENDING_RECEIPT))?;
+    copy.sync_all()?;
+    let (dir, receipt, pin) = read_pending(copy, &id, uid)?.ok_or_else(pending_denied)?;
+    verify_pending_inventory(copy, &dir, &receipt, pin, uid, &cancel)
 }
 
 #[cfg(test)]

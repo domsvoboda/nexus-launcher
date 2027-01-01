@@ -1,0 +1,60 @@
+name: Translation contribution guide
+
+on:
+  pull_request_target:
+    branches: [develop, main]
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions:
+  pull-requests: read
+  issues: write
+
+concurrency:
+  group: translation-guide-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  guide:
+    if: >-
+      github.repository == 'domsvoboda/nexus-launcher' && vars.TOLGEE_SYNC_ENABLED == 'true' &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      # Metadata only. Never check out a PR, consume artifacts or interpolate PR text.
+      - name: Thank translation contributors once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          python3 -I - <<'PY'
+          import json, os, re, subprocess
+          repo = 'domsvoboda/nexus-launcher'
+          n = int(os.environ['NUMBER'])
+          def api(path, *args):
+              return json.loads(subprocess.check_output(['gh', 'api', f'/repos/{repo}/{path}', *args]))
+          def pages(path):
+              return [item for page in api(path+'?per_page=100', '--paginate', '--slurp') for item in page]
+          pr = api(f'pulls/{n}')
+          if pr['state'] != 'open' or pr['draft'] or pr['changed_files'] > 3000:
+              quit()
+          if ((pr['head']['repo'] or {}).get('full_name') == repo
+                  and pr['head']['ref'] == 'automation/tolgee-develop'):
+              quit()
+          files = pages(f'pulls/{n}/files')
+          def target(path):
+              return path != 'locales/en.json' and re.fullmatch(r'locales/[a-z]{2,3}(?:-[a-zA-Z0-9]+)*\.json', path)
+          if not files or len(files) != pr['changed_files'] or not all(
+                  target(f['filename']) and target(f.get('previous_filename', f['filename'])) for f in files):
+              quit()
+          marker = '<!-- nexus-translation-guide -->'
+          path = f'issues/{n}/comments'
+          if any(c['user']['login'] == 'github-actions[bot]' and marker in (c['body'] or '') for c in pages(path)):
+              quit()
+          if api(f'pulls/{n}')['head']['sha'] == pr['head']['sha']:
+              api(path, '-f', 'body=' + marker + '\nThanks for helping translate Nexus! We use '
+                  '[Tolgee](https://app.tolgee.io/projects/36162) to preserve existing translations and suggestions. '
+                  'Please submit translations there instead of maintaining a fork. We sync them to develop '
+                  'rather than merging translation-only PRs directly. If you already submitted these, '
+                  'please let us know so we can credit your work.')
+          PY

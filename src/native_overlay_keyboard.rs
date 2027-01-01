@@ -1,4 +1,4 @@
-//! Translate only compositor-delivered keys for the focused overlay composer.
+//! Translate keys delivered to the Guide using the compositor's XKB map.
 use slint::{platform::Key, SharedString};
 use std::{ffi::CString, ptr};
 use xkb::{xkb_compose_status as Compose, xkb_state_component};
@@ -83,7 +83,7 @@ impl Keyboard {
         (!state.is_null()).then_some((lib, state))
     }
     pub(super) fn modifiers(&self, down: u32, latched: u32, locked: u32, group: u32) {
-        // SAFETY: live owned state; masks and effective group come from the compositor.
+        // SAFETY: live owned state; masks and group come from the seat or XWayland.
         unsafe {
             (self.lib.xkb_state_update_mask)(self.state, down, latched, locked, 0, 0, group);
         }

@@ -424,9 +424,14 @@ impl Controller {
                             let total = score(&row["totalGamerscore"]);
                             Some(match (current, total) {
                                 (Some(current), Some(total)) if total >= current => {
-                                    format!("{name} · {current}/{total} G")
+                                    lang.t_values("social.history_progress", &[
+                                        ("game", &name), ("count", &current.to_string()),
+                                        ("total", &total.to_string()),
+                                    ])
                                 }
-                                (Some(current), _) => format!("{name} · {current} G"),
+                                (Some(current), _) => lang.t_values("social.history_score", &[
+                                    ("game", &name), ("count", &current.to_string()),
+                                ]),
                                 _ => name,
                             })
                         })

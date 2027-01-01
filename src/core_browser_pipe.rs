@@ -17,6 +17,20 @@ const LIMIT: usize = 2 * 1024 * 1024;
 
 fn fault() -> io::Error { io::Error::other("The private browser channel failed") }
 
+// Without its desktop session type Brave can try an unavailable XWayland
+// DISPLAY and exit before answering CDP. Do not force an Ozone backend.
+fn brave_wayland(browser: &crate::core_login_browser::Launch, display: &[(&str, &str)]) -> bool {
+    use crate::core_login_browser::Launch;
+    let brave = match browser {
+        Launch::Native { id, .. } => *id == "brave",
+        Launch::Snap(app) => app.package == "brave",
+        Launch::Flatpak(app) => app.app == "com.brave.Browser",
+    };
+    brave && display.contains(&("XDG_SESSION_TYPE", "wayland")) && display.iter().any(|&(key, value)| {
+        key == "WAYLAND_DISPLAY" && !value.is_empty() && value.len() <= 4096
+    })
+}
+
 fn receive(reader: &mut BufReader<UnixStream>, message: &mut Vec<u8>, deadline: Instant) -> io::Result<Value> {
     let idle = || io::Error::from(io::ErrorKind::TimedOut);
     loop {
@@ -79,6 +93,7 @@ impl ChromiumPipe {
         let (input, output) = (safe_source(&input)?, safe_source(&output)?);
         let profile = format!("--user-data-dir={}", scratch.join("profile").to_str().ok_or_else(fault)?);
         use crate::core_login_browser::Launch;
+        let wayland = brave_wayland(browser, display);
         let mut command = match browser {
             Launch::Snap(_) if browser.is_firefox()=>return Err(fault()),
             Launch::Snap(app)=>{
@@ -97,6 +112,7 @@ impl ChromiumPipe {
                     ("XDG_CACHE_HOME",scratch.join("cache")),("XDG_DATA_HOME",scratch.join("data")),("XDG_STATE_HOME",scratch.join("state"))] {
                     c.arg(format!("--env={key}={}",value.display()));
                 }
+                if wayland { c.arg("--env=XDG_SESSION_TYPE=wayland"); }
                 // Flatpak run preserves stdin/stdout, not arbitrary fd3/fd4.
                 // Constant script, executable and all flags are separate argv.
                 c.args(["--command=sh",&app.app,"-c","exec \"$@\" 3<&0 4>&1 </dev/null >/dev/null","nexus-signin",&app.command]);c
@@ -124,6 +140,7 @@ impl ChromiumPipe {
                 command.env(key, value);
             }
         }
+        if wayland { command.env("XDG_SESSION_TYPE", "wayland"); }
         if matches!(browser,Launch::Flatpak(_)|Launch::Snap(_)) {
             for name in ["profile","config","cache","data","state","tmp"] {std::fs::create_dir(scratch.join(name))?;}
             // Only the launcher needs installed-app metadata from the real XDG
@@ -243,6 +260,28 @@ impl BrowserPipe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brave_preserves_only_an_explicit_wayland_session() {
+        use crate::core_login_browser::{Launch, test_snap};
+        let native = |id| Launch::Native { id, path: "/unused".into() };
+        let flatpak = Launch::Flatpak(crate::core_browser_flatpak::Flatpak {
+            binary: "/usr/bin/flatpak".into(), installation: "user".into(), app: "com.brave.Browser".into(),
+            arch: "x86_64".into(), branch: "stable".into(), command: "brave".into(),
+        });
+        let session = ("XDG_SESSION_TYPE", "wayland");
+        let socket = ("WAYLAND_DISPLAY", "wayland-0");
+        let desktop = [session, socket, ("DISPLAY", ":77")];
+        for browser in [native("brave"), test_snap("snap:brave"), flatpak] {
+            assert!(brave_wayland(&browser, &desktop));
+            assert!(!brave_wayland(&browser, &[socket]));
+            assert!(!brave_wayland(&browser, &[session, ("WAYLAND_DISPLAY", "")]));
+            assert!(!brave_wayland(&browser, &[("XDG_SESSION_TYPE", "x11"), socket]));
+        }
+        for browser in [native("brave-origin"), native("firefox"), test_snap("snap:chromium")] {
+            assert!(!brave_wayland(&browser, &desktop));
+        }
+    }
 
     #[test]
     fn reads_split_nul_frames_and_rejects_truncated_data() {

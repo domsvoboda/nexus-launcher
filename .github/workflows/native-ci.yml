@@ -11,6 +11,10 @@ on:
         description: Exact reviewed main commit (40 lowercase hex digits)
         required: true
         type: string
+      tolgee_review:
+        description: Reviewed Tolgee plan digest for this exact main commit
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -37,7 +41,8 @@ jobs:
           bash -n build-appimage.sh
           bash -n packaging/make-appimage.sh
           python3 -m unittest discover -s packaging -p 'test_*.py'
-          python3 -IB -m unittest discover -s scripts -p test_tolgee_compare.py
+          python3 -IB -m unittest discover -s scripts -p 'test_tolgee_*.py'
+          python3 -IB scripts/tolgee_sync.py check "$GITHUB_SHA"
       # Check AppImage compilation and run source-mode tests in the pinned builder.
       - name: Full source ${{ github.ref }} ${{ github.base_ref }} ${{ github.sha }}
         if: steps.mode.outputs.mode == 'full'
@@ -107,6 +112,10 @@ jobs:
             printf 'Source commit: `%s`\n\n' "$EXPECTED_COMMIT"
             printf 'Source checks: %s/%s/actions/runs/%s\n\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$id"
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Require a fresh reviewed translation export before building
+        env:
+          REVIEW_SHA256: ${{ inputs.tolgee_review }}
+        run: python3 -IB scripts/tolgee_sync.py release "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
       - name: Build and verify the AppImage without publishing
         run: |
           set -euo pipefail

@@ -1,4 +1,4 @@
-import { PadScrollHook, PadScrollLayer } from "../primitives.slint";
+import { PadScrollHook, PadScrollLayer, TouchTapArea } from "../primitives.slint";
 import { KeyboardTextInput } from "../primitives.slint";
 import { CheckField } from "../primitives.slint";
 // Shared overlay layers (ui-inventory S-12): context/manage menu, modal dialog
@@ -150,10 +150,10 @@ component SymbolMessage inherits Rectangle {
                 height: max(48px, root.subject == "" ? title-text.height : game-text.y + game-text.height);
                 Rectangle {
                     x: 0px; y: root.symbol == "vc" ? 4px : 0px; width: 48px; height: 48px; border-radius: 16px;
-                    background: root.warning ? #463923 : #304337; border-width: 1px;
-                    border-color: root.warning ? #e3bd6933 : #b0f3ae29;
+                    background: root.warning ? #463923 : Tokens.surface; border-width: 1px;
+                    border-color: root.warning ? #e3bd6933 : Tokens.line;
                     Image {
-                        width: parent.width * 0.57; height: self.width; colorize: root.warning ? Tokens.amber : #c1e8ae;
+                        width: parent.width * 0.57; height: self.width; colorize: root.warning ? Tokens.amber : Tokens.green;
                         source: root.warning ? @image-url("../../assets/icons/circle-alert.svg")
                             : root.symbol == "account" ? @image-url("../../assets/icons/circle-user-round.svg")
                             : root.symbol == "update" ? @image-url("../../assets/icons/refresh-cw.svg")
@@ -172,13 +172,13 @@ component SymbolMessage inherits Rectangle {
                 }
                 game-text := Text {
                     x: title-text.x; width: title-text.width; y: title-text.height; height: max(23px, self.preferred-height);
-                    text: root.subject; color: #c1e8ae; font-size: 15px; font-weight: 600;
+                    text: root.subject; color: Tokens.dialog-copy; font-size: 15px; font-weight: 600;
                     vertical-alignment: center; wrap: word-wrap; accessible-role: text;
                 }
             }
             message := Text {
                 x: 0px; width: parent.width; y: header.height + (root.symbol == "vc" ? 18px : 14px); height: self.preferred-height;
-                text: root.detail; color: #d3dad7; font-size: 16px; wrap: word-wrap; accessible-role: text;
+                text: root.detail; color: Tokens.dialog-copy; font-size: 16px; wrap: word-wrap; accessible-role: text;
             }
         }
     }
@@ -194,9 +194,9 @@ export component DialogShell inherits Rectangle {
     private property <bool> checklist: update-review || update-rows.length > 0;
     // Only component results/restarts use a scrollable update report.
     private property <bool> update-report: symbol == "update" && scroll-detail;
-    private property <color> update-surface: #101715;
-    private property <color> update-note: #bfcdc6;
-    private property <color> update-accent: #b6e6a5;
+    private property <color> update-surface: Tokens.background;
+    private property <color> update-note: Tokens.dialog-copy;
+    private property <color> update-accent: Tokens.green;
     private property <bool> split-danger: symbol-layout && show-danger && show-confirm && root.width < 700px;
     in property <string> title;
     in property <string> detail;
@@ -222,6 +222,7 @@ export component DialogShell inherits Rectangle {
     in property <bool> delete-checked;
     callback delete-toggled(bool);
     in property <bool> show-cancel: true;
+    in property <bool> guard-touch-dismiss;
     in property <bool> show-confirm: true;
     in property <bool> show-danger: false;
     in property <bool> confirm-enabled: true;
@@ -240,12 +241,13 @@ export component DialogShell inherits Rectangle {
     callback field-edited(string);
 
     // The backdrop is behind the dialog, never above its buttons.
-    background: root.symbol-layout ? #030707a8 : #000000b3;
-    backdrop-hit := TouchArea {
+    background: Tokens.backdrop;
+    backdrop-hit := TouchTapArea {
+        guard-touch-swipe: root.guard-touch-dismiss;
         x: 0px; y: 0px;
         width: parent.width; height: parent.height;
         enabled: root.show-cancel && !root.busy;
-        clicked => { root.cancelled(); }
+        tapped => { root.cancelled(); }
     }
     dialog := Rectangle {
         width: root.symbol-layout ? min(root.width - 32px, root.show-danger || root.update-review || root.scroll-detail ? 660px : root.checklist ? 520px : 538px)
@@ -254,9 +256,9 @@ export component DialogShell inherits Rectangle {
             : dialog-body.preferred-height + root.vertical-padding);
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
-        background: root.steam ? #1b2221 : root.symbol-layout ? #1c2322 : root.editable-detail ? #191b1e : Tokens.dialog-background;
+        background: Tokens.dialog-background;
         border-width: 1px;
-        border-color: root.symbol-layout ? #ffffff2b : root.steam || root.editable-detail ? #ffffff29 : Tokens.dialog-border;
+        border-color: Tokens.dialog-border;
         border-radius: root.symbol-layout || root.steam ? 20px : root.editable-detail ? 22px : 6px;
         clip: true;
         TouchArea { }
@@ -270,8 +272,8 @@ export component DialogShell inherits Rectangle {
                 spacing: 14px;
                 if root.steam: Rectangle {
                     width: 42px; height: 42px; border-radius: 14px;
-                    background: #304337; border-color: #b0f3ae29; border-width: 1px;
-                    Image { width: 22px; height: 22px; source: @image-url("../../assets/icons/external-link.svg"); colorize: #c1e8ae; }
+                    background: Tokens.surface; border-color: Tokens.line; border-width: 1px;
+                    Image { width: 22px; height: 22px; source: @image-url("../../assets/icons/external-link.svg"); colorize: Tokens.green; }
                 }
                 Text { text: root.title; color: Tokens.text; font-size: 21px; font-weight: 650; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
             }
@@ -282,7 +284,7 @@ export component DialogShell inherits Rectangle {
             }
             if !root.update-review && root.update-rows.length > 0: Text { text: root.update-summary; color: Tokens.text; font-size: 14px; font-weight: 650; wrap: word-wrap; accessible-role: text; }
             if !root.update-review && root.update-rows.length > 0: ProgressBar {
-                background: root.update-surface; fill-color: #93ce83;
+                background: root.update-surface; fill-color: Tokens.green;
                 value: root.update-completion; indeterminate: root.update-indeterminate;
             }
             if root.update-review || root.update-rows.length > 0: Rectangle {
@@ -336,16 +338,16 @@ export component DialogShell inherits Rectangle {
                             if root.update-rows.length > 0: Rectangle { x: 12px; y: 0px; width: parent.width - 24px; height: 1px; background: #ffffff24; }
                             review-note := Text {
                                 x: 12px; y: 12px; width: parent.width - 24px; height: self.preferred-height;
-                                text: root.detail; color: #d3dad7; font-size: 13px; wrap: word-wrap; accessible-role: text;
+                                text: root.detail; color: Tokens.dialog-copy; font-size: 13px; wrap: word-wrap; accessible-role: text;
                             }
                         }
                     }
                 }
             }
-            if (!root.symbol-layout || root.checklist) && !root.update-review && !root.scroll-detail && root.detail != "": Text { text: root.detail; color: root.checklist ? root.update-note : root.steam ? #d5dad7 : Tokens.muted; font-size: root.checklist ? 13px : root.steam ? 15px : 12px; wrap: word-wrap; accessible-role: text; }
-            if root.steam: ProgressBar { indeterminate: true; }
+            if (!root.symbol-layout || root.checklist) && !root.update-review && !root.scroll-detail && root.detail != "": Text { text: root.detail; color: Tokens.dialog-copy; font-size: root.checklist ? 13px : root.steam ? 15px : 12px; wrap: word-wrap; accessible-role: text; }
+            if root.steam: ProgressBar { indeterminate: true; fill-color: Tokens.green; }
             if root.editable-detail: Text {
-                text: root.editor-note; color: #d5d6da; font-size: 14px; wrap: word-wrap;
+                text: root.editor-note; color: Tokens.dialog-copy; font-size: 14px; wrap: word-wrap;
                 height: self.preferred-height; accessible-role: text;
             }
             if root.editable-detail: Rectangle {
@@ -383,7 +385,7 @@ export component DialogShell inherits Rectangle {
                     width: detail-view.visible-width - (self.x > 0px ? 28px : 8px);
                     height: self.preferred-height;
                     text: root.detail; read-only: true; single-line: false;
-                    color: root.symbol-layout ? #d3dad7 : Tokens.muted;
+                    color: Tokens.dialog-copy;
                     font-family: root.log-style ? Tokens.mono-family : Tokens.font-family;
                     font-size: root.symbol-layout ? 15px : root.log-style ? 11px : 12px;
                     wrap: word-wrap;
@@ -393,7 +395,7 @@ export component DialogShell inherits Rectangle {
             if root.save-import-path != "": Text { text: root.save-import-destination; color: Tokens.text; font-size: 12px; font-weight: 650; }
             if root.save-import-path != "": Rectangle {
                 height: save-path.preferred-height + 22px;
-                background: #212829; border-width: 1px; border-color: #394348; border-radius: 6px;
+                background: Tokens.surface; border-width: 1px; border-color: Tokens.line; border-radius: 6px;
                 save-path := Text {
                     x: 12px; y: 11px; width: parent.width - 24px;
                     text: root.save-import-path; color: Tokens.text; font-family: Tokens.mono-family;
@@ -436,15 +438,18 @@ export component DialogShell inherits Rectangle {
             actions := HorizontalLayout {
                 spacing: root.symbol-layout ? 14px : 8px;
                 alignment: end;
-                if root.folder-label != "": SecondaryButton { label: root.folder-label; enabled: root.folder-enabled; focus-id: 8815; clicked => { root.folder-opened(); } }
+                if root.folder-label != "": SecondaryButton { dialog-colors: true; label: root.folder-label; enabled: root.folder-enabled; focus-id: 8815; clicked => { root.folder-opened(); } }
                 // An invisible child still reserves layout width. Instantiate
                 // only buttons that belong to this dialog's action row.
                 if root.show-cancel: SecondaryButton {
+                    dialog-colors: true;
+                    guard-touch-swipe: root.guard-touch-dismiss;
                     button-width-floor: root.vc ? 106px : 0px; control-height: root.symbol-layout ? 40px : Tokens.control-height;
                     label: root.cancel-label; enabled: !root.busy; focus-id: root.cancel-id; clicked => { root.cancelled(); }
                 }
                 if root.show-danger && !root.split-danger: SecondaryButton { label: root.danger-label; danger: true; dark: root.symbol-layout; control-height: root.symbol-layout ? 40px : Tokens.control-height; enabled: !root.busy; focus-id: root.danger-id; clicked => { root.danger(); } }
                 if root.show-confirm && !root.confirm-danger: PrimaryButton {
+                    dialog-colors: true;
                     button-width-floor: root.vc ? 124px : 0px; control-height: root.symbol-layout ? 40px : Tokens.control-height;
                     has-icon: root.vc; icon: @image-url("../../assets/icons/download.svg");
                     label: root.confirm-label; enabled: root.confirm-enabled; busy: root.busy; guard-touch-swipe: true; focus-id: root.confirm-id; clicked => { root.confirmed(); }
@@ -469,7 +474,7 @@ export component SelectPicker inherits Rectangle {
     callback cancelled;
     callback picked(string);
 
-    background: root.steam ? #000000aa : transparent;
+    background: root.steam ? Tokens.backdrop : transparent;
     TouchArea { clicked => { root.cancelled(); } scroll-event(event) => { accept } }
     keys := FocusScope {
         width: 0px; height: 0px;
@@ -514,9 +519,9 @@ export component SelectPicker inherits Rectangle {
         height: min(610px, min(root.height - 48px, 148px + root.options.length * 52px));
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
-        background: #1b2221;
+        background: Tokens.dialog-background;
         border-width: 1px;
-        border-color: #ffffff29;
+        border-color: Tokens.dialog-border;
         border-radius: 20px;
         clip: true;
         TouchArea { }
@@ -549,9 +554,9 @@ export component SelectPicker inherits Rectangle {
                     }
                     height: 44px;
                     border-radius: 22px;
-                    background: row-hit.has-hover ? Tokens.dark-hover : Tokens.dark-control;
+                    background: row-hit.has-hover ? Tokens.surface-hover : Tokens.background;
                     border-width: option.enabled ? 1px : 0px;
-                    border-color: Tokens.dark-border;
+                    border-color: Tokens.line;
                     Text { x: 18px; width: parent.width - self.x * 2; height: parent.height; text: option.label; color: option.enabled ? Tokens.text : Tokens.muted; font-size: 14px; vertical-alignment: center; overflow: elide; }
                     if option.enabled: Ring { id: option.focus-id; radius: row.border-radius; inset: true; active: row.active-row; }
                     row-hit := TouchArea { enabled: option.enabled; clicked => { Focus.request(option.focus-id, Kind.MenuItem); root.picked(option.key); } }
@@ -559,6 +564,7 @@ export component SelectPicker inherits Rectangle {
             }
         }
         cancel := SecondaryButton {
+            dialog-colors: true;
             x: parent.width - self.width - 24px; y: parent.height - self.height - 18px;
             label: root.cancel-label; focus-id: root.cancel-id; clicked => { root.cancelled(); }
             focus-highlight: root.active-id == root.cancel-id;

@@ -73,6 +73,11 @@ fn catalogs() -> &'static Catalogs {
         let mut exact = BTreeMap::new();
         let mut templates = Vec::new();
         for (key, text) in &english {
+            // These are view templates, not evidence that an arbitrary game
+            // name or an opaque error ending in " G" is a launcher message.
+            if matches!(key.as_str(), "social.history_score" | "social.history_progress" | "social.online_count") {
+                continue;
+            }
             if text.contains("{{") {
                 let mut names = Vec::new();
                 let mut built = String::new();
@@ -119,6 +124,16 @@ fn catalogs() -> &'static Catalogs {
             ("The desktop display is unavailable", "message.the_desktop_display_is_unavailable_43bcfa9bd3"),
             ("The launcher profile changed", "message.the_launcher_profile_changed_dd231ad6e2"),
             ("Desktop HOME is unavailable", "message.desktop_home_is_unavailable_44d8f66ef2"),
+            ("Choose an Xbox player.", "message.choose_an_xbox_player_ba1487661a"),
+            ("Choose an installed sign-in browser", "native.choose_an_installed_sign_in_browser_0e542132ad"),
+            ("Game launch cancelled", "message.game_launch_cancelled_70060e8a96"),
+            ("Invalid active Xbox Party response", "social.party_error_e2de1d6fc9"),
+            ("Invalid imported-content task", "downloads.invalid_imported_content_task_c5620cd5b3"),
+            ("Invalid game language.", "message.invalid_game_language_ee8fff8a25"),
+            ("Invalid game manifest root.", "downloads.invalid_game_manifest_root_be1e738a49"),
+            ("No game is running.", "message.no_game_is_running_300734b8b7"),
+            ("The backend returned an unsupported offline-permission status", "message.the_backend_returned_an_unsupported_offline_permission_cff660c"),
+            ("The game dependency manifest is invalid.", "message.the_game_dependency_manifest_is_invalid_c3ac0d88db"),
         ] {
             exact.entry(alias.into()).or_insert_with(|| key.into());
         }
@@ -238,7 +253,15 @@ pub fn t(language: &str, key: &str, values: &[(&str, &str)]) -> String {
     let text = catalogs
         .by_language
         .get(language)
-        .and_then(|map| map.get(key))
+        .and_then(|map| map.get(key).or_else(|| match key {
+            // Keep translations that exist only under an older equivalent key.
+            "offline.refresh" => map.get("ui.refresh_0e91610"),
+            "social.try_again_d8b839" => map.get("ui.try_again_d8b839"),
+            "social.party_you" => map.get("ui.you_08b0419"),
+            "ui.cancel_19766ed" => map.get("settings.guide_cancel_recording"),
+            "runtime.families_current" => map.get("runtime.cachyos_current"),
+            _ => None,
+        }))
         .or_else(|| catalogs.by_language.get("en").and_then(|map| map.get(key)))
         .cloned()
         .unwrap_or_else(|| key.to_string());
@@ -375,6 +398,16 @@ impl Lang {
         date.format(pattern).to_string()
     }
 
+    pub(crate) fn history_timestamp(&self, raw: &str) -> Option<String> {
+        let last = chrono::DateTime::parse_from_rfc3339(raw).ok()?;
+        let pattern = match self.language.split('-').next() {
+            Some("en") => "%-d %b %Y, %H:%M",
+            Some("cs" | "sk" | "de") => "%-d. %-m. %Y, %H:%M",
+            _ => "%-d/%-m/%Y, %H:%M",
+        };
+        Some(last.with_timezone(&chrono::Local).format(pattern).to_string())
+    }
+
     /// Conversation timestamps represent an instant, unlike a release date.
     pub(crate) fn chat_timestamp(&self, raw: &str, today: chrono::NaiveDate) -> String {
         use chrono::Datelike;
@@ -418,6 +451,22 @@ impl Lang {
         )
     }
 
+    /// Temporary bridge until the full Friends summary has been translated.
+    /// Never reuse a legacy label that also means offline in this catalog.
+    pub(crate) fn online_count(&self, count: usize) -> String {
+        if let Some(map) = catalogs().by_language.get(&self.language) {
+            if !map.contains_key("social.online_count") {
+                if let Some(online) = map.get("ui.online_0d21bd5") {
+                    let label = online.to_lowercase();
+                    if map.get("ui.offline_a179478").is_none_or(|s| s.to_lowercase() != label) {
+                        return format!("{count} {label}");
+                    }
+                }
+            }
+        }
+        self.t_values("social.online_count", &[("count", &count.to_string())])
+    }
+
     /// Localize known download messages without treating an opaque error or
     /// filename as a generic suffix-only UI template.
     pub(crate) fn download_error(&self, value: &str) -> String {
@@ -441,6 +490,59 @@ impl Lang {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equivalent_ipc_spellings_share_existing_translations() {
+        for language in interface_languages() {
+            let lang = Lang::new(language);
+            assert_eq!(lang.download_error("Invalid imported-content task"),
+                       lang.download_error("Invalid imported content task"));
+            assert_eq!(lang.text("The private companion failed (exit code 128)."),
+                       lang.t_values("native.the_private_companion_failed_exit_code_8a96e08aa8", &[("arg1", "128")]));
+        }
+    }
+
+    #[test]
+    fn friends_summary_keeps_localized_counts_until_the_template_is_available() {
+        for (locale, previous) in [
+            ("es", "3 en línea"), ("fr", "3 en ligne"), ("zh-CN", "3 在线"),
+            ("zh-Hant", "3 線上"), ("ja", "3 online"), ("en", "3 online"),
+        ] {
+            let lang = Lang::new(locale);
+            let expected = if catalogs().by_language[locale].contains_key("social.online_count") {
+                lang.t_values("social.online_count", &[("count", "3")])
+            } else { previous.to_string() };
+            assert_eq!(lang.online_count(3), expected, "{locale}");
+        }
+        assert_eq!(Lang::new("xx-YY").online_count(3), "3 online");
+    }
+
+    #[test]
+    fn launcher_messages_and_overlay_templates_keep_their_context() {
+        let index = &catalogs().messages;
+        for value in [
+            "Ambiguous game language manifest.",
+            "Invalid game language manifest.",
+            "Unsupported game language manifest.",
+            "Game language manifest is too large.",
+            "Recently added order is unavailable. Choose Default order.",
+            "Choose a valid game library.",
+            "The game was forcibly stopped. Cloud upload completion could not be confirmed. Keep your local saves.",
+        ] {
+            assert!(index.exact.contains_key(value));
+            assert_eq!(message("xx-YY", value), value);
+        }
+        let busy = "all 32 request slots are in flight";
+        assert!(index.templates.iter().any(|(_, _, regex)| regex.is_match(busy)));
+        assert_eq!(message("xx-YY", busy), busy);
+        let lang = Lang::new("xx-YY");
+        assert_eq!(lang.t_values("social.online_count", &[("count", "3")]), "3 online");
+        let values = &[("game", "{{count}}"), ("count", "5"), ("total", "25")];
+        assert_eq!(lang.t_values("social.history_progress", values), "{{count}} · 5/25 G");
+        assert_eq!(lang.t_values("social.history_score", values), "{{count}} · 5 G");
+        assert!(lang.history_timestamp("invalid").is_none());
+        assert_ne!(Lang::new("cs").t("offline.refresh"), lang.t("offline.refresh"));
+    }
 
     #[test]
     fn download_errors_preserve_opaque_causes_and_actual_recovery_location() {

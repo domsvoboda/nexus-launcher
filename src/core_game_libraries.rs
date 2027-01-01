@@ -58,7 +58,7 @@ fn path(value: &Value) -> io::Result<PathBuf> {
 fn safe_external(p: &Path, profile: &Path) -> io::Result<()> {
     let code = crate::app_paths::application_root()?;
     let private = crate::app_paths::instance_data_directory()?;
-    if [code.as_path(), private.as_path(), profile]
+    if crate::app_paths::storage::reserved(p) || [code.as_path(), private.as_path(), profile]
         .iter()
         .any(|root| p.starts_with(root) || root.starts_with(p))
     {
@@ -508,6 +508,17 @@ pub(crate) fn upgrade_legacy(profile: &Path) -> io::Result<()> {
 }
 
 pub(crate) struct SetupFolder {path:PathBuf,external:Option<File>}
+impl SetupFolder {
+    pub(crate) fn recheck(&self, current: &Self) -> io::Result<()> {
+        if self.path == current.path {
+            if let (Some(a),Some(b))=(&self.external,&current.external) {
+                let (x,y)=(a.metadata()?,b.metadata()?);
+                if (x.dev(),x.ino(),mount_id(a)?)==(y.dev(),y.ino(),mount_id(b)?) {return Ok(());}
+            } else if self.external.is_none() && current.external.is_none() {return Ok(());}
+        }
+        Err(invalid("The selected game folder changed"))
+    }
+}
 pub(crate) fn check_setup_folder(profile:&Path,raw:&str,owner:u32)->io::Result<SetupFolder> {
     let path=path(&json!(raw))?;
     let external=if path==profile.join("Games") {None} else {

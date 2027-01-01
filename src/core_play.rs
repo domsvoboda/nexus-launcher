@@ -453,7 +453,8 @@ impl Session {
             ));
         }
         if override_runtime.is_some()
-            && crate::game_tools::Options::parse(&game["launchTools"])?.nondefault()
+            && (game["xboxControllerCompatibility"] == true
+                || crate::game_tools::Options::parse(&game["launchTools"])?.nondefault())
         {
             return Err(invalid(
                 "The isolated runner does not accept per-game launch tools.",
@@ -533,6 +534,7 @@ impl Session {
         let mut transfer_possible=!offline && override_runtime.is_none();
         let mut imported_content=None;
         let mut native_content=None;
+        let mut extended_content = false;
         // Resolved once from the preference and the captured runtime. The
         // account service is independent of the runtime's save provider mode.
         let mut cloud_saves_disabled = false;
@@ -577,6 +579,7 @@ impl Session {
             // Fail before any prefix preparation: an unavailable disable must
             // never change the prefix or start a half-configured session.
             cloud_saves_disabled = cloud_save_policy(game, &context.runtime)?;
+            extended_content = context.runtime.supports_content_roots_v2();
             transfer_paths.extend([path.clone(),context.paths.compatibility.clone(),context.paths.legacy_wine.clone(),root.clone()]);
             if let Some(transfer)=download.as_ref() {
                 if title_prefix.is_some() {
@@ -585,13 +588,12 @@ impl Session {
                 if game["origin"]=="import" {
                     // Capture once. If optional discovery failed (or found
                     // nothing), Play will not consume the DLC location.
-                    let content=crate::core_legacy_content::roots(game);
+                    let content=crate::core_legacy_content::plan(game, extended_content);
                     transfer_paths.extend(content.as_ref().ok().and_then(|content|content.protected_bucket.clone()));
                     imported_content=Some(content);
                 } else {
-                    let (roots,paths,products)=crate::core_install_state::content_launch(profile,&lease,owner,id)?;
-                    transfer_paths.extend(paths);
-                    native_content=Some((roots,products));
+                    native_content=Some(native_launch_content(profile, &lease, owner, id, extended_content,
+                        &mut transfer_paths, &mut language_warnings)?);
                 }
                 transfer.check_paths(&transfer_paths.iter().map(PathBuf::as_path).collect::<Vec<_>>())?;
             }
@@ -631,8 +633,9 @@ impl Session {
             let overlay = steam
                 .as_ref()
                 .is_some_and(|s| !s.overlay_libraries(&home).is_empty());
-            let mut tools = crate::game_tools::Options::parse(&game["launchTools"])?
-                .capture_with_controller_defaults(&path, overlay, settings)?;
+            let mut options = crate::game_tools::Options::parse(&game["launchTools"])?;
+            language_warnings.extend(options.apply_xbox_compatibility(game, || context.runtime.supports_xinput_steam_xbox()));
+            let mut tools = options.capture_with_controller_defaults(&path, overlay, settings)?;
             battleye_notice = crate::core_battleye::configure(
                 &mut tools, &path, executable, owner,
                 crate::core_battleye::Install {
@@ -810,38 +813,40 @@ impl Session {
         // Content roots describe validated files. Product hints also include
         // catalog-related license-only DLC, which has no directory to enumerate.
         // Neither the files nor public metadata grant a license.
-        let mut related_products = Vec::new();
-        if game["origin"] == "import" {
-            match imported_content.unwrap_or_else(||crate::core_legacy_content::roots(game)) {
-                Ok(content)=>{
-                    transfer_paths.extend(content.protected_bucket);
-                    if !content.paths.is_empty(){command.env("XODUS_CONTENT_ROOTS",content.paths.join(";"));}
-                    related_products = content.products;
-                },
+        let (roots, mut related_products) = if game["origin"] == "import" {
+            match imported_content.unwrap_or_else(||crate::core_legacy_content::plan(game, extended_content)) {
+                Ok(content)=>content.launch(&mut transfer_paths, &mut language_warnings),
                 Err(_)=>{
                     transfer_possible=false;
                     language_warnings.push("Original managed DLC discovery is unavailable. The base game can continue, but some installed content may not appear.");
+                    (Vec::new(),Vec::new())
                 },
             }
         } else {
-            let content = match native_content {
+            match native_content {
                 Some(content)=>content,
-                None=>{
-                    let (roots,paths,products)=crate::core_install_state::content_launch(profile,&lease,owner,id)?;
-                    transfer_paths.extend(paths);
-                    (roots,products)
-                },
-            };
-            if !content.0.is_empty() {
-                command.env("XODUS_CONTENT_ROOTS", content.0.join(";"));
+                None=>native_launch_content(profile, &lease, owner, id, extended_content, &mut transfer_paths, &mut language_warnings)?,
             }
-            related_products = content.1;
+        };
+        if !roots.is_empty() {
+            let value = roots.join(";");
+            // Legacy helpers truncate at 64 or decline long UTF-8 lists. The
+            // SDK can still mount via licensed private copies; never truncate
+            // the game's roots just because projection is optional.
+            if (roots.len() > 64 || value.len() > 32768) && !extended_projection(&backend) {
+                language_warnings.push("This backend may need extra disk space for private copies of add-ons.");
+            }
+            command.env("XODUS_CONTENT_ROOTS", value);
         }
-        if !offline && related_products.len() < 128 {
+        command.env("NEXUS_STORE_MARKET", &market);
+        if !offline {
             if let Some(base) = game["storeId"].as_str() {
-                for id in crate::core_content_catalog::launch_license_hints(base, &market) {
-                    if related_products.len() >= 128 { break; }
-                    if !related_products.contains(&id) { related_products.push(id); }
+                let account = auth["username"].as_str().unwrap_or_default();
+                let hints = crate::core_content_catalog::launch_license_hints(profile, account, base, &market, cancel);
+                if !hints.is_empty() {
+                    let metadata = crate::core::directory(&path).and_then(|dir|
+                        crate::core_content_files::base_metadata(&dir, owner, base)).ok();
+                    merge_license_hints(&mut related_products, hints, metadata.as_ref());
                 }
             }
         }
@@ -1351,6 +1356,52 @@ impl Drop for Session {
         }
         if let Some(job) = self.exit_probe.take() { job.drain(); }
     }
+}
+
+fn extended_projection(backend: &File) -> bool {
+    let mut probe = Command::new(crate::core::beneath(backend));
+    probe.env_clear().current_dir("/").arg("--dlc-view-capability")
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    crate::core_account::read_bounded(&mut probe, 128, std::time::Duration::from_secs(2))
+        .is_ok_and(|bytes| bytes == b"xpackage-content-roots-v2\n")
+}
+
+pub(crate) fn native_launch_content(profile: &Path, lease: &File, owner: u32, id: &str, extended: bool,
+    protected: &mut Vec<PathBuf>, warnings: &mut Vec<&'static str>) -> io::Result<(Vec<String>, Vec<String>)> {
+    Ok(crate::core_install_state::content_plan(profile, lease, owner, id, extended)?.launch(protected, warnings))
+}
+
+// XGR atomically merges 256 unique manifest + hint IDs, independently of
+// physical root count. Reserve 128 manifest slots if metadata is unavailable.
+fn merge_license_hints(products: &mut Vec<String>, hints: Vec<String>, metadata: Option<&Value>) {
+    let declared = metadata.and_then(|m| m["related"].as_array());
+    let mut seen = declared.into_iter().flatten().filter_map(Value::as_str)
+        .map(str::to_owned).collect::<std::collections::BTreeSet<_>>();
+    let limit = if declared.is_some() { 256 } else { 128 };
+    let mut installed = std::collections::BTreeSet::new();
+    products.retain(|id| installed.insert(id.clone()));
+    seen.extend(installed);
+    for id in hints {
+        if seen.len() >= limit { break; }
+        if seen.insert(id.clone()) { products.push(id); }
+    }
+}
+
+#[test]
+fn content_hints_use_the_manifest_budget_not_the_root_count() {
+    let installed = (0..128).map(|i| format!("D{i:011}")).collect::<Vec<_>>();
+    let hints = (0..129).map(|i| format!("H{i:011}")).collect::<Vec<_>>();
+    let mut products = installed.clone();
+    merge_license_hints(&mut products, hints.clone(), Some(&json!({"related":[]})));
+    assert_eq!(products.len(), 256);
+    assert_eq!(&products[128..], &hints[..128]);
+    let mut products = installed.clone();
+    merge_license_hints(&mut products, hints.clone(), Some(&json!({"related":installed})));
+    assert_eq!(&products[..128], &installed);
+    assert_eq!(&products[128..], &hints[..128]);
+    let mut products = installed.clone();
+    merge_license_hints(&mut products, hints, None);
+    assert_eq!(products, installed);
 }
 
 pub(crate) fn game_path<'a>(profile: &Path, game: &'a Value) -> io::Result<(&'a str, PathBuf)> {

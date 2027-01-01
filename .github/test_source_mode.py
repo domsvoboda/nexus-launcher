@@ -1,6 +1,7 @@
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
+from urllib.error import HTTPError, URLError
 
 import source_mode
 
@@ -24,13 +25,17 @@ class SourceMode(unittest.TestCase):
         self.job = dict(ok, name='source', head_sha=self.head, run_id=12, run_attempt=2, steps=[self.step])
         self.tested = dict(sha=self.merge, tree=dict(sha=self.tree),
                            parents=[dict(sha=self.base), dict(sha=self.head)])
+        self.responses = [[self.pr], dict(total_count=1, workflow_runs=[self.run]), dict(jobs=[self.job]), self.tested]
+        sleeper = patch.object(source_mode.time, 'sleep')
+        self.sleep = sleeper.start()
+        self.addCleanup(sleeper.stop)
 
-    def push(self):
+    def push(self, responses=None):
         raw = f'tree {self.tree}\nparent {self.base}\nparent {self.head}\n\nmessage'.encode()
-        responses = iter([[self.pr], dict(total_count=1, workflow_runs=[self.run]), dict(jobs=[self.job]), self.tested])
+        self.request = Mock(side_effect=self.responses if responses is None else responses)
         with patch.object(source_mode.Path, 'read_bytes', return_value=json.dumps({'before': self.base}).encode()), \
              patch.object(source_mode.subprocess, 'check_output', return_value=raw), patch('builtins.print'):
-            return source_mode.select(self.env, lambda path: next(responses))
+            return source_mode.select(self.env, self.request)
 
     def test_only_development_pr_is_fast(self):
         for base, expected in [('develop', 'source-only'), ('main', 'full'), ('other', 'full')]:
@@ -41,6 +46,36 @@ class SourceMode(unittest.TestCase):
         mode, note = self.push()
         self.assertEqual(mode, 'source-only')
         self.assertIn('https://github.com/example/project/actions/runs/12/attempts/2', note)
+        self.sleep.assert_not_called()
+
+    def test_only_a_proven_different_tree_recompiles_after_merge(self):
+        self.tested['tree']['sha'] = 'f' * 40
+        self.assertEqual(self.push()[0], 'full')
+        self.tested['parents'].reverse()
+        with self.assertRaisesRegex(SystemExit, 'without compilation'):
+            self.push()
+
+    def test_transient_errors_retry_only_the_failed_request_then_reuse(self):
+        errors = [HTTPError('url', 503, 'unavailable', {}, None), URLError('temporary')]
+        mode, _ = self.push(self.responses[:2] + errors + self.responses[2:])
+        self.assertEqual(mode, 'source-only')
+        self.assertEqual(self.sleep.call_args_list, [call(2), call(4)])
+        jobs = call('example/project/actions/runs/12/attempts/2/jobs')
+        self.assertEqual(self.request.call_args_list[2:5], [jobs] * 3)
+        self.assertEqual(self.request.call_count, 6)
+
+    def test_exhausted_or_permanent_errors_stop_without_a_mode(self):
+        for code, headers, attempts in [(503, {}, 3), (429, {'Retry-After': '8'}, 3),
+                                        (429, {'Retry-After': '60'}, 1), (403, {}, 1), (404, {}, 1)]:
+            with self.subTest(code=code, headers=headers):
+                self.sleep.reset_mock()
+                error = HTTPError('url', code, 'unavailable', headers, None)
+                with self.assertRaisesRegex(SystemExit, f'tested merge failed .*HTTP {code}.*without compilation'):
+                    self.push(self.responses[:3] + [error] * 4)
+                self.assertEqual(self.request.call_count, 3 + attempts)
+                self.assertEqual(self.sleep.call_count, attempts - 1)
+                if attempts == 3 and code == 429:
+                    self.assertEqual(self.sleep.call_args_list, [call(8), call(8)])
 
     def test_unrelated_or_incomplete_evidence_is_not_reusable(self):
         for obj, key, wrong in [
@@ -49,13 +84,17 @@ class SourceMode(unittest.TestCase):
             (self.run, 'path', 'other'), (self.run, 'updated_at', '5'), (self.run, 'conclusion', 'failure'),
             (self.run, 'head_sha', self.base), (self.job, 'run_attempt', 1), (self.job, 'conclusion', 'skipped'),
             (self.step, 'conclusion', 'skipped'), (self.step, 'name', 'Source contracts'),
-            (self.job, 'steps', [self.step, self.step]), (self.tested['tree'], 'sha', self.head),
+            (self.job, 'steps', [self.step, self.step]), (self.tested['tree'], 'sha', 'malformed'),
+            (self.responses[1], 'total_count', 2), (self.responses[1], 'workflow_runs', []),
             (self.tested['parents'][0], 'sha', self.head), (self.tested, 'sha', self.final),
         ]:
             with self.subTest(key=key, wrong=wrong), patch.dict(obj, {key: wrong}):
-                self.assertEqual(self.push()[0], 'full')
+                with self.assertRaisesRegex(SystemExit, 'without compilation'):
+                    self.push()
+                self.sleep.assert_not_called()
 
-    def test_missing_ambiguous_or_unavailable_metadata_forces_full(self):
+    def test_missing_or_unreadable_event_stops_without_a_mode(self):
         for failure in [OSError(), ValueError(), KeyError()]:
             with patch.object(source_mode.Path, 'read_bytes', side_effect=failure), patch('builtins.print'):
-                self.assertEqual(source_mode.select(self.env)[0], 'full')
+                with self.assertRaisesRegex(SystemExit, 'without compilation'):
+                    source_mode.select(self.env)

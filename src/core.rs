@@ -1623,6 +1623,16 @@ pub fn serve(profile: &Path) -> Result<(), Box<dyn std::error::Error>> {
         }
         let shutdown_request=method==Some("shutdown");
         if shutdown_request {
+            // A storage switch must never turn into consent to stop a game,
+            // drain a transfer, cancel a mutation or leave an active party.
+            if request["requireIdle"] == true && (!queue_available || play.is_some() || install.is_some()
+                || diagnostic_save.is_some() || party.busy() || steam.busy() || paused_handoff.is_some() || backend_first.is_some()
+                || login.is_some() || launching.is_some() || game_updates.is_some() || components.applying()
+                || offline_designations.pending() || data["componentRestartRequired"] == true) {
+                send(json!({"v":wire::VERSION,"kind":"response","id":id,"ok":false,"error":{
+                    "code":"STORAGE_BUSY","message":"The launcher profile is busy","retryable":true}}))?;
+                continue;
+            }
             match shutdown_consent(main_request,args.map(Vec::as_slice),install.as_ref().map(|job|job.id.as_str())) {
                 Ok(())=>(),
                 Err(Some(active))=>{

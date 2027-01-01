@@ -5358,6 +5358,9 @@ fn compiled_home_shows_three_played_games_and_account_opens_expanded_profile() {
     ctrl.borrow_mut().apply_snapshot(&ui,&other);frame();assert!(!ui.get_home_has_featured());
     ctrl.borrow_mut().response(&ui,&history_wire,id,true,&reply,None);frame();assert!(!ui.get_home_has_featured());
     let account=ctrl.borrow().registry.rect(1001).unwrap();click((account.left+account.right)/2.,(account.top+account.bottom)/2.);frame();
+    assert!(ui.get_players_open() && !ui.get_expanded_profile());
+    let current=ctrl.borrow().registry.rect(18701).unwrap();click((current.left+current.right)/2.,(current.top+current.bottom)/2.);frame();
+    assert!(!ui.get_players_open());
     assert!(ui.get_expanded_profile());assert_eq!(ctrl.borrow().page,"home");assert_eq!(ui.get_social_tab(),"profile");
     let events=requests.try_iter().map(|raw|serde_json::from_slice::<serde_json::Value>(&raw[4..]).unwrap()).collect::<Vec<_>>();
     let read=|kind:&str| events.iter().find(|m|m["method"]=="xbox-social-people" && m["args"]==json!([kind,"me"])).unwrap()["id"].as_str().unwrap();
@@ -7202,6 +7205,103 @@ fn general_settings_have_a_scoped_backend_update_and_no_saved_data_import() {
 }
 
 #[test]
+fn xbox_compatibility_is_a_translated_per_game_draft_until_save() {
+    use crate::domain::connection::Connection::Ready;
+    use serde_json::{json, Value};
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform {window:window.clone(), clock:clock.clone()})).unwrap();
+    let ui = crate::generated::App::new().unwrap();
+    window.set_size(PhysicalSize::new(1440, 980));
+    ui.show().unwrap();
+    let mut c = Controller::new(crate::i18n::Lang::new("en"));
+    c.implemented.extend(["game-locales", "update-game"].map(str::to_owned));
+    let (wire, frames) = crate::wire::Wire::capturing_for_tests();
+    let mut snapshot = json!({"settings":{"firstRunCompleted":true,"interfaceLanguage":"en"},
+        "runtime":{"variants":[{"id":"nexus","cloudSaveDisableSupported":true}]},
+        "games":[{"id":"one","title":"Fixture","installState":"ready"},{"id":"two","title":"Other","installState":"ready"}]});
+    if let Some(dir) = std::env::var_os("NEXUS_GAME_DIALOG_ART").map(std::path::PathBuf::from) {
+        let url = "fixture:xbox-hero";
+        c.images().insert_fixture(url.into(), slint::Image::load_from_path(&dir.join("gears-hero.png")).unwrap());
+        snapshot["games"][0]["title"] = "Gears of War: E-Day".into();
+        snapshot["games"][0]["heroUrl"] = url.into();
+    }
+    let open = |c: &mut Controller, game: &str| {
+        c.open_game_settings(&ui, &wire, game);
+        let locales: Value = serde_json::from_slice(&frames.try_recv().unwrap()[4..]).unwrap();
+        assert_eq!(locales["method"], "game-locales");
+        let id = locales["id"].as_str().unwrap();
+        wire.complete_request(id);
+        c.response(&ui, &wire, id, true, &json!([]), None);
+        c.paint(&ui);
+        ui.get_game_settings_launch_tools()
+    };
+    c.apply_snapshot(&ui, &snapshot);
+    let off = open(&mut c, "one");
+    assert!(!off.xbox_compatibility && off.xbox_notice.is_empty());
+    assert_eq!(off.xbox_label, "Xbox Controller Compatibility");
+    assert_eq!(off.xbox_help, "Show Steam Input controllers as Xbox 360 controllers through XInput. This may fix incorrect button prompts or help games detect your controller.");
+    assert_eq!(crate::i18n::Lang::new("fr").t("controllers.xbox_help"), off.xbox_help.as_str());
+    let xbox_position = Rc::new(Cell::new(None));
+    let target = xbox_position.clone();
+    ui.global::<crate::generated::Focus>().on_publish(move |_, id, _, x, y, w, h, _| {
+        if id == 5307 { target.set(Some(slint::LogicalPosition::new(x + w / 2., y + h / 2.))); }
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    ui.on_intent(move |action, key, value| tx.send((action, key, value)).unwrap());
+    let render = |name: &str| {
+        let mut pixels = vec![Rgb8Pixel::default(); 1440 * 980];
+        for _ in 0..8 {
+            clock.set(clock.get() + Duration::from_millis(40));
+            slint::platform::update_timers_and_animations();
+            window.draw_if_needed(|r| { r.render(&mut pixels, 1440); });
+        }
+        if let Some(dir) = std::env::var_os("NEXUS_PALETTE_CAPTURE").map(std::path::PathBuf::from) {
+            let rgb: Vec<_> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+            image::save_buffer(dir.join(format!("xbox-{name}.png")), &rgb, 1440, 980, image::ColorType::Rgb8).unwrap();
+        }
+    };
+    render("off");
+    let position = xbox_position.get().expect("Xbox switch must be focusable");
+    for event in [WindowEvent::PointerMoved {position}, WindowEvent::PointerPressed {position,button:PointerEventButton::Left}, WindowEvent::PointerReleased {position,button:PointerEventButton::Left}] {
+        ui.window().dispatch_event(event);
+    }
+    let (action, key, value) = rx.try_recv().unwrap();
+    assert_eq!((action.as_str(),key.as_str(),value.as_str()), ("game-settings-edit","xbox-compatibility","true"));
+    c.intent(&ui, &wire, "fixture", &Ready, &action, &key, &value);
+    assert!(ui.get_game_settings_launch_tools().xbox_compatibility);
+    render("on");
+    c.intent(&ui, &wire, "fixture", &Ready, "dialog-cancel", "", "");
+    assert!(frames.try_recv().is_err());
+    snapshot["settings"]["interfaceLanguage"] = "cs".into();
+    snapshot["games"][0]["launchTools"] = json!({"launchOptions":"PROTON_SPOOF_STEAMINPUT_VIDPID=1  %command%"});
+    c.apply_snapshot(&ui, &snapshot);
+    let cs = open(&mut c, "one");
+    assert_eq!(cs.xbox_label, "Kompatibilita s ovladačem Xbox");
+    assert!(!cs.xbox_compatibility && cs.xbox_help.contains("ikony tlačítek"));
+    c.intent(&ui, &wire, "fixture", &Ready, "game-settings-edit", "xbox-compatibility", "true");
+    assert!(ui.get_game_settings_launch_tools().xbox_notice.contains("má přednost"));
+    render("cs-manual");
+    c.intent(&ui, &wire, "fixture", &Ready, "dialog-confirm", "", "");
+    let request: Value = serde_json::from_slice(&frames.try_recv().unwrap()[4..]).unwrap();
+    assert_eq!(request["method"], "update-game");
+    assert_eq!(request["args"][0], "one");
+    assert!(request["args"][1].get("launchTools").is_none());
+    assert_eq!(request["args"][1]["xboxControllerCompatibility"], true);
+    snapshot["games"][0]["xboxControllerCompatibility"] = request["args"][1]["xboxControllerCompatibility"].clone();
+    let id = request["id"].as_str().unwrap();
+    wire.complete_request(id);
+    c.response(&ui, &wire, id, true, &snapshot["games"][0], None);
+    c.apply_snapshot(&ui, &snapshot);
+    assert!(!open(&mut c, "two").xbox_compatibility);
+    c.intent(&ui, &wire, "fixture", &Ready, "dialog-cancel", "", "");
+    let saved = open(&mut c, "one");
+    assert!(saved.xbox_compatibility);
+    assert_eq!(saved.launch_options, cs.launch_options);
+}
+
+#[test]
 fn controller_defaults_and_game_overrides_are_wired_in_native_settings() {
     use serde_json::{json, Value};
     use slint::platform::{PointerEventButton, WindowEvent};
@@ -8860,6 +8960,74 @@ fn compiled_component_update_preview_scrolls_localized_rows_and_closes_without_a
     assert_eq!(rows.row_data(1).unwrap().status,"Nedostupné");
     assert!(rows.row_data(2).unwrap().detail.is_empty());
     close();
+}
+
+#[test]
+fn storage_bootstrap_gamepad_reaches_both_browsers_and_start_before_core() {
+    use crate::{app_paths::storage::Boot, input::{Direction::*,PadAction}};
+    let window=MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock=Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform{window:window.clone(),clock:clock.clone()})).unwrap();
+    let ui=crate::generated::App::new().unwrap();
+    window.set_size(PhysicalSize::new(1280,800));ui.show().unwrap();ui.set_pad(true);
+    let (wire,frames)=crate::wire::Wire::capturing_for_tests();
+    let reports=Rc::new(RefCell::new(Vec::new()));let out=reports.clone();
+    ui.global::<crate::generated::Focus>().on_publish(move|generation,id,layer,x,y,width,height,enabled|out.borrow_mut().push(FocusRectDto{generation,id,layer,x,y,width,height,enabled}));
+    let mut c=Controller::new(crate::i18n::Lang::new("cs"));
+    c.init_storage(&ui,Boot::First,true,None);c.paint(&ui);
+    let mut pixels=vec![Rgb8Pixel::default();1280*800];
+    let mut draw=|c:&mut Controller,width| {
+        for _ in 0..5 {
+            clock.set(clock.get()+Duration::from_millis(32));slint::platform::update_timers_and_animations();
+            window.draw_if_needed(|renderer|{renderer.render(&mut pixels,width);});
+            for rect in reports.borrow_mut().drain(..) {c.publish_geometry(rect);}
+            c.flush_geometry();ui.global::<crate::generated::Focus>().set_focused(c.focused);
+        }
+    };
+    for (width,height) in [(1280,800),(960,540),(800,600)] {
+        window.set_size(PhysicalSize::new(width,height));c.paint(&ui);draw(&mut c,width as usize);
+        c.focus_moved(&ui,8131);draw(&mut c,width as usize);
+        assert!(ui.get_first_run() && !ui.get_booting() && ui.get_wizard_start_enabled());
+        for id in [8131,8101,8120] {
+            if id!=8131 {c.pad_action(&ui,&wire,PadAction::Direction(Down));draw(&mut c,width as usize);}
+            assert_eq!(c.focused,id,"{width}x{height}");
+            let rect=c.registry.rect(id).unwrap();
+            assert!(rect.top>=0. && rect.bottom<=height as f32,"{id}: {width}x{height}");
+            assert!(matches!(c.pad_action(&ui,&wire,PadAction::Accept),Some(UiInput::Activate(found,_)) if found==id));
+        }
+    }
+    assert!(frames.try_recv().is_err());
+    c.storage.bootstrap=false;c.page="settings".into();
+    let mut state=serde_json::json!({"settings":{"firstRunCompleted":true},"auth":{"running":false,"stored":false},"games":[]});
+    c.apply_snapshot(&ui,&state);assert!(c.storage_idle());
+    state["runtimeImport"]=serde_json::json!({"running":true});c.apply_snapshot(&ui,&state);assert!(!c.storage_idle());
+    state["runtimeImport"]=serde_json::Value::Null;state["gameOperation"]=serde_json::json!({"status":"running"});
+    c.apply_snapshot(&ui,&state);assert!(!c.storage_idle());
+    state["gameOperation"]=serde_json::Value::Null;state["auth"]["running"]=true.into();c.apply_snapshot(&ui,&state);assert!(!c.storage_idle());
+    state["auth"]["running"]=false.into();c.apply_snapshot(&ui,&state);
+    for (width,height) in [(1280,800),(960,540),(800,600)] {
+        window.set_size(PhysicalSize::new(width,height));
+        for review in [false,true] {
+            let long_path=format!("/{}", "dlouhá cesta/".repeat(140));
+            c.dialog=Some(crate::controller::DialogState {
+                kind:if review {"storage-review"} else {"storage-scan"}.into(),target:String::new(),
+                title:"Move Nexus data".into(),detail:if review {format!("{long_path}\n{long_path}")}else{"Checking folders".into()},
+                cancel:"Cancel".into(),confirm:review.then(||"Copy and restart".into()),danger:None,busy:false,
+            });
+            c.paint(&ui);draw(&mut c,width as usize);
+            assert_eq!(ui.get_dialog_symbol(),"folder");assert_eq!(ui.get_dialog_scroll_detail(),review);
+            assert!(c.registry.rect(8800).is_some());
+            if review {
+                assert_eq!(c.focused,8800,"Cancel must get initial focus");
+                c.pad_action(&ui,&wire,PadAction::Direction(Right));draw(&mut c,width as usize);
+                assert_eq!(c.focused,8830);
+                let rect=c.registry.rect(8830).unwrap();
+                assert!(rect.top>=0. && rect.bottom<=height as f32,"{width}x{height}");
+                assert!(matches!(c.pad_action(&ui,&wire,PadAction::Accept),Some(UiInput::Activate(8830,_))));
+            }
+        }
+        c.dialog=None;c.paint(&ui);draw(&mut c,width as usize);
+    }
 }
 
 #[test]

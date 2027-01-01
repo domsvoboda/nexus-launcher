@@ -139,6 +139,43 @@ fn game_only_descriptors_host_tools_and_inside_overlay_are_ordered() {
 }
 
 #[test]
+fn managed_prefix_alias_is_exported_only_for_the_captured_release() {
+    let folder = fixture();
+    let build = "a".repeat(64);
+    let other = "b".repeat(64);
+    for family in ["nexus", "nexus-cachyos"] {
+        let dir = folder.path().join("variants").join(family);
+        let release = dir.join("releases").join(&build);
+        let alias = dir.join(".nexus-active-files");
+        fs::create_dir_all(release.join("files")).unwrap();
+        for path in [dir.clone(), release.join("files")] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        fs::create_dir_all(dir.join("releases").join(&other).join("files")).unwrap();
+        let paths = |game| {
+            let mut cmd = Command::new("/runtime/run");
+            command::configure(&mut cmd, &release, folder.path(), game, folder.path()).unwrap();
+            let tools = cmd.get_envs().find(|(k, _)| *k == OsStr::new("STEAM_COMPAT_TOOL_PATHS"))
+                .unwrap().1.unwrap();
+            std::env::split_paths(tools).collect::<Vec<_>>()
+        };
+        assert_eq!(paths(false), [release.clone()]);
+        assert!(!alias.is_symlink());
+        let current = format!("releases/{build}/files");
+        for target in [format!("releases/{other}/files"), format!("./{current}"), "../..".into()] {
+            symlink(&target, &alias).unwrap();
+            assert_eq!(paths(false), [release.clone()]);
+            assert_eq!(fs::read_link(&alias).unwrap(), Path::new(&target));
+            fs::remove_file(&alias).unwrap();
+        }
+        symlink(current, &alias).unwrap();
+        for game in [false, true] {
+            assert_eq!(paths(game), [release.clone(), alias.clone()]);
+        }
+    }
+}
+
+#[test]
 fn host_loader_is_clean_and_bridge_is_not_an_argument() {
     let mut cmd = Command::new("/runtime/run");
     cmd.env_clear()

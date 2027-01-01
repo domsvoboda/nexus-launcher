@@ -209,7 +209,7 @@ fn run(profile:&PathBuf,market:&str,locale:&str,cancel:&AtomicBool,tx:&mpsc::Sen
     else if intent.player() && e.to_string()=="Could not prepare automatic Xbox player saving." {
         "Could not prepare automatic Xbox player saving. The Store and active Xbox accounts were not switched."
     }else{"The native Xodus sign-in could not start."})?;
-    let display=["DISPLAY","WAYLAND_DISPLAY","XAUTHORITY","XDG_RUNTIME_DIR","DBUS_SESSION_BUS_ADDRESS"].into_iter()
+    let display=["DISPLAY","WAYLAND_DISPLAY","XDG_SESSION_TYPE","XAUTHORITY","XDG_RUNTIME_DIR","DBUS_SESSION_BUS_ADDRESS"].into_iter()
         .filter_map(|key|std::env::var(key).ok().map(|value|(key.to_owned(),value))).collect();
     let view=BrowserView::new(scratch.path().to_owned(),display,browser);
     let mut attempt=Attempt::new(signer,view);

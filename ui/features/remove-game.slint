@@ -3,7 +3,7 @@ import { Tokens } from "../tokens.slint";
 import { SecondaryButton, PadScrollHook, PadScrollLayer } from "../primitives.slint";
 
 component RemovalCopy inherits Text {
-    color: #c1c9c7;
+    color: Tokens.dialog-copy;
     font-size: 17px;
     wrap: word-wrap;
     accessible-role: text;
@@ -26,7 +26,7 @@ export component RemoveGameDialog inherits Rectangle {
     callback confirm;
     callback danger;
 
-    background: #000000b3;
+    background: Tokens.backdrop;
     TouchArea { enabled: !root.busy; clicked => { root.cancel(); } }
     panel := Rectangle {
         width: min(740px, root.width - 32px);
@@ -42,8 +42,8 @@ export component RemoveGameDialog inherits Rectangle {
         private property <length> button-h: root.height < 550px ? 38px : 48px;
         private property <length> step: button-h + 8px;
         private property <length> footer-y: self.height - (self.width < 600px ? 20px : 30px) - button-h;
-        background: @linear-gradient(180deg, #253730 0%, #1d2424 40%, #1b1f22 100%);
-        border-color: #ffffff30;
+        background: Tokens.dialog-background;
+        border-color: Tokens.dialog-border;
         border-width: 1px;
         border-radius: 26px;
         TouchArea { }
@@ -68,22 +68,23 @@ export component RemoveGameDialog inherits Rectangle {
                 Rectangle { height: 6px; }
                 HorizontalLayout {
                     spacing: 9px;
-                    Image { source: @image-url("../../assets/icons/folder.svg"); colorize: #a8b8b2; width: 19px; height: 19px; }
-                    RemovalCopy { text: root.folder; color: #b6c8c0; font-size: 16px; horizontal-stretch: 1; wrap: char-wrap; }
+                    Image { source: @image-url("../../assets/icons/folder.svg"); colorize: Tokens.green; width: 19px; height: 19px; }
+                    RemovalCopy { text: root.folder; color: Tokens.dialog-copy; font-size: 16px; horizontal-stretch: 1; wrap: char-wrap; }
                 }
                 Rectangle { height: panel.stack ? 12px : 22px; }
-                Rectangle { height: 1px; background: Tokens.dark-border; }
+                Rectangle { height: 1px; background: Tokens.line; }
                 if !root.permanent: Rectangle { height: panel.stack ? 12px : 26px; }
-                if !root.permanent: RemovalCopy { text: root.confirm-label; color: #ecf5f0; font-size: 20px; font-weight: 650; }
+                if !root.permanent: RemovalCopy { text: root.confirm-label; color: Tokens.text; font-size: 20px; font-weight: 650; }
                 if !root.permanent: Rectangle { height: 6px; }
                 if !root.permanent: RemovalCopy { text: root.safe-note; font-size: panel.stack ? 15px : 17px; }
                 Rectangle { height: panel.stack ? 12px : 27px; }
                 if root.danger-label != "": RemovalCopy { text: root.danger-label; color: #ffb0b0; font-size: 20px; font-weight: 650; }
                 if root.danger-label != "": Rectangle { height: 6px; }
-                RemovalCopy { text: root.warning; font-size: panel.stack ? 15px : 17px; color: root.permanent ? #ffb0b0 : #c1c9c7; }
+                RemovalCopy { text: root.warning; font-size: panel.stack ? 15px : 17px; color: root.permanent ? #ffb0b0 : Tokens.dialog-copy; }
             }
         }
         SecondaryButton {
+            dialog-colors: true;
             x: panel.inset; y: panel.footer-y;
             width: panel.stack ? panel.inner : panel.cancel-size;
             control-height: panel.button-h; label-size: 16px;
@@ -91,6 +92,7 @@ export component RemoveGameDialog inherits Rectangle {
             clicked => { root.cancel(); }
         }
         if root.show-confirm: SecondaryButton {
+            dialog-colors: !root.permanent;
             x: panel.stack ? panel.inset : panel.width - panel.inset - panel.confirm-size - panel.danger-size;
             y: panel.footer-y - (panel.stack ? (root.danger-label != "" ? 2 : 1) * panel.step : 0px);
             width: panel.stack ? panel.inner : panel.confirm-size;

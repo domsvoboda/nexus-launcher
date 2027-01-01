@@ -5,7 +5,7 @@ pub(crate) mod published;
 mod retention;
 #[path="core_runtime_rollback.rs"]
 pub(crate) mod rollback;
-pub(crate) use retention::{hold_runtime, current_files, managed_runtime_root, old_managed_file};
+pub(crate) use retention::{hold_runtime, current_files, managed_runtime_root, old_managed_file, prefix_files_alias};
 use crate::{
     core::{beneath, directory, invalid},
     core_runtime_release as release,

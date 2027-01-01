@@ -83,6 +83,7 @@ fn managed(value: &str) -> bool {
 
 pub(crate) const DUAL_SENSE: &str = "dualSenseCompatibility";
 pub(crate) const DUAL_SHOCK_4: &str = "dualShock4Compatibility";
+const XINPUT_STEAM_XBOX: &str = "NEXUS_XINPUT_STEAM_XBOX";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ControllerMode {
@@ -234,6 +235,25 @@ impl Options {
             dual_shock: ControllerMode::from_saved(object.get(DUAL_SHOCK_4))?,
         })
     }
+    pub(crate) fn manual_controller_id(&self) -> bool {
+        // Wine reads the narrow setting in the (case-insensitive) Windows
+        // environment. Winebus reads its own Unix option before XInput and
+        // considers any value not starting with '0' enabled, even empty.
+        self.environment.keys().any(|k| k.eq_ignore_ascii_case(XINPUT_STEAM_XBOX))
+            || self.environment.get("PROTON_SPOOF_STEAMINPUT_VIDPID").is_some_and(|v| !v.starts_with('0'))
+    }
+
+    pub(crate) fn apply_xbox_compatibility(&mut self, game: &Value, supported: impl FnOnce() -> bool) -> Option<&'static str> {
+        if game["xboxControllerCompatibility"] != true || self.manual_controller_id() {
+            return None;
+        }
+        if !supported() {
+            return Some("Xbox Controller Compatibility could not be verified for this runtime. The game will start without this setting. Update the runtime to use it.");
+        }
+        self.environment.insert(XINPUT_STEAM_XBOX.into(), "1".into());
+        None
+    }
+
     pub fn nondefault(&self) -> bool {
         !self.environment.is_empty()
             || !self.custom.is_empty()
@@ -506,6 +526,40 @@ pub(crate) fn forward(command: &mut Command) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn xbox_id_opt_in_is_launch_scoped_and_manual_assignments_win() {
+        let cwd = std::env::current_dir().unwrap();
+        let broad = "PROTON_SPOOF_STEAMINPUT_VIDPID";
+        let on = json!({"xboxControllerCompatibility":true});
+        let mut unsupported = Options::default();
+        let warning = unsupported.apply_xbox_compatibility(&on, || false).unwrap();
+        assert_eq!(crate::i18n::t("en", "controllers.xbox_runtime", &[]), warning);
+        assert_eq!(crate::i18n::message("cs", warning), crate::i18n::t("cs", "controllers.xbox_runtime", &[]));
+        assert!(unsupported.environment.is_empty());
+        for (game, manual, narrow, full) in [
+            (on.clone(), "", Some("1"), None),
+            (json!({}), "", None, None),
+            (json!({"xboxControllerCompatibility":false}), "PROTON_SPOOF_STEAMINPUT_VIDPID=1", None, Some("1")),
+            (on.clone(), "PROTON_SPOOF_STEAMINPUT_VIDPID=1", None, Some("1")),
+            (on.clone(), "PROTON_SPOOF_STEAMINPUT_VIDPID=0", Some("1"), Some("0")),
+            (on.clone(), "NEXUS_XINPUT_STEAM_XBOX=0", Some("0"), None),
+            (json!({}), "NEXUS_XINPUT_STEAM_XBOX=1", Some("1"), None),
+        ] {
+            let mut options = Options::parse(&json!({"launchOptions":format!("{manual} TEST=keep %command% '--a b'")})).unwrap();
+            let manual_id = options.manual_controller_id();
+            assert!(options.apply_xbox_compatibility(&game, || {
+                assert!(game["xboxControllerCompatibility"] == true && !manual_id);
+                true
+            }).is_none());
+            let captured = options.capture(&cwd, false).unwrap();
+            let saved = Captured::from_value(&captured.value()).unwrap();
+            assert_eq!(saved.environment.get(XINPUT_STEAM_XBOX).map(String::as_str), narrow);
+            assert_eq!(saved.environment.get(broad).map(String::as_str), full);
+            assert_eq!(saved.environment["TEST"], "keep");
+            assert_eq!(saved.game_args, ["--a b"]);
+        }
+    }
+
     #[test]
     fn overlay_is_merged_after_custom_preload_and_explicit_empty_is_an_opt_out() {
         let cwd = std::env::current_dir().unwrap();

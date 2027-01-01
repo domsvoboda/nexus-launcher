@@ -96,6 +96,7 @@ export component SettingsPage inherits Rectangle {
     in property <[ToggleRow]> controller-defaults;
     callback controller-toggled(string, bool);
     in property <string> account-title;
+    in-out property <bool> show-accounts;
     in property <string> account-player-role;
     in property <string> account-status;
     in property <string> account-status-tone;
@@ -196,6 +197,13 @@ export component SettingsPage inherits Rectangle {
     callback runtime-install-clicked(string);
     in property <[RuntimeFamilyRow]> runtime-families;
     in property <[LibraryLocationRow]> library-locations;
+    in property <string> data-root;
+    in-out property <bool> show-storage;
+    in property <string> data-heading;
+    in property <string> data-help;
+    in property <string> data-move;
+    in property <string> data-restore;
+    in property <bool> data-enabled;
     in property <bool> libraries-visible;
     in property <string> libraries-title;
     in property <string> library-add;
@@ -379,6 +387,15 @@ export component SettingsPage inherits Rectangle {
     private property <int> active-section: current(62px - pad-page-view.content-y);
     private property <length> end-offset: min(0px, pad-page-view.height - content.height);
     changed end-offset => { if pad-page-view.content-y < end-offset { pad-page-view.content-y = end-offset; } }
+    // Wait for the section offsets on entry, including navigation from another page.
+    Timer {
+        running: root.show-accounts || root.show-storage; interval: 1ms;
+        triggered => {
+            pad-page-view.content-y = max(root.end-offset, root.show-storage ? -libraries-start.y : -account-card.y);
+            root.show-accounts = false;
+            root.show-storage = false;
+        }
+    }
 
     pad-page-view := Flickable {
         PadScrollHook { layer: PadScrollLayer.page; advance(delta) => { pad-page-view.content-y = max(root.end-offset, min(0px, pad-page-view.content-y - delta)); } }
@@ -864,6 +881,21 @@ export component SettingsPage inherits Rectangle {
             }
 
             libraries-start := Rectangle { height: 0px; }
+            if root.libraries-visible && root.data-root != "": SettingsSection {
+                heading: root.data-heading;
+                height: max(self.heading-bottom, data-list.y + data-list.height) + 24px;
+                data-list := VerticalLayout {
+                    x: parent.form-x; y: parent.form-y; width: parent.form-width; height: self.preferred-height; spacing: 14px;
+                    Text { text: root.data-root; color: Tokens.text; font-size: 16px; wrap: char-wrap; }
+                    Text { text: root.data-help; color: Tokens.muted; font-size: 15px; wrap: word-wrap; }
+                    HorizontalLayout { alignment: start;
+                        SecondaryButton { label: root.data-move; enabled: root.data-enabled && !root.busy; guard-touch-swipe: true; focus-id: 6692; clicked => { root.library-action("storage-move", ""); } }
+                    }
+                    if root.data-restore != "": HorizontalLayout { alignment: start;
+                        SecondaryButton { label: root.data-restore; enabled: root.data-enabled && !root.busy; guard-touch-swipe: true; focus-id: 6693; clicked => { root.library-action("storage-back", ""); } }
+                    }
+                }
+            }
             if root.libraries-visible: SettingsSection {
                 heading: root.libraries-title;
                 height: max(self.heading-bottom, library-list.y + library-list.height) + 24px;

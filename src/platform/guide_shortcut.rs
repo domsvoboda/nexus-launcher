@@ -1,4 +1,4 @@
-//! User-approved global overlay shortcut. Wayland sessions use XDG Desktop Portal
+//! Global overlay shortcut. Wayland sessions use XDG Desktop Portal
 //! with one private D-Bus connection that owns the registration and any open
 //! consent dialog. X11 sessions, including XFCE and XWayland, use one passive
 //! key grab owned by a private X11 connection. No global keyboard listener or
@@ -69,6 +69,20 @@ struct Mail {
     update: Option<Status>,
     editor: Option<bool>,
     pressed: bool,
+    held: bool,
+    passive: Option<x11::Grab>,
+}
+
+// An active X11 keyboard grab masks passive grabs. Only mirror the installed
+// X11 shortcut inside that grab. Portal bindings belong to the compositor.
+#[derive(Default)]
+pub(crate) struct ModalShortcut(std::sync::Weak<Mutex<Mail>>);
+impl ModalShortcut {
+    pub(crate) fn matches(&self, key: u8, state: u16) -> bool {
+        self.0.upgrade().is_some_and(|mail| {
+            mail.lock().is_ok_and(|m| m.passive.as_ref().is_some_and(|g| g.matches(key, state)))
+        })
+    }
 }
 struct Worker {
     cancel: Option<oneshot::Sender<()>>,
@@ -143,6 +157,14 @@ fn shortcut_backends(wayland: bool, x11_available: bool) -> Vec<Backend> {
         vec![Backend::Portal]
     }
 }
+
+// Failure to approve a portal request is not an unavailable desktop. Never
+// respond to cancellation, denial or consent timeout by grabbing an X11 key.
+fn denied(error: &Error) -> bool {
+    error.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::PermissionDenied)
+        || matches!(error.downcast_ref::<zbus::Error>(), Some(zbus::Error::MethodError(name, _, _))
+            if matches!(name.as_str(), "org.freedesktop.portal.Error.NotAllowed" | "org.freedesktop.DBus.Error.AccessDenied"))
+}
 impl Worker {
     fn start(description: String, preferred: String, binding: String) -> io::Result<Self> {
         let (cancel, stop) = oneshot::channel();
@@ -176,7 +198,7 @@ impl Worker {
                         return Ok(());
                     }
                     let result: std::result::Result<(), String> = match backend {
-                        Backend::Portal => runtime
+                        Backend::Portal => match runtime
                             .as_ref()
                             .unwrap()
                             .block_on(owned_session(
@@ -186,8 +208,10 @@ impl Worker {
                                 &config,
                                 plasma_editor,
                                 &mut stop,
-                            ))
-                            .map_err(|e| e.to_string()),
+                            )) {
+                                Err(e) if denied(&e) => return Err(e.to_string()),
+                                result => result.map_err(|e| e.to_string()),
+                            },
                         Backend::X11 => {
                             let Some(display) = x11_display.as_deref() else {
                                 last = "No local X11 display for the shortcut".into();
@@ -228,6 +252,7 @@ impl Worker {
     }
     fn stop(&mut self) {
         self.stopped.store(true, Ordering::Relaxed);
+        self.mail.lock().unwrap_or_else(|p| p.into_inner()).passive = None;
         if let Some(cancel) = self.cancel.take() {
             let _ = cancel.send(());
         }
@@ -257,6 +282,7 @@ pub(crate) struct Shortcut {
     profile: Option<PathBuf>,
     restore: bool,
     opted_in: bool,
+    binding_changed: bool,
     pub status: Status,
     pub preference_problem: bool,
     pub desktop_editor: bool,
@@ -269,23 +295,33 @@ pub(crate) struct Shortcut {
     pub(crate) side_save_failed: bool,
 }
 impl Shortcut {
-    pub(crate) fn set_primary_profile(&mut self, profile: &Path) {
-        self.load_profile(profile, crate::deck_guide::gamescope());
+    pub(crate) fn modal_shortcut(&self) -> ModalShortcut {
+        ModalShortcut(self.worker.as_ref().map(|w| Arc::downgrade(&w.mail)).unwrap_or_default())
     }
-    fn load_profile(&mut self, profile: &Path, gaming: bool) {
+    pub(crate) fn set_primary_profile(&mut self, profile: &Path, steam: bool) {
+        self.load_profile(profile, crate::deck_guide::gamescope(), steam);
+    }
+    fn load_profile(&mut self, profile: &Path, gaming: bool, steam: bool) {
         self.profile = Some(profile.to_owned());
         self.gaming = gaming;
         self.deck = if gaming { deck_preference(profile).unwrap_or(Some(false)) } else { None };
-        let saved = preference(profile).unwrap_or_default();
+        // A missing choice (including a not-yet-created profile) defaults on
+        // for the desktop. Invalid or unsafe data never grants a shortcut.
+        let saved = match preference(profile) {
+            Ok(saved) => saved,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (!gaming && !steam, None),
+            Err(_) => (false, None),
+        };
         self.opted_in = saved.0;
         self.preferred = saved.1;
         self.restore = self.opted_in;
         self.side = read_side(profile).unwrap_or_default();
     }
     fn remember(&mut self, enabled: bool) {
-        if enabled == self.opted_in && !enabled {
+        if enabled == self.opted_in && !self.binding_changed {
             return;
         }
+        self.binding_changed = false;
         self.preference_problem = self
             .profile
             .as_ref()
@@ -382,6 +418,7 @@ impl Shortcut {
             return;
         };
         self.preferred = Some(binding);
+        self.binding_changed = true;
         if self.worker.is_some() {
             self.stop();
             self.restart = true;
@@ -407,7 +444,7 @@ impl Shortcut {
     }
     /// Returns a coalesced press from the still-current registration. No
     /// signal is forwarded while permission is pending or the worker is stopping.
-    pub(crate) fn poll(&mut self, available: bool, description: impl FnOnce() -> String) -> bool {
+    pub(crate) fn poll(&mut self, available: bool, wait_release: bool, description: impl FnOnce() -> String) -> bool {
         if !available {
             self.stop();
             self.restart = false;
@@ -436,7 +473,9 @@ impl Shortcut {
             .mail
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        let pressed = std::mem::take(&mut mailbox.pressed);
+        // A held passive key still owns the keyboard; switching grabs now
+        // would either fail or strand the opening chord in the game.
+        let pressed = !(wait_release && mailbox.held) && std::mem::take(&mut mailbox.pressed);
         let update = mailbox.update.take();
         let editor = mailbox.editor.take();
         drop(mailbox);
@@ -465,7 +504,7 @@ fn preference(profile: &Path) -> io::Result<(bool, Option<String>)> {
         Some(file) => {
             file.take(160).read_to_end(&mut bytes)?;
         }
-        None => return Ok((false, None)),
+        None => return Err(io::ErrorKind::NotFound.into()),
     }
     if bytes == NO || bytes == b"nexus-guide-shortcut-v1:enabled\n" {
         return Ok((false, None));
@@ -811,6 +850,16 @@ async fn register_identity(connection: &Connection) -> Result<(), Error> {
         Err(error) => Err(error.into()),
     }
 }
+fn check_response(method: &str, code: u32) -> Result<(), Error> {
+    match (method, code) {
+        (_, 0) => Ok(()),
+        // KDE reports OtherError when the backend cannot create a session,
+        // before BindShortcuts can ask for consent. Only this error may fall
+        // back; a cancellation or ambiguous binding failure must not.
+        ("CreateSession", 2) => Err("Desktop shortcut session unavailable".into()),
+        _ => Err(io::Error::new(io::ErrorKind::PermissionDenied, "Shortcut was not approved by the desktop").into()),
+    }
+}
 async fn request<B: serde::Serialize + zbus::zvariant::DynamicType>(
     portal: &Proxy<'_>,
     method: &str,
@@ -831,9 +880,7 @@ async fn request<B: serde::Serialize + zbus::zvariant::DynamicType>(
         .await
         .ok_or("Portal ended the shortcut request")?;
     let (code, fields): (u32, Fields) = message.body().deserialize()?;
-    if code != 0 {
-        return Err("Shortcut was not approved by the desktop".into());
-    }
+    check_response(method, code)?;
     Ok(fields)
 }
 async fn create<'a>(
@@ -922,7 +969,7 @@ async fn watch(
     )];
     let options = Options::from([("handle_token", Value::from("bind_overlay"))]);
     // An empty parent is supported by the portal and avoids passing an X11
-    // handle for a Wayland surface. Only the explicit user opt-in calls Bind.
+    // handle for a Wayland surface. The desktop controls approval.
     let mut result = timeout(
         CONSENT,
         request(
@@ -932,7 +979,7 @@ async fn watch(
             "bind_overlay",
         ),
     )
-    .await??;
+    .await.map_err(|_| io::Error::new(io::ErrorKind::PermissionDenied, "Shortcut approval timed out"))??;
     let shortcuts = Shortcuts::try_from(
         result
             .remove("shortcuts")
@@ -949,8 +996,11 @@ async fn watch(
                 match header.member().map(|name| name.as_str()) {
                     Some(member @ ("Activated" | "Deactivated")) => {
                         let (path, id, _, _): (OwnedObjectPath, String, u64, Fields) = signal.body().deserialize()?;
-                        if key.signal(handle.as_str(), path.as_str(), &id, member == "Activated") && binding.is_some() {
-                            mail.lock().unwrap_or_else(|poison| poison.into_inner()).pressed ^= true;
+                        let press = key.signal(handle.as_str(), path.as_str(), &id, member == "Activated");
+                        let mut state = mail.lock().unwrap_or_else(|p| p.into_inner());
+                        state.held = key.down;
+                        if press && binding.is_some() {
+                            state.pressed ^= true;
                         }
                     }
                     Some("ShortcutsChanged") => {
@@ -1029,6 +1079,17 @@ mod tests {
         assert_eq!(env.get(OsStr::new("QT_QPA_PLATFORM")), Some(&Some(OsStr::new("wayland"))));
         assert_eq!(env.get(OsStr::new("WAYLAND_DISPLAY")), Some(&Some(OsStr::new("private-wayland"))));
         assert_eq!(env.get(OsStr::new("LANG")), Some(&Some(OsStr::new("cs_CZ.UTF-8"))));
+    }
+
+    #[test]
+    fn portal_fallback_distinguishes_unavailable_session_from_refused_binding() {
+        for method in ["CreateSession", "BindShortcuts"] {
+            assert!(check_response(method, 0).is_ok());
+            assert!(denied(&check_response(method, 1).unwrap_err()));
+            assert!(denied(&check_response(method, 99).unwrap_err()));
+        }
+        assert!(!denied(&check_response("CreateSession", 2).unwrap_err()));
+        assert!(denied(&check_response("BindShortcuts", 2).unwrap_err()));
     }
 
     #[test]
@@ -1163,14 +1224,14 @@ mod tests {
         assert_eq!(deck_preference(&profile).unwrap(),Some(false));
         assert_eq!(preference(&profile).unwrap(),(true,Some("Alt+H".into())));
         let mut shortcut = Shortcut::default();
-        shortcut.load_profile(&profile, true);
+        shortcut.load_profile(&profile, true, true);
         assert!(shortcut.enabled() && shortcut.restore && !shortcut.deck_enabled());
         assert_eq!(shortcut.preferred.as_deref(), Some("Alt+H"));
         shortcut.set_deck(true);
         assert!(shortcut.enabled() && shortcut.restore && shortcut.deck_enabled());
         shortcut.toggle(String::new()); // Disable keyboard only, without starting a worker.
         let mut restored = Shortcut::default();
-        restored.load_profile(&profile, true);
+        restored.load_profile(&profile, true, true);
         assert!(!restored.enabled() && !restored.restore && restored.deck_enabled());
         restored.set_deck(false);
         assert!(!restored.enabled() && !restored.deck_enabled());
@@ -1184,11 +1245,56 @@ mod tests {
     }
 
     #[test]
+    fn desktop_overlay_defaults_on_without_creating_or_migrating_a_profile() {
+        let temp = tempfile::tempdir_in(crate::core::profiles_root()).unwrap();
+        let profile = temp.path().join("service");
+        let load = |gaming, steam| {
+            let mut s = Shortcut::default();
+            s.load_profile(&profile, gaming, steam);
+            s
+        };
+        assert!(load(false, false).restore);
+        assert!(!profile.exists());
+        fs::create_dir(&profile).unwrap();
+        let mut desktop = load(false, false);
+        assert!(desktop.enabled() && desktop.restore);
+        assert_eq!(desktop.binding(), DEFAULT_BINDING);
+        desktop.remember(true);
+        assert!(!profile.join(PREF).exists());
+        for (gaming, steam) in [(true, false), (false, true), (true, true)] {
+            let s = load(gaming, steam);
+            assert!(!s.enabled() && !s.restore && !s.deck_enabled());
+        }
+        desktop.toggle(String::new());
+        let mut off = load(false, false);
+        assert!(!off.enabled() && !off.restore);
+        assert!(!off.poll(true, false, || panic!("Disabled shortcut started")));
+        assert_eq!(fs::read(profile.join(PREF)).unwrap(), NO);
+        save_preference(&profile, true, Some("Alt+H")).unwrap();
+        let on = load(false, false);
+        assert!(on.enabled() && on.restore);
+        assert_eq!(on.binding(), "Alt+H");
+        assert!(load(true, true).enabled());
+        assert!(!profile.join(DECK_PREF).exists());
+        for data in [b"nexus-guide-shortcut-v1:enabled\n".as_slice(), b"invalid"] {
+            fs::write(profile.join(PREF), data).unwrap();
+            assert!(!load(false, false).enabled());
+            assert_eq!(fs::read(profile.join(PREF)).unwrap(), data);
+        }
+        let other = temp.path().join("redirect");
+        fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(profile.join(PREF), other.join(PREF)).unwrap();
+        let mut redirected = Shortcut::default();
+        redirected.load_profile(&other, false, false);
+        assert!(!redirected.enabled());
+    }
+
+    #[test]
     fn overlay_hotkey_preference_roundtrips_without_editing_core_settings() {
         let temp = tempfile::tempdir_in(crate::core::profiles_root()).unwrap();
         let profile = temp.path().join("service");
         fs::create_dir(&profile).unwrap();
-        assert_eq!(preference(&profile).unwrap(), (false, None));
+        assert_eq!(preference(&profile).unwrap_err().kind(), io::ErrorKind::NotFound);
         save_preference(&profile, true, Some("Alt+H")).unwrap();
         assert_eq!(preference(&profile).unwrap(), (true, Some("Alt+H".into())));
         save_preference(&profile, false, None).unwrap();

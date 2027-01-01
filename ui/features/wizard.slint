@@ -1,134 +1,133 @@
-// First-run wizard: pick a games folder, optionally sign in, then save setup.
-// Escape cannot dismiss it before setup is complete.
-
-import { ScrollView } from "std-widgets.slint";
+// The same surface is used before Core starts and for unfinished older setups.
 import { Tokens } from "../tokens.slint";
-import { PrimaryButton, SecondaryButton, PathField } from "../primitives.slint";
+import { Focus, PrimaryButton, SecondaryButton, TextField } from "../primitives.slint";
 
+component Label inherits Text {
+    x: 0px; y: 0px; height: 26px; font-size: 21px; font-weight: 650;
+    vertical-alignment: center; color: Tokens.text;
+}
+component Note inherits Label {
+    font-size: 15px; font-weight: 400; color: Tokens.muted; wrap: word-wrap;
+}
+component Browse inherits SecondaryButton {
+    has-icon: true; icon: @image-url("../../assets/icons/folder-open.svg");
+    label-size: 15px; control-height: 44px; guard-touch-swipe: true;
+}
 export component FirstRunWizard inherits Rectangle {
-    in property <string> overline;
+    in property <image> ambient;
     in property <string> title;
-    in property <string> disclaimer-title;
-    in property <string> disclaimer-lead;
-    in property <string> disclaimer-strong;
-    in property <string> disclaimer-report;
-    in property <string> disclaimer-link-label;
-    in property <string> choose-hint;
+    in property <string> report;
+    in property <string> heading;
+    in property <string> later;
+    in property <string> data-label;
+    in property <string> data-hint;
+    in property <string> data-root;
+    in property <bool> data-enabled;
+    in property <bool> recovery;
     in property <string> folder-label;
     in property <string> folder-hint;
     in property <string> browse-label;
-    in property <string> account-title;
-    in property <string> account-state;
-    in property <string> provider-status;
     in property <string> sign-in-label;
     in property <bool> sign-in-enabled;
     in property <bool> sign-in-busy;
     in property <string> sign-in-hint;
     in property <string> start-label;
-    in property <bool> saving: false;
+    in property <bool> saving;
     in property <string> install-root;
     in property <bool> folder-enabled;
     in property <bool> start-enabled;
-
+    callback browse-data;
     callback browse;
     callback field-edited(string);
     callback sign-in;
     callback start;
     callback open-repository;
 
-    // `wizard-overlay`: rgba(8,10,12,.74) scrim; the blur of the source is not
-    // available in every native compositor, so a slightly denser solid scrim
-    // keeps the same contrast.
-    background: #080a0cbd;
-    TouchArea { width: parent.width; height: parent.height; }
-
-    card := Rectangle {
-        x: (parent.width - self.width) / 2;
-        y: max(16px, (parent.height - self.height) / 2);
-        width: min(parent.width - 32px, 540px);
-        height: min(parent.height - 32px, body.preferred-height + 60px);
-        background: #1c1f23;
-        border-width: 1px;
-        border-color: rgba(255, 255, 255, 0.12);
-        border-radius: 7px;
-        clip: true;
-        scroll := ScrollView {
-            x: 26px; y: 24px; width: parent.width - 52px; height: parent.height - 48px;
-            content-width: self.visible-width; content-height: body.preferred-height + 12px;
-        body := VerticalLayout {
-            width: scroll.visible-width - 12px;
-            height: self.preferred-height;
-            spacing: 16px;
-            VerticalLayout {
-                spacing: 6px;
-                Text { text: root.overline; color: #c7c9cc; font-size: 10px; font-weight: 700; letter-spacing: 0.7px; }
-                Text { text: root.title; color: Tokens.text; font-size: 27px; font-weight: 650; wrap: word-wrap; }
-            }
-            // Disclaimer block.
-            Rectangle {
-                horizontal-stretch: 1.0;
-                height: disclaimer.preferred-height + 32px;
-                background: #e3bd6912;
-                border-width: 1px;
-                border-color: #e3bd6959;
-                border-radius: 5px;
-                Image { source: @image-url("../../assets/icons/circle-alert.svg"); x: 14px; y: 15px; width: 18px; height: 18px; }
-                disclaimer := VerticalLayout {
-                    x: 42px;
-                    width: parent.width - 56px;
-                    y: 14px;
-                    height: self.preferred-height;
-                    spacing: 7px;
-                    Text { text: root.disclaimer-title; color: #e3bd69; font-size: 13px; font-weight: 650; wrap: word-wrap; }
-                    Text { text: root.disclaimer-lead + " " + root.disclaimer-strong; color: #d0d2d5; font-size: 12px; wrap: word-wrap; }
-                    Text { text: root.disclaimer-report; color: #e3bd69; font-size: 12px; wrap: word-wrap; }
-                    HorizontalLayout { alignment: LayoutAlignment.start;
-                        SecondaryButton { label: root.disclaimer-link-label; control-height: 30px; label-size: 12px; focus-id: 8090; clicked => {root.open-repository();} }
-                    }
-                }
-            }
-            Text { text: root.choose-hint; color: Tokens.muted; font-size: 12px; wrap: word-wrap; }
-            VerticalLayout {
-                spacing: 6px;
-                Text { text: root.folder-label; color: Tokens.muted; font-size: 10px; font-weight: 650; letter-spacing: 0.7px; }
-                PathField {
-                    text: root.install-root;
-                    label: root.folder-label;
-                    browse-label: root.browse-label;
-                    enabled: root.folder-enabled;
-                    field-id: 8100;
-                    browse-id: 8101;
-                    edited(value) => { root.field-edited(value); }
-                    browse => { root.browse(); }
-                }
-                Text { text: root.folder-hint; color: Tokens.faint; font-size: 11px; wrap: word-wrap; }
-            }
-            Rectangle {
-                height: account.preferred-height + 24px;
-                background: Tokens.surface;
-                border-width: 1px;
-                border-color: Tokens.line;
-                border-radius: 5px;
-                account := VerticalLayout {
-                    x: 14px; y: 12px;
-                    width: parent.width - 28px;
-                    height: self.preferred-height;
-                    spacing: 5px;
-                    Text { text: root.account-title; color: Tokens.text; font-size: 13px; font-weight: 650; }
-                    Text { text: root.account-state; color: Tokens.muted; font-size: 11px; wrap: word-wrap; }
-                    Text { text: root.provider-status; color: Tokens.muted; font-size: 11px; wrap: word-wrap; }
-                    HorizontalLayout {
-                        alignment: end;
-                        SecondaryButton { label: root.sign-in-label; enabled: root.sign-in-enabled; busy: root.sign-in-busy; focus-id: 8111; clicked => { root.sign-in(); } }
-                    }
-                }
-            }
-            Text { text: root.sign-in-hint; color: Tokens.muted; font-size: 11px; wrap: word-wrap; }
-            HorizontalLayout {
-                alignment: end;
-                PrimaryButton { label: root.start-label; enabled: root.start-enabled; busy: root.saving; focus-id: 8120; clicked => { root.start(); } }
-            }
+    private property <bool> stacked: self.width < 840px;
+    private property <bool> short: self.height < 670px;
+    private property <bool> slim: form.width < 536px;
+    private property <length> gap: short ? 18px : 36px;
+    private property <int> active: Focus.focused;
+    changed active => {
+        if (Focus.pad || Focus.keyboard) && root.active >= 8000 && root.active < 8200 {
+            let top = root.active == 8090 ? brand.y + report-button.y : form.y + (root.active == 8131 ? data.y : root.active == 8100 || root.active == 8101 ? games.y : actions.y);
+            let bottom = top + (root.active == 8090 ? 54px : 123px);
+            if top + canvas.y + scroll.content-y < 0px { scroll.content-y = min(0px, -top - canvas.y + 8px); }
+            else if bottom + canvas.y + scroll.content-y > scroll.height { scroll.content-y = max(scroll.height - scroll.content-height, scroll.height - bottom - canvas.y - 8px); }
         }
+    }
+    background: #101215;
+    Image { x: 0px; y: 0px; width: parent.width; height: parent.height * 0.58; source: root.ambient; image-fit: fill; }
+    TouchArea { }
+    scroll := Flickable {
+        width: parent.width; height: parent.height;
+        content-width: self.width; content-height: max(self.height, canvas.height + 24px);
+        canvas := Rectangle {
+            width: min(1120px, parent.width - 36px);
+            property <length> banner-height: self.width < 600px ? 164px : 116px;
+            height: max(root.stacked ? 0px : root.short ? 500px : 648px, form.y + form.height + (root.short ? 10px : 30px));
+            x: (scroll.width - self.width) / 2; y: max(12px, (scroll.height - self.height) / 2);
+            brand := Rectangle {
+                x: 0px; y: 0px;
+                width: root.stacked ? parent.width : min(448px, parent.width * 0.40);
+                height: root.stacked ? parent.banner-height : parent.height;
+                border-radius: 24px; border-width: 1px; border-color: #ffffff1a; clip: true; background: #1c332d;
+                property <length> pad: self.width < 420px || root.stacked ? 18px : 40px;
+                Image { source: @image-url("../../assets/nexus-mark.svg"); x: parent.width - 349px; y: -80px; width: 388px; height: 388px; opacity: 0.047; }
+                Image { source: @image-url("../../assets/nexus-mark.svg"); x: parent.pad - 1px; y: root.stacked ? 22px : 48px; width: root.stacked ? 44px : 58px; height: self.width; }
+                Label { x: root.stacked ? 80px : parent.pad; y: root.stacked ? 12px : (parent.height - self.height) / 2;
+                    height: root.stacked ? 80px : 113px; font-size: root.stacked ? 24px : min(41px, (parent.width - 2 * parent.pad) / 8.6);
+                    font-weight: 700; text: root.title; }
+                report-button := SecondaryButton {
+                    x: root.stacked && parent.width >= 600px ? parent.width - self.width - 20px : parent.pad;
+                    y: parent.height - self.height - (root.stacked ? 18px : 31px);
+                    guard-touch-swipe: true; has-icon: true; icon: @image-url("../../assets/icons/external-link.svg");
+                    label: root.report; focus-id: 8090; clicked => { root.open-repository(); }
+                }
+            }
+            form := Rectangle {
+                x: root.stacked ? 0px : brand.width + min(64px, parent.width * 0.05714);
+                width: parent.width - self.x - (root.stacked ? 0px : 12px);
+                y: root.stacked ? parent.banner-height + 12px : 0px; height: actions.y + actions.height;
+                Label { y: root.short ? 0px : 19px; font-weight: 700; font-size: 32px; height: 46px; text: root.heading; }
+                change := Rectangle { y: root.short ? 48px : 82px; height: max(26px, later.preferred-height);
+                    Image { x: 0px; width: 18px; height: 18px; source: @image-url("../../assets/icons/cog.svg"); colorize: Tokens.muted; }
+                    later := Note { x: 28px; width: parent.width - self.x; height: parent.height; text: root.later; }
+                }
+                data := Rectangle {
+                    y: change.y + change.height + (root.short ? 14px : 57px); height: max(111px, data-path.y + data-path.height);
+                    Label { text: root.data-label; }
+                    data-hint := Note { y: 33px; width: parent.width; height: max(26px, self.preferred-height); text: root.data-hint; }
+                    data-path := Label { y: data-hint.y + data-hint.height + 7px; height: max(44px, self.preferred-height);
+                        width: parent.width - (data-browse.visible ? data-browse.width + 12px : 0px); text: root.data-root; wrap: char-wrap; font-size: 16px; font-weight: 500; }
+                    data-browse := Browse { visible: root.data-enabled; enabled: root.data-enabled && root.folder-enabled;
+                        x: parent.width - self.width; y: data-path.y; focus-id: 8131; label: root.browse-label; clicked => {root.browse-data();} }
+                }
+                divider := Rectangle { y: data.y + data.height + (root.short ? 9px : 30px); height: 1px; background: Tokens.dark-border; }
+                games := Rectangle {
+                    visible: !root.recovery; y: divider.y + root.gap; height: root.recovery ? 0px : max(112px, path-input.y + path-input.height);
+                    Label { text: root.folder-label; }
+                    Note { y: 33px; width: parent.width; text: root.folder-hint; }
+                    measure := Text { visible: false; text: root.install-root; width: game-browse.x - 16px; font-size: 16px; font-weight: 500; wrap: char-wrap; }
+                    path-input := TextField { x: -12px; y: 66px; width: game-browse.x + 8px; height: max(44px,measure.preferred-height); background: transparent; border-width: 0px; path-summary: true;
+                        focus-id: 8100; label: root.folder-label; text: root.install-root; enabled: root.folder-enabled;
+                        edited(value) => { root.field-edited(value); } }
+                    game-browse := Browse { x: parent.width - self.width; y: 66px; enabled: root.folder-enabled;
+                        focus-id: 8101; label: root.browse-label; clicked => {root.browse();} }
+                }
+                lower := Rectangle { visible: !root.recovery; y: games.y + games.height + (root.short ? 9px : 30px); height: 1px; background: Tokens.dark-border; }
+                note := Note { y: lower.y + (root.short ? 12px : 32px); height: max(26px, self.preferred-height); width: parent.width; text: root.sign-in-hint; }
+                actions := Rectangle {
+                    y: note.y + note.height + (root.short ? 10px : 28px); height: start-button.y + start-button.height;
+                    property <bool> stacked: login.visible && (root.slim || login.width + start-button.width + 12px > self.width);
+                    login := SecondaryButton { x: 0px; y: 0px; label: root.sign-in-label; visible: self.label != ""; focus-id: 8111;
+                        guard-touch-swipe: true; enabled: root.sign-in-enabled; busy: root.sign-in-busy; has-icon: !root.recovery;
+                        icon: @image-url("../../assets/icons/log-in.svg"); label-size: 15px; control-height: 48px; clicked => {root.sign-in();} }
+                    start-button := PrimaryButton { x: parent.width - self.width; y: parent.stacked ? 56px : 0px; label: root.start-label;
+                        has-icon: !root.recovery; icon: @image-url("../../assets/icons/rocket.svg"); label-size: 15px; control-height: 48px;
+                        focus-id: 8120; enabled: root.start-enabled; busy: root.saving; guard-touch-swipe: true; clicked => {root.start();} }
+                }
+            }
         }
     }
 }

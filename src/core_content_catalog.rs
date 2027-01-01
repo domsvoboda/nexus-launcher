@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 const MAX_OWNED_PRODUCTS: usize = 10_000;
 const MAX_RELATED_PRODUCTS: usize = 256;
+const MAX_RELATED_DEPTH: usize = 6;
 const MAX_PRODUCTS: usize = MAX_OWNED_PRODUCTS + MAX_RELATED_PRODUCTS;
 const BODY: u64 = 8 * 1024 * 1024;
 #[derive(Clone)]
@@ -86,7 +87,7 @@ fn parse_scoped(v: &Value, include_base_bundles: bool) -> io::Result<Product> {
                     bundles.insert(id.to_owned());
                 }
             }
-            if r["RelationshipType"] == "addOnParent" {
+            if r["RelationshipType"].as_str().is_some_and(|kind| kind.eq_ignore_ascii_case("AddOnParent")) {
                 if let Some(p) = r["RelatedProductId"].as_str().filter(|s| product_id(s)) {
                     parents.insert(p.to_owned());
                 }
@@ -181,17 +182,93 @@ struct Catalog {
     bundle_base: Option<String>,
 }
 
-/// A separate, small public lookup for launch. An add-on with no package
-/// cannot be discovered by enumerating installed DLC directories. These are
-/// only receipt-query hints; the runtime must still verify the account rights.
-pub(crate) fn launch_license_hints(base: &str, market: &str) -> Vec<String> {
-    if cfg!(test) || !product_id(base) || !market_code(market) { return Vec::new(); }
+/// Never refresh credentials during launch. Keep the existing bundle path
+/// independent of both the read-only library and the optional public index.
+pub(crate) fn launch_license_hints(profile: &std::path::Path, account: &str, base: &str, market: &str,
+    cancel: &std::sync::atomic::AtomicBool) -> Vec<String> {
+    if cfg!(test) || !product_id(base) || !market_code(market) || cancel.load(Ordering::Acquire) { return Vec::new(); }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    std::thread::scope(|scope| {
+        let bundle = scope.spawn(|| bundle_hints(base, market, deadline, cancel));
+        let library = scope.spawn(|| crate::core_entitlements::display_proof(profile, market, false,
+            || cancel.load(Ordering::Acquire) || Instant::now() >= deadline));
+        let mut catalog = Catalog::new(market);
+        let index = lookup_ids(base, market, &catalog, deadline, false).unwrap_or_default();
+        let mut ids = index.clone();
+        // A delisted product may be absent from SellableBy but already known
+        // from Manage content. This cache holds public metadata, never rights.
+        if let Some(cache) = CACHE.get().and_then(|cache| cache.lock().ok()) {
+            for ((region, id, _), (until, product)) in cache.iter() {
+                if region == market && *until > Instant::now() && product.as_ref().is_some_and(|p| launch_durable(p, base)) {
+                    ids.insert(id.clone());
+                }
+            }
+        }
+        let mut load = |batch: &[String]| {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() || cancel.load(Ordering::Acquire) { return Err(invalid("Content hint lookup timed out")); }
+            catalog.agent = ureq::Agent::config_builder().https_only(true).max_redirects(0)
+                .timeout_global(Some(remaining)).build().into();
+            catalog.load(batch.iter().cloned())?;
+            Ok(batch.iter().filter_map(|id| catalog.products.get(id).cloned()).collect())
+        };
+        // A slow or incomplete account feed must not suppress publicly verified
+        // candidates. As with bundle children, a hint still requires a signed
+        // receipt for the active account and the exact product and SKU in XGR.
+        let public = durable_hints(base, &index.into_iter().collect::<Vec<_>>(), &mut load);
+        let mut hints = Vec::new();
+        if let Ok(Ok((proof, _))) = library.join() {
+            hints = library_hints(base, account, market, &proof, ids, load);
+        }
+        for id in public.into_iter().chain(bundle.join().unwrap_or_default()) {
+            if !hints.contains(&id) { hints.push(id); }
+        }
+        hints
+    })
+}
+
+fn launch_durable(row: &Product, base: &str) -> bool {
+    row.id != base && row.kind == "Durable" && row.license_only && row.parents.iter().any(|id| id == base)
+}
+
+fn library_hints(base: &str, account: &str, market: &str, proof: &LibraryProof, ids: BTreeSet<String>,
+    mut load: impl FnMut(&[String]) -> io::Result<Vec<Product>>) -> Vec<String> {
+    if proof.account != account || proof.market != market || proof.expiry <= Utc::now() { return Vec::new(); }
+    // SellableBy is a priority index, not an admission rule. On a cold cache
+    // even the unfiltered index may omit a delisted, owned add-on. As in
+    // Manage content, look up public metadata by active library ID. Bound the
+    // extra work to one wave, after the title-specific matches, on the same
+    // deadline. Never send account data or the library list to the game.
+    let active = |id: &String| id != base && licensed(proof, id);
+    let preferred = ids.iter().filter(|id| active(id)).cloned().collect::<Vec<_>>();
+    let mut fallback = proof.entries.keys().filter(|id| !ids.contains(*id) && active(id))
+        .cloned().collect::<Vec<_>>();
+    fallback.sort_unstable();
+    fallback.truncate(80);
+    let mut hints = durable_hints(base, &preferred, &mut load);
+    hints.extend(durable_hints(base, &fallback, load));
+    hints.into_iter().filter(|id| licensed(proof, id)).collect()
+}
+
+fn durable_hints(base: &str, ids: &[String], mut load: impl FnMut(&[String]) -> io::Result<Vec<Product>>) -> BTreeSet<String> {
+    let mut hints = BTreeSet::new();
+    // At most four 20-product requests per wave. Keep earlier valid pages if
+    // a later batch fails, and never forward unrelated account entries.
+    for batch in ids.chunks(80) {
+        let Ok(rows) = load(batch) else { continue };
+        for row in rows {
+            if batch.contains(&row.id) && launch_durable(&row, base) { hints.insert(row.id); }
+        }
+    }
+    hints
+}
+
+fn bundle_hints(base: &str, market: &str, deadline: Instant, cancel: &std::sync::atomic::AtomicBool) -> Vec<String> {
     let mut catalog = Catalog::new(market);
     catalog.bundle_base = Some(base.into());
-    let deadline = Instant::now() + Duration::from_secs(2);
     related_license_hints(base, |ids| {
         let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() { return Err(invalid("Content hint lookup timed out")); }
+        if remaining.is_zero() || cancel.load(Ordering::Acquire) { return Err(invalid("Content hint lookup timed out")); }
         catalog.agent = ureq::Agent::config_builder().https_only(true).max_redirects(0)
             .timeout_global(Some(remaining)).build().into();
         catalog.load(ids.iter().cloned())?;
@@ -200,42 +277,77 @@ pub(crate) fn launch_license_hints(base: &str, market: &str) -> Vec<String> {
 }
 
 fn related_license_hints(base: &str, mut load: impl FnMut(&[String]) -> io::Result<Vec<Product>>) -> io::Result<Vec<String>> {
-    const BATCH: usize = 20;
     let Some(game) = load(&[base.into()])?.into_iter().find(|row| row.id == base && row.kind == "Game") else {
         return Ok(Vec::new());
     };
-    let bundles = game.bundles.into_iter().filter(|id| id != base).collect::<Vec<_>>();
-    if bundles.is_empty() || bundles.len() > BATCH { return Ok(Vec::new()); }
-    let children = load(&bundles)?.into_iter()
-        .filter(|row| bundles.contains(&row.id) && row.children.iter().any(|id| id == base))
-        .flat_map(|row| row.children).filter(|id| id != base).collect::<BTreeSet<_>>();
-    if children.is_empty() || children.len() > BATCH { return Ok(Vec::new()); }
-    Ok(load(&children.iter().cloned().collect::<Vec<_>>())?.into_iter()
-        .filter(|row| children.contains(&row.id) && row.kind == "Durable" && row.license_only
-            && row.parents.iter().any(|id| id == base))
-        .map(|row| row.id).collect::<BTreeSet<_>>().into_iter().collect())
+    // Editions can include passes which themselves contain package-free DLC.
+    // Visit each ID once, prioritizing direct children over deeper hints.
+    let mut seen = BTreeSet::from([game.id]);
+    let mut frontier = BTreeSet::from_iter(game.bundles);
+    let mut hints = Vec::new();
+    for depth in 1..=MAX_RELATED_DEPTH {
+        let ids = frontier.into_iter().filter(|id| !seen.contains(id))
+            .take(MAX_RELATED_PRODUCTS - seen.len()).collect::<Vec<_>>();
+        if ids.is_empty() { break; }
+        seen.extend(ids.iter().cloned());
+        frontier = BTreeSet::new();
+        let mut level = BTreeSet::new();
+        // One wave of four requests at most before checking the deadline again.
+        for batch in ids.chunks(80) {
+            let Ok(rows) = load(batch) else { continue };
+            for row in rows {
+                if !batch.contains(&row.id) { continue; }
+                if depth == 1 {
+                    if !row.children.iter().any(|id| id == base) { continue; }
+                } else if launch_durable(&row, base) {
+                    level.insert(row.id);
+                }
+                frontier.extend(row.children);
+            }
+        }
+        hints.extend(level);
+    }
+    Ok(hints)
 }
 
 const SELLABLE_PAGE: usize = 25;
+// StoreSDK also sends full product summaries (FH6: 71,502 bytes in one
+// window). Bound each response and skip that payload during deserialization.
+const SELLABLE_BODY: u64 = 256 * 1024;
 
-fn sellable_ids(mut fetch: impl FnMut(usize) -> io::Result<Value>) -> io::Result<BTreeSet<String>> {
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct SellablePage {
+    big_ids: Vec<String>,
+    has_more_pages: bool,
+}
+
+fn sellable_page(mut body: ureq::Body) -> io::Result<SellablePage> {
+    let raw = body.with_config().limit(SELLABLE_BODY).read_to_vec()
+        .map_err(|_| invalid("Invalid related Store response"))?;
+    // Serde also accepts positional arrays for structs; Store requires named fields.
+    if !raw.trim_ascii_start().starts_with(b"{") { return Err(invalid("Invalid related Store JSON")); }
+    let page: SellablePage = serde_json::from_slice(&raw).map_err(|_| invalid("Invalid related Store JSON"))?;
+    if page.big_ids.len() > SELLABLE_PAGE || !page.big_ids.iter().all(|id| product_id(id)) {
+        return Err(invalid("Invalid related Store products"));
+    }
+    Ok(page)
+}
+
+fn sellable_ids(mut fetch: impl FnMut(usize) -> io::Result<SellablePage>) -> io::Result<BTreeSet<String>> {
     let mut ids = BTreeSet::new();
     // BigIds is filtered after paging. Even an empty window consumes $top SKUs.
     for page in 0..64 {
-        let value = fetch(page * SELLABLE_PAGE)?;
-        let rows = value["BigIds"].as_array().filter(|a| a.len() <= SELLABLE_PAGE)
-            .ok_or_else(|| invalid("Invalid related Store products"))?;
-        for row in rows {
-            let id = row.as_str().filter(|id| product_id(id))
-                .ok_or_else(|| invalid("Invalid related Store product ID"))?;
-            ids.insert(id.to_owned());
-            if ids.len() > 128 { return Err(invalid("Too many related Store products")); }
-        }
-        match value["HasMorePages"].as_bool() {
-            Some(false) => return Ok(ids),
-            Some(true) => (),
-            None => return Err(invalid("Invalid Store paging flag")),
-        }
+        // Each page is validated atomically. A broken later window must not
+        // erase earlier candidates, which still require full product checks.
+        let window = match fetch(page * SELLABLE_PAGE) {
+            Ok(window) => window,
+            Err(e) if !ids.is_empty() && e.kind() != io::ErrorKind::Interrupted => return Ok(ids),
+            Err(e) => return Err(e),
+        };
+        ids.extend(window.big_ids);
+        if ids.len() > 128 { return Err(invalid("Too many related Store products")); }
+        if !window.has_more_pages { return Ok(ids); }
     }
     Err(invalid("Related Store lookup exceeded its page limit"))
 }
@@ -415,6 +527,28 @@ impl Catalog {
         Ok(())
     }
 }
+/// A package identity, never an entitlement. Ask only for the selected base,
+/// not its bundle or the parent-family hint attached to DLC.
+pub(crate) fn base_package_family(market: &str, base: &str, content: &str) -> io::Result<String> {
+    if !market_code(market) || !product_id(base) || !content_id(content) {
+        return Err(invalid("Invalid base package selection"));
+    }
+    let rows = Catalog::new(market).fetch_batch(&[base.to_owned()])?;
+    selected_family(&rows, base, content)
+}
+
+fn selected_family(rows: &[Product], base: &str, content: &str) -> io::Result<String> {
+    // parse_scoped rejects conflicting families for a given content ID.
+    if let [game] = rows {
+        if game.id == base && game.kind == "Game" && game.parents.is_empty() {
+            if let Some(pkg) = game.packages.iter().find(|p| p.content == content && p.parent_family.is_none()) {
+                return Ok(pkg.family.clone());
+            }
+        }
+    }
+    Err(invalid("The selected base package family is unavailable"))
+}
+
 fn licensed(proof: &LibraryProof, id: &str) -> bool {
     let now = Utc::now();
     proof.expiry > now
@@ -534,7 +668,7 @@ pub(crate) fn populate(plan: &mut Value, proof: &LibraryProof) -> io::Result<()>
     let mut graph = BTreeSet::new();
     let mut depth = 0;
     while !frontier.is_empty() {
-        if depth > 6 || graph.len() + frontier.len() > MAX_RELATED_PRODUCTS {
+        if depth > MAX_RELATED_DEPTH || graph.len() + frontier.len() > MAX_RELATED_PRODUCTS {
             return Err(invalid("Related content graph is too large or deep"));
         }
         graph.extend(frontier.iter().cloned());
@@ -711,7 +845,7 @@ pub(crate) fn discover_with_titles(
                 "Content discovery cancelled",
             ));
         }
-        if depth > 6 || graph.len() + frontier.len() > 256 {
+        if depth > MAX_RELATED_DEPTH || graph.len() + frontier.len() > MAX_RELATED_PRODUCTS {
             return Err(invalid("Related content graph exceeds its bounds"));
         }
         let mut next = BTreeSet::new();
@@ -730,7 +864,7 @@ pub(crate) fn discover_with_titles(
             }
         }
         next.retain(|key| !graph.contains(key));
-        if graph.len() + next.len() > 256 {
+        if graph.len() + next.len() > MAX_RELATED_PRODUCTS {
             return Err(invalid("Related content graph exceeds its bounds"));
         }
         catalog.load(next.iter().cloned())?;
@@ -757,6 +891,9 @@ pub(crate) fn download_ids(base: &str, market: &str, cancel: std::sync::Arc<std:
         let mut catalog = Catalog::new(market);
         catalog.cancel = cancel;
         let deadline = Instant::now() + Duration::from_secs(8);
+        lookup_ids(base, market, &catalog, deadline, true)
+}
+fn lookup_ids(base: &str, market: &str, catalog: &Catalog, deadline: Instant, purchase: bool) -> io::Result<BTreeSet<String>> {
         sellable_ids(|skip| {
             if catalog.cancel.load(Ordering::Acquire) {
                 return Err(io::Error::new(io::ErrorKind::Interrupted, "Content discovery cancelled"));
@@ -767,12 +904,11 @@ pub(crate) fn download_ids(base: &str, market: &str, cancel: std::sync::Arc<std:
             url.query_pairs_mut().append_pair("value", base).append_pair("market", market)
                 .append_pair("languages", "en-US").append_pair("$top", &SELLABLE_PAGE.to_string())
                 .append_pair("$skip", &skip.to_string()).append_pair("fieldsTemplate", "StoreSDK")
-                .append_pair("actionFilter", "Purchase").append_pair("alternateId", "SellableBy");
-            let mut reply = catalog.agent.get(url.as_str()).config().timeout_global(Some(remaining)).build()
+                .append_pair("alternateId", "SellableBy");
+            if purchase { url.query_pairs_mut().append_pair("actionFilter", "Purchase"); }
+            let reply = catalog.agent.get(url.as_str()).config().timeout_global(Some(remaining)).build()
                 .call().map_err(|_| invalid("Related Store lookup unavailable"))?;
-            let raw = reply.body_mut().with_config().limit(65536).read_to_vec()
-                .map_err(|_| invalid("Invalid related Store response"))?;
-            serde_json::from_slice(&raw).map_err(|_| invalid("Invalid related Store JSON"))
+            sellable_page(reply.into_body())
         })
 }
 impl ContentDiscovery {
@@ -785,15 +921,22 @@ impl ContentDiscovery {
         let mut catalog = Catalog::new(&self.market);
         catalog.cancel = cancel;
         catalog.load(ids.into_iter().filter(|id| id != &self.base && !self.products.contains_key(id)))?;
-        for (id, product) in catalog.products {
+        self.include_sellable(catalog.products.into_values().collect());
+        Ok(())
+    }
+
+    fn include_sellable(&mut self, mut products: Vec<Product>) {
+        // Keep existing downloads first. Fill remaining slots with directly
+        // related durables even when a pass or edition omitted their IDs.
+        products.sort_by_key(|product| product.packages.is_empty());
+        for product in products {
             if self.related.len() >= 128 { break; }
-            if matches!(product.kind.as_str(), "Durable" | "GameAddOn") && product.parents.contains(&self.base)
-                && !product.packages.is_empty() {
-                self.related.insert(id.clone());
-                self.products.insert(id, product);
+            if launch_durable(&product, &self.base) || (matches!(product.kind.as_str(), "Durable" | "GameAddOn")
+                && product.parents.contains(&self.base) && !product.packages.is_empty()) {
+                self.related.insert(product.id.clone());
+                self.products.insert(product.id.clone(), product);
             }
         }
-        Ok(())
     }
 
     pub(crate) fn download_checks<'a>(&'a self, proof: &LibraryProof) -> Vec<&'a str> {
@@ -838,7 +981,7 @@ impl ContentDiscovery {
                 if !visited.insert(id.clone()) {
                     continue;
                 }
-                if visited.len() > 256 {
+                if visited.len() > MAX_RELATED_PRODUCTS {
                     return Err(invalid("Related license-check graph exceeds its bound"));
                 }
                 if self.related.contains(&id) {
@@ -921,19 +1064,93 @@ impl ContentDiscovery {
 }
 
 #[cfg(test)]
+fn fixture_page(value: Value) -> io::Result<SellablePage> {
+    sellable_page(ureq::Body::builder().data(value.to_string()))
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_store_id_requires_exact_retail_base_package() {
+        let base = "AAA000000001";
+        let cid = "12345678-1234-abcd-9876-123456789abc";
+        let pkg = json!({"ContentId":cid,"PackageFamilyName":"Example.Game_publisher",
+            "PackageFormat":"MSIXVC","Architectures":["x64"],
+            "PlatformDependencies":[{"PlatformName":"Windows.Desktop"}]});
+        let product = json!({"ProductId":base,"ProductType":"Game","DisplaySkuAvailabilities":[
+            {"Sku":{"Properties":{"IsTrial":false,"IsPreOrder":false,"Packages":[pkg]}}}]});
+        let rows = [parse(&product).unwrap()];
+        assert_eq!(selected_family(&rows, base, cid).unwrap(), "Example.Game_publisher");
+        assert!(selected_family(&rows, "AAA000000002", cid).is_err());
+        assert!(selected_family(&rows, base, "12345678-1234-abcd-9876-123456789aba").is_err());
+        assert!(selected_family(&[], base, cid).is_err());
+        for variant in ["trial", "dlc", "parent", "unavailable", "console", "conflict"] {
+            let mut raw = product.clone();
+            let sku = &mut raw["DisplaySkuAvailabilities"][0]["Sku"]["Properties"];
+            match variant {
+                "trial" => sku["IsTrial"] = true.into(),
+                "dlc" => raw["ProductType"] = "GameAddOn".into(),
+                "parent" => sku["Packages"][0]["MainPackageFamilyNameForDlc"] = "Other.Game_pub".into(),
+                "unavailable" => sku["Packages"][0]["PackageFamilyName"] = Value::Null,
+                "console" => sku["Packages"][0]["PackageFormat"] = "XVC".into(),
+                _ => {
+                    let mut rival = pkg.clone();
+                    rival["PackageFamilyName"] = "Other.Game_pub".into();
+                    sku["Packages"] = json!([pkg,rival]);
+                }
+            }
+            assert!(parse(&raw).and_then(|p| selected_family(&[p], base, cid)).is_err(), "{variant}");
+        }
+    }
+
     #[test]
     fn sellable_windows_advance_over_empty_pages_and_reject_invalid_data() {
         let mut offsets = Vec::new();
         let ids = sellable_ids(|skip| {
             offsets.push(skip);
-            Ok(json!({"BigIds": if skip == 0 { vec![] } else { vec!["AAA000000001"] }, "HasMorePages":skip<50}))
+            fixture_page(json!({"BigIds": if skip == 0 { vec![] } else { vec!["AAA000000001"] }, "HasMorePages":skip<50}))
         }).unwrap();
         assert_eq!(offsets, [0,25,50]);
         assert_eq!(ids, BTreeSet::from(["AAA000000001".to_owned()]));
-        assert!(sellable_ids(|_| Ok(json!({"BigIds":["bad"],"HasMorePages":false}))).is_err());
-        assert!(sellable_ids(|_| Ok(json!({"BigIds":[],"HasMorePages":true}))).is_err());
+        assert!(sellable_ids(|_| fixture_page(json!({"BigIds":["bad"],"HasMorePages":false}))).is_err());
+        assert!(sellable_ids(|_| fixture_page(json!({"BigIds":[],"HasMorePages":true}))).is_err());
+    }
+
+    #[test]
+    fn sellable_windows_bound_bytes_and_keep_only_complete_pages() {
+        let large = |size| {
+            let mut raw = br#"{"BigIds":["9N455JB6GV10"],"HasMorePages":false,"Products":[{"title":""#.to_vec();
+            raw.resize(size - 4, b'x');
+            raw.extend_from_slice(br#""}]}"#);
+            sellable_page(ureq::Body::builder().data(raw))
+        };
+        let ids = sellable_ids(|skip| match skip {
+            0 => fixture_page(json!({"BigIds":["9MZ15R3NHPSK"],"HasMorePages":true})),
+            25 => fixture_page(json!({"BigIds":[],"HasMorePages":true})),
+            50 => large(71_502),
+            _ => panic!(),
+        }).unwrap();
+        assert_eq!(ids, BTreeSet::from(["9MZ15R3NHPSK".into(), "9N455JB6GV10".into()]));
+        assert!(large(SELLABLE_BODY as usize + 1).is_err());
+        assert!(sellable_page(ureq::Body::builder().data(b"{".to_vec())).is_err());
+        for bad in [json!([["9N455JB6GV10"],false]), json!({"BigIds":[]}), json!({"BigIds":[],"HasMorePages":"false"}),
+            json!({"BigIds":["9N455JB6GV10","bad"],"HasMorePages":false}),
+            json!({"BigIds":vec!["9N455JB6GV10";26],"HasMorePages":false})] {
+            assert!(fixture_page(bad.clone()).is_err());
+            let partial = sellable_ids(|skip| if skip == 0 {
+                fixture_page(json!({"BigIds":["9MZ15R3NHPSK"],"HasMorePages":true}))
+            } else { fixture_page(bad.clone()) }).unwrap();
+            assert_eq!(partial, BTreeSet::from(["9MZ15R3NHPSK".into()]));
+        }
+        assert!(sellable_ids(|skip| fixture_page(json!({
+            "BigIds": (skip..skip+25).map(|id|format!("A{id:011}")).collect::<Vec<_>>(),
+            "HasMorePages":true
+        }))).is_err());
+        let cancelled = sellable_ids(|skip| if skip == 0 {
+            fixture_page(json!({"BigIds":["9MZ15R3NHPSK"],"HasMorePages":true}))
+        } else { Err(io::ErrorKind::Interrupted.into()) });
+        assert_eq!(cancelled.unwrap_err().kind(), io::ErrorKind::Interrupted);
     }
     #[test]
     fn content_feature_requires_rights_and_an_unambiguous_parent_family() {
@@ -1033,6 +1250,46 @@ mod discovery_tests {
     }
 
     #[test]
+    fn active_library_hints_are_parent_bound_not_a_purchase_list() {
+        const BASE: &str = "9PC1ZMD65L0T";
+        const DREDGE: &str = "9PJFVMDM1QLT";
+        const GODZILLA: &str = "9NTH8ZLDHJ4M";
+        let (_, mut proof) = fixture();
+        let ids = sellable_ids(|skip| fixture_page(match skip {
+            0 => json!({"BigIds":[DREDGE],"HasMorePages":true}),
+            25 => json!({"BigIds":[],"HasMorePages":true}),
+            50 => json!({"BigIds":[DREDGE,GODZILLA],"HasMorePages":false}),
+            _ => panic!(),
+        })).unwrap();
+        let durable = |id, parent, packages: Value| parse(&json!({"ProductId":id,"ProductType":"Durable",
+            "MarketProperties":[{"RelatedProducts":[{"RelationshipType":"AddOnParent","RelatedProductId":parent}]}],
+            "DisplaySkuAvailabilities":[{"Sku":{"Properties":{"IsTrial":false,"Packages":packages}}}]})).unwrap();
+        let rows = [durable(DREDGE, BASE, json!([])), durable(GODZILLA, BASE, json!([]))];
+        let public = durable_hints(BASE, &[GODZILLA.into()], |_| Ok(rows.to_vec()));
+        assert_eq!(public, BTreeSet::from([GODZILLA.to_owned()]));
+        let hints = |proof: &LibraryProof, rows: &[Product]| library_hints(BASE, "fixture", "CZ", proof, ids.clone(), |_| Ok(rows.to_vec()));
+        proof.entries.insert(DREDGE.into(), ("owned", proof.expiry));
+        assert_eq!(hints(&proof, &rows), [DREDGE]);
+        proof.entries.insert(GODZILLA.into(), ("gamepass", proof.expiry));
+        assert_eq!(hints(&proof, &rows), [GODZILLA, DREDGE]);
+        assert_eq!(library_hints(BASE, "fixture", "CZ", &proof, BTreeSet::new(), |batch| {
+            assert!(batch.iter().all(|id| proof.entries.contains_key(id)));
+            Ok(rows.to_vec())
+        }), [GODZILLA, DREDGE]);
+        assert!(hints(&proof, &[durable(DREDGE, "AAA000000001", json!([])), durable(GODZILLA, BASE, json!([{}]))]).is_empty());
+        proof.entries.get_mut(DREDGE).unwrap().1 = Utc::now();
+        assert_eq!(hints(&proof, &rows), [GODZILLA]);
+        proof.market = "GB".into();
+        assert!(hints(&proof, &rows).is_empty());
+        proof.market = "CZ".into();
+        proof.account = "other".into();
+        assert!(hints(&proof, &rows).is_empty());
+        proof.account = "fixture".into();
+        proof.expiry = Utc::now();
+        assert!(hints(&proof, &rows).is_empty());
+    }
+
+    #[test]
     fn launch_hints_find_everspace_entitlement_only_dlc_without_carrying_over_other_products() {
         const BASE: &str = "9PFX7F33KVG8";
         const BUNDLE: &str = "9NWM072LFBN3";
@@ -1052,6 +1309,104 @@ mod discovery_tests {
         let load = |ids: &[String]| Ok(rows.iter().filter(|row| ids.contains(&row.id)).cloned().collect());
         assert_eq!(related_license_hints(BASE, load).unwrap(), [SUPPORTER, TITANS]);
         assert!(related_license_hints(BASE, |_| Err(invalid("fixture outage"))).is_err());
+    }
+
+    #[test]
+    fn fh6_electric_buzz_is_a_nested_hint_and_never_a_catalog_grant() {
+        const BASE: &str = "9NR1R1XWLCNB";
+        const EDITION: &str = "9NQ1H88ZH2D7";
+        const PASS: &str = "9NTBFBZMB84T";
+        const BUZZ: &str = "9MZ15R3NHPSK";
+        let mut game = product(BASE, "Game");
+        game.bundles.push(EDITION.into());
+        let mut edition = product(EDITION, "Game");
+        edition.children = vec![BASE.into(), PASS.into()];
+        let mut pass = product(PASS, "Durable");
+        pass.parents.push(BASE.into());
+        pass.license_only = true;
+        // The real pass has 30 cars. Include duplicate and back edges as well.
+        pass.children = (0..29).map(|i| format!("A{i:011}")).collect();
+        pass.children.extend([BUZZ, BUZZ, EDITION, PASS].map(str::to_owned));
+        let car = parse(&json!({"ProductId":BUZZ,"ProductType":"Durable",
+            "MarketProperties":[{"RelatedProducts":[{"RelationshipType":"addOnParent","RelatedProductId":BASE}]}],
+            "DisplaySkuAvailabilities":[{"Sku":{"SkuId":"0010","Properties":{"IsTrial":false,"Packages":[]}},
+                "Availabilities":[{"Conditions":{"ClientConditions":{"AllowedPlatforms":[{"PlatformName":"Windows.Desktop"}]}}}]}]})).unwrap();
+        let products = [game, edition, pass, car.clone()].map(|p| (p.id.clone(), p));
+        let products = BTreeMap::from(products);
+        let mut seen = BTreeSet::new();
+        let hints = related_license_hints(BASE, |ids| {
+            assert!(ids.iter().all(|id| seen.insert(id.clone())));
+            Ok(ids.iter().filter_map(|id| products.get(id).cloned()).collect())
+        }).unwrap();
+        assert_eq!(seen.len(), 33);
+        assert_eq!(hints, [PASS, BUZZ]);
+
+        let (_, mut proof) = fixture();
+        proof.entries = [(BASE.into(), ("gamepass", proof.expiry))].into();
+        let mut d = ContentDiscovery {
+            graph: products.keys().cloned().collect(), products, related: BTreeSet::from([BUZZ.into()]),
+            account: proof.account.clone(), market: proof.market.clone(), base: BASE.into(), name: "FH6".into(),
+        };
+        let row = |d: &ContentDiscovery, p: &LibraryProof| d.items(p, &[]).unwrap().remove(0);
+        assert_eq!(row(&d, &proof)["status"], "unlicensed");
+        proof.entries.insert(PASS.into(), ("owned", proof.expiry));
+        assert_eq!(row(&d, &proof)["status"], "license-only");
+        assert!(row(&d, &proof).get("access").is_none());
+
+        // Without the pass edge, the Purchase index can supply the missing row,
+        // but the pass alone no longer even provides an inclusion hint.
+        d.products.get_mut(PASS).unwrap().children.clear();
+        d.products.remove(BUZZ);
+        d.graph.remove(BUZZ);
+        d.related.clear();
+        let mut foreign = car.clone();
+        foreign.id = "AAA000000001".into();
+        foreign.parents = vec![EDITION.into()];
+        d.include_sellable(vec![foreign, car]);
+        assert_eq!(d.related, BTreeSet::from([BUZZ.into()]));
+        assert_eq!(row(&d, &proof)["status"], "unlicensed");
+        assert!(row(&d, &proof).get("access").is_none());
+        assert_eq!(d.download_checks(&proof), [BASE]);
+        proof.entries.insert(BUZZ.into(), ("owned", proof.expiry));
+        assert_eq!(row(&d, &proof)["access"], "owned");
+        assert_eq!(row(&d, &proof)["installable"], false);
+        assert!(d.selected_package(&proof, BUZZ).is_err());
+        proof.account = "separate-player".into();
+        assert!(d.items(&proof, &[]).is_err());
+    }
+
+    #[test]
+    fn nested_hints_bound_depth_and_width_and_keep_earlier_matches() {
+        let base = "AAA000000001";
+        let edition = "AAA000000002";
+        for width in [1, 128] {
+            let mut count = 0;
+            let mut depth = 0;
+            let hints = related_license_hints(base, |ids| {
+                count += ids.len();
+                assert!(ids.len() <= 80 && count <= MAX_RELATED_PRODUCTS);
+                let mut rows = Vec::new();
+                for id in ids {
+                    let mut row = product(id, "Durable");
+                    if id == base {
+                        row.kind = "Game".into();
+                        row.bundles.push(edition.into());
+                    } else {
+                        row.parents.push(base.into());
+                        row.license_only = true;
+                        let level = if id == edition { 1 } else { id[1..3].parse().unwrap() };
+                        depth = depth.max(level);
+                        row.children = (0..width).map(|i| format!("B{:02}{i:09}",level+1)).collect();
+                        if id == edition { row.children.push(base.into()); }
+                    }
+                    rows.push(row);
+                }
+                Ok(rows)
+            }).unwrap();
+            assert_eq!(count, if width == 1 { MAX_RELATED_DEPTH + 1 } else { MAX_RELATED_PRODUCTS });
+            assert!(depth <= MAX_RELATED_DEPTH);
+            assert_eq!(hints.len(), count - 2);
+        }
     }
 
     fn fixture() -> (ContentDiscovery, LibraryProof) {

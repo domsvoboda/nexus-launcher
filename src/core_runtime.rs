@@ -170,8 +170,16 @@ const CLOUD_SAVE_LOADERS: [&str; 2] = [
 /// Recheck the optional contract against the captured managed manifest,
 /// never against a freshly selected pointer or an unverified capability flag.
 impl Resolved {
+    pub(crate) fn supports_content_roots_v2(&self) -> bool {
+        self.supports_xgame_runtime_feature("xpackage-content-roots-v2")
+    }
     pub(crate) fn supports_game_invites(&self) -> bool {self.supports_xgame_runtime_feature("xgame-invitations-v1")}
     pub(crate) fn supports_offline_identity(&self) -> bool {self.supports_xgame_runtime_feature("xuser-offline-identity-v2")}
+    pub(crate) fn supports_xinput_steam_xbox(&self) -> bool {
+        !self.legacy && self.xgame_contract_metadata().is_ok_and(|(_, metadata)| {
+            metadata["features"].as_array().is_some_and(|f| f.iter().any(|v| v == "xinput-steam-xbox-v1"))
+        })
+    }
     /// Validate both save SDKs and the Wine loaders that prohibit fallback to
     /// a different SDK when a game opts out of cloud saves.
     pub(crate) fn supports_cloud_save_disable(&self) -> bool {
@@ -300,6 +308,23 @@ mod invite_tests {
         assert!(!write(&[]).supports_game_invites());
         assert!(!write(&[]).supports_offline_identity());
         assert!(!write(&[]).supports_cloud_save_disable());
+        assert!(!write(&[]).supports_xinput_steam_xbox());
+        assert!(!write(&["xpackage-content-v1"]).supports_content_roots_v2());
+        let roots = write(&["xpackage-content-roots-v2"]);
+        assert!(roots.supports_content_roots_v2());
+        fs::write(root.join(XGAME_DLLS[1]), b"rolled back").unwrap();
+        assert!(!roots.supports_content_roots_v2());
+        fs::write(root.join(XGAME_DLLS[1]), b"fixture dll").unwrap();
+        let mut xbox = write(&["xinput-steam-xbox-v1"]);
+        for family in ["nexus", "nexus-cachyos"] {
+            xbox.family = family.into();
+            assert!(xbox.supports_xinput_steam_xbox());
+        }
+        xbox.legacy = true;
+        assert!(!xbox.supports_xinput_steam_xbox());
+        xbox.legacy = false;
+        fs::write(root.join(patch), br#"{"features":["xinput-steam-xbox-v1"],"edited":true}"#).unwrap();
+        assert!(!xbox.supports_xinput_steam_xbox());
     }
 
     #[test]
@@ -817,6 +842,11 @@ pub(crate) fn requires_managed_import(game: &Value) -> bool {
 }
 pub(crate) fn select_for_game(root: &Path, selection: &str, game: &Value) -> io::Result<Resolved> {
     select_for_game_mode(root,selection,game,true)
+}
+pub(crate) fn extended_content(snapshot: &Value, game: &Value) -> bool {
+    root_for_game(snapshot, game).and_then(|root| {
+        select_for_game_mode(&root, crate::core_prefix::selection(game)?, game, false)
+    }).is_ok_and(|runtime| runtime.supports_content_roots_v2())
 }
 fn select_for_game_mode(root:&Path,selection:&str,game:&Value,verify_payload:bool)->io::Result<Resolved> {
     if requires_managed_import(game) {

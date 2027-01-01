@@ -370,8 +370,8 @@ mod tests {
         }
         let proton = root.join("proton");
         let server = root.join("files/bin/wineserver");
-        std::fs::write(&proton,"#!/bin/sh\nprintf '%s\\n' \"$TRACE\" \"$TOOL_LAYER\" \"$SteamGameId\" \"$@\" \"$WINEUSERLOCALE\" \"$XODUS_PACKAGE_LOCALE\" \"$LC_ALL\" \"$PATH\" > \"$WINEPREFIX/game-observed\"\n").unwrap();
-        std::fs::write(&server,"#!/bin/sh\nprintf '%s|%s|%s|%s|%s|%s\\n' \"$1\" \"${TRACE-unset}\" \"${TOOL_LAYER-unset}\" \"$SteamGameId\" \"${WINEUSERLOCALE-unset}\" \"${XODUS_PACKAGE_LOCALE-unset}\" >> \"$WINEPREFIX/helpers-observed\"\n").unwrap();
+        std::fs::write(&proton,"#!/bin/sh\n[ \"$NEXUS_XINPUT_STEAM_XBOX\" = 1 ] || exit 1\nprintf '%s\\n' \"$TRACE\" \"$TOOL_LAYER\" \"$SteamGameId\" \"$@\" \"$WINEUSERLOCALE\" \"$XODUS_PACKAGE_LOCALE\" \"$LC_ALL\" \"$PATH\" > \"$WINEPREFIX/game-observed\"\n").unwrap();
+        std::fs::write(&server,"#!/bin/sh\n[ -z \"${NEXUS_XINPUT_STEAM_XBOX+x}\" ] || exit 1\nprintf '%s|%s|%s|%s|%s|%s\\n' \"$1\" \"${TRACE-unset}\" \"${TOOL_LAYER-unset}\" \"$SteamGameId\" \"${WINEUSERLOCALE-unset}\" \"${XODUS_PACKAGE_LOCALE-unset}\" >> \"$WINEPREFIX/helpers-observed\"\n").unwrap();
         for path in [&proton, &server] {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
@@ -386,7 +386,9 @@ mod tests {
             )
             .unwrap(),
         );
-        plan.tools=Some(crate::game_tools::Options::parse(&serde_json::json!({"launchOptions":"TRACE=game-only /usr/bin/env TOOL_LAYER=custom %command% '--literal=$HOME'"})).unwrap().capture(slot.path(),false).unwrap());
+        let mut options = crate::game_tools::Options::parse(&serde_json::json!({"launchOptions":"TRACE=game-only /usr/bin/env TOOL_LAYER=custom %command% '--literal=$HOME'"})).unwrap();
+        assert!(options.apply_xbox_compatibility(&serde_json::json!({"xboxControllerCompatibility":true}), || true).is_none());
+        plan.tools = Some(options.capture(slot.path(),false).unwrap());
         plan.locale = Some(crate::game_locale::Captured::capture("zh-Hant").unwrap());
         let private = crate::play_context::create_runner_directory(&profile).unwrap();
         let file = private.path().join("session.json");
