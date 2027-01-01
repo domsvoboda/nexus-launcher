@@ -638,7 +638,7 @@ impl Controller {
     pub(crate) fn deck_frame(&mut self, ui:&App, sample:Option<(&str,&crate::input::PadFrame)>, launcher_active:bool, connected:bool) -> bool {
         let was = self.deck.captured();
         let desktop=crate::deck_guide::desktop();
-        let enabled=desktop || self.guide_shortcut.deck_enabled();
+        let enabled=(desktop && self.guide_shortcut.enabled()) || self.guide_shortcut.deck_enabled();
         let link = (|| {
             // A late capture or picker may not take over a keyboard-owned surface.
             if !was && self.guide.is_some() {return None;}
@@ -2174,9 +2174,10 @@ mod tests {
             "games":[{"id":"demo","title":"Fixture"}],"gameOperation":{"kind":"launch","status":"running","id":"demo-run","gameId":"demo","offline":false,"invitePreviews":[preview]}});
         c.apply_snapshot(&ui,&data);
         c.guide_shortcut.gaming=true;
-        c.guide_shortcut.deck=Some(false);
+        assert!(!c.guide_shortcut.deck_enabled());
         assert!(c.guide_enabled(), "keyboard Overlay remains available without a pad lease");
-        c.guide_shortcut.deck=Some(true);
+        c.guide_shortcut.status = crate::platform::guide_shortcut::Status::Active("Alt+G".into());
+        assert!(c.guide_shortcut.deck_enabled());
         assert!(c.guide_enabled(), "an older runtime must not disable keyboard access");
         c.social_open=true;c.social.tab="friends".into();c.social.identity=Some("fixture".into());
         let rows: Vec<_>=(1..=45).map(|id|json!({"gamertag":"Same","xuid":id.to_string(),"online":id<45})).collect();

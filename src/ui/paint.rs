@@ -2878,21 +2878,10 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
     ui.set_settings_auto_update_enabled(ctrl.supports_setting(auto_update)&&ctrl.implemented("update-installed-game"));
     ui.set_settings_controller_title(t.t("native.controllers_baebf11e83").into());
     ui.set_settings_controller_help(t.t("native.defaults_for_all_games_override_them_in_ea_721ea6a0ec").into());
-    let mut controller_rows: Vec<_> = [(DUAL_SENSE, 6126), (DUAL_SHOCK_4, 6127)].into_iter().map(|(key, focus_id)| crate::generated::ToggleRow {
+    let controller_rows: Vec<_> = [(DUAL_SENSE, 6126), (DUAL_SHOCK_4, 6127)].into_iter().map(|(key, focus_id)| crate::generated::ToggleRow {
         key: key.into(), label: ctrl.controller_label(key).into(), detail: controller_help(&t, key).into(),
         checked: ctrl.controller_default(key), enabled: ctrl.controller_default_editable(key), as_switch: true, focus_id,
     }).collect();
-    let shortcut = &ctrl.guide_shortcut;
-    if shortcut.gaming {
-        let available = ctrl.guide_shortcut_available() && ctrl.guide_display.status == crate::native_overlay::DisplayCapability::Ready;
-        let detail = if shortcut.deck_save_failed { t.text("Preference could not be saved.") }
-            else if !available { t.t("guide.deck_unavailable") }
-            else { format!("{} {}", t.t("guide.deck_setup"), t.t("guide.deck_runtime")) };
-        controller_rows.push(crate::generated::ToggleRow {
-            key: "guide-gamepad".into(), label: t.t("guide.deck_chord").into(), detail: detail.into(),
-            checked: shortcut.deck_enabled(), enabled: available || shortcut.deck_enabled(), as_switch: true, focus_id: 6189,
-        });
-    }
     ui.set_settings_controller_defaults(sync_model(ui.get_settings_controller_defaults(), controller_rows));
     ui.set_settings_launcher_version(env!("CARGO_PKG_VERSION").into());
     ui.set_settings_release_notes_label(t.t("native.what_s_new_135e912e89").into());
@@ -3106,6 +3095,15 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
         use crate::platform::guide_shortcut::Status;
         let shortcut = &ctrl.guide_shortcut;
         let available = ctrl.guide_shortcut_available();
+        ui.set_settings_guide_help(if shortcut.preference_problem && !shortcut.enabled() {
+            t.text("Preference could not be saved.")
+        } else if !shortcut.gaming {
+            String::new()
+        } else if !available || ctrl.guide_display.status != crate::native_overlay::DisplayCapability::Ready {
+            t.t("guide.deck_unavailable")
+        } else {
+            format!("{} {}", t.t("guide.deck_setup"), t.t("guide.deck_runtime"))
+        }.into());
         let status = match &shortcut.status {
             Status::Waiting => t.text("Approve the shortcut in your desktop settings."),
             Status::Active(key) => format!("{}: {key}", t.text("Global shortcut")),
