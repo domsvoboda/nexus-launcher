@@ -4392,13 +4392,6 @@ impl Controller {
                     }
                 }
             }
-            "settings-controller-default" if target == "guide-gamepad" && ready && self.page == "settings"
-                && self.dialog.is_none() && self.picker.is_none() && matches!(value, "true" | "false")
-                && self.guide_shortcut.gaming && (value == "false" || (self.guide_shortcut_available()
-                    && self.guide_display.status == crate::native_overlay::DisplayCapability::Ready)) => {
-                self.guide_shortcut.set_deck(value == "true");
-                self.paint(ui);
-            }
             "settings-controller-default" if ready && self.page == "settings" && self.dialog.is_none()
                 && self.picker.is_none() && matches!(value, "true" | "false") && self.controller_default_editable(target) => {
                 if let Err(reason) = self.send(ui, wire, "update-settings", vec![json!({(target): value == "true"})], "save-controller-default") {

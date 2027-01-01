@@ -65,6 +65,28 @@ pub(crate) fn forward_configuration(command: &mut Command) {
 const PROTON: &str = "fe162c70376f9cb78a9f53754eaec4eacb644179f3b92f1b036311b3595d0fea";
 const WINESERVER: &str = "aa501c85e88beeeade14b7106ff9203a4a0bf60163d5243b15adca843cb85238";
 
+fn controller_guide_session(
+    profile: &Path,
+    runtime: &crate::core_runtime::Resolved,
+    steam: bool,
+    tools: &crate::game_tools::Captured,
+) -> Option<String> {
+    if runtime.legacy || !matches!(runtime.family.as_str(), "nexus" | "nexus-cachyos") {
+        return None;
+    }
+    let gaming = std::env::var_os("NEXUS_RUST_GAMESCOPE_GUIDE").is_some();
+    let eligible = if steam {
+        gaming && tools.environment.get("PROTON_NO_STEAMINPUT").map(String::as_str) != Some("1")
+    } else {
+        crate::deck_guide::desktop()
+    };
+    if !eligible || !crate::platform::guide_shortcut::overlay_preference(profile, gaming, steam).0 {
+        return None;
+    }
+    // Old Wine builds do not reply to the handshake and keep normal input.
+    crate::deck_guide::session().ok()
+}
+
 fn unavailable() -> io::Error {
     invalid("The isolated game session is unavailable")
 }
@@ -228,6 +250,73 @@ pub(crate) fn shared_readiness(profile: &Path, game: &Value, snapshot: &Value,
     }
     Ok(())
 }
+#[cfg(test)]
+#[test]
+fn controller_guide_session_follows_the_overlay_switch_without_a_keyboard() {
+    use crate::platform::guide_shortcut::{Shortcut, Status};
+    // Keep display and portal fixtures out of other tests and off the real desktop.
+    if std::env::var_os("NEXUS_TEST_GUIDE").is_none() {
+        let home = tempfile::tempdir().unwrap();
+        for desktop in ["gamescope", "KDE"] {
+            let mut child = Command::new("/proc/self/exe");
+            child.env_clear().env("HOME", home.path()).env("TMPDIR", home.path())
+                .env("NEXUS_TEST_GUIDE", "1").env("XDG_CURRENT_DESKTOP", desktop)
+                .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/nexus-test-bus")
+                .args(["--exact", std::thread::current().name().unwrap()]);
+            if desktop == "gamescope" {
+                child.env("NEXUS_RUST_GAMESCOPE_GUIDE", "1");
+            } else {
+                child.env("XDG_SESSION_TYPE", "wayland").env("WAYLAND_DISPLAY", "wayland-1").env("DISPLAY", ":1");
+            }
+            assert!(child.status().unwrap().success());
+        }
+        return;
+    }
+    let temp = tempfile::tempdir_in(crate::core::profiles_root()).unwrap();
+    let profile = temp.path().join("service");
+    fs::create_dir(&profile).unwrap();
+    let steam = crate::deck_guide::gamescope();
+    let mut shortcut = Shortcut::default();
+    shortcut.set_primary_profile(&profile, steam);
+    let mut runtime = crate::core_runtime::Resolved {
+        family: "nexus".into(), legacy: false, root: temp.path().into(), wine: temp.path().join("inert"),
+        source_commit: String::new(), manifest_sha256: String::new(), build_id: None, prefix_schema: None,
+    };
+    let tools = crate::game_tools::Options::parse(&json!({})).unwrap().capture(&profile, false).unwrap();
+    let session = |runtime: &crate::core_runtime::Resolved, steam, tools: &crate::game_tools::Captured| {
+        controller_guide_session(&profile, runtime, steam, tools)
+    };
+    assert_eq!(shortcut.enabled(), !steam);
+    assert_eq!(session(&runtime, steam, &tools).is_some(), !steam);
+    if steam {
+        shortcut.toggle(String::new());
+        assert!(session(&runtime, true, &tools).is_some());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while shortcut.status == Status::Waiting && Instant::now() < deadline {
+            shortcut.poll(true, false, String::new);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(shortcut.status, Status::Failed);
+        assert!(shortcut.deck_enabled());
+        let disabled = crate::game_tools::Options::parse(&json!({"launchOptions":"PROTON_NO_STEAMINPUT=1 %command%"}))
+            .unwrap().capture(&profile, false).unwrap();
+        assert!(session(&runtime, true, &disabled).is_none());
+    }
+    assert!(session(&runtime, !steam, &tools).is_none());
+    assert!(session(&runtime, steam, &tools).is_some());
+    runtime.family = "nexus-cachyos".into();
+    assert!(session(&runtime, steam, &tools).is_some());
+    runtime.legacy = true;
+    assert!(session(&runtime, steam, &tools).is_none());
+    runtime.legacy = false;
+    shortcut.toggle(String::new());
+    assert!(!shortcut.enabled());
+    assert!(session(&runtime, steam, &tools).is_none());
+    let mut restored = Shortcut::default();
+    restored.set_primary_profile(&profile, steam);
+    assert!(!restored.enabled());
+}
+
 #[cfg(test)]
 #[test]
 fn readiness_explains_bad_preferences_and_missing_game_without_starting() {
@@ -651,17 +740,7 @@ impl Session {
             // The first prefix helper can create the persistent Wine service.
             // Use one operation identity from bootstrap through the actual game.
             let mut helper_display=display.clone();
-            let managed = !context.runtime.legacy
-                && matches!(context.runtime.family.as_str(), "nexus" | "nexus-cachyos");
-            let guide_enabled = if steam.is_some() {
-                std::env::var_os("NEXUS_RUST_GAMESCOPE_GUIDE").is_some()
-                    && tools.environment.get("PROTON_NO_STEAMINPUT").map(String::as_str) != Some("1")
-                    && crate::platform::guide_shortcut::deck_preference(profile).ok().flatten() == Some(true)
-            } else {
-                crate::deck_guide::desktop()
-            };
-            // Old Wine builds do not reply to the handshake and keep normal input.
-            let guide_session = (managed && guide_enabled).then(crate::deck_guide::session).and_then(Result::ok);
+            let guide_session = controller_guide_session(profile, &context.runtime, steam.is_some(), &tools);
             if let Some(id) = &guide_session {
                 helper_display.push((crate::deck_guide::session_key(steam.is_some()), OsString::from(id)));
             }

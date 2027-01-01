@@ -48,6 +48,9 @@ pub(super) struct RuntimeInvitePicker {
 impl Controller {
     pub(super) fn deck_picker_requested(&self) -> bool {
         self.guide_shortcut.deck_enabled() && self.runtime_picker_supported()
+            && self.snapshot.child("gameOperation").is_some_and(|op| {
+                op.text("steamGameId").is_some() && op.text("guideSession").is_some()
+            })
             && self.runtime_invites.reveal && self.runtime_invites.rows.iter().any(Request::choosing)
     }
     pub(super) fn sync_runtime_invite_picker(&mut self) {
