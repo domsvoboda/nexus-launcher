@@ -297,7 +297,9 @@ impl Shortcut {
         ModalShortcut(self.worker.as_ref().map(|w| Arc::downgrade(&w.mail)).unwrap_or_default())
     }
     pub(crate) fn set_primary_profile(&mut self, profile: &Path, steam: bool) {
-        self.load_profile(profile, crate::deck_guide::gamescope(), steam);
+        // A missing preference on KDE follows the same desktop default
+        // whether the launcher is opened directly or by a Steam shortcut.
+        self.load_profile(profile, crate::deck_guide::gamescope(), steam && !crate::deck_guide::kde_steam());
     }
     fn load_profile(&mut self, profile: &Path, gaming: bool, steam: bool) {
         self.profile = Some(profile.to_owned());
@@ -352,7 +354,7 @@ impl Shortcut {
             self.remember(false);
         } else {
             // A controller does not need a portal or X11 keyboard registration.
-            if self.gaming || crate::deck_guide::desktop() {
+            if self.gaming || crate::deck_guide::desktop() || crate::deck_guide::kde_steam() {
                 self.remember(true);
             }
             self.start(description);

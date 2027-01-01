@@ -218,7 +218,9 @@ impl Runner {
                 command.env_remove(crate::deck_guide::SESSION);
                 command.env_remove(crate::deck_guide::DESKTOP_SESSION);
                 if let Some(session)=&shared.guide_session {
-                    command.env(crate::deck_guide::session_key(shared.steam.is_some()),session);
+                    for key in crate::deck_guide::session_keys(shared.steam.is_some(), tools) {
+                        command.env(key,session);
+                    }
                 }
             } else {
                 shared.game_environment(&mut command);

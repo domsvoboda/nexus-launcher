@@ -135,6 +135,20 @@ fn set_nonblocking(file: &std::fs::File) -> std::io::Result<()> {
     Ok(())
 }
 
+// One Steam virtual device takes priority over any physical mirror. With
+// no virtual device, accept only one physical candidate, never guess a player.
+// Even if virtual input is disabled in launch options, a visible virtual
+// node can still mirror the physical pad into the Standard Wine build.
+fn guide_index(allow_virtual: bool, devices: impl Iterator<Item = bool>) -> Option<(usize, bool)> {
+    let mut virtual_pad = None;
+    let mut count = 0;
+    for (index, is_virtual) in devices.enumerate() {
+        count += 1;
+        if is_virtual && (!allow_virtual || virtual_pad.replace(index).is_some()) { return None; }
+    }
+    virtual_pad.map(|i| (i, true)).or_else(|| (count == 1).then_some((0, false)))
+}
+
 impl Pads {
     /// Opens the current devices once and starts the refresh clock.
     pub fn open() -> Pads {
@@ -156,20 +170,17 @@ impl Pads {
         self.pads.len()
     }
 
-    pub(crate) fn desktop_pad(&self) -> Option<(&str,&str)> {
-        let [pad] = self.pads.as_slice() else { return None; };
-        let id=pad.device.input_id();
-        let keys=pad.device.supported_keys()?;
-        if (id.vendor(),id.product())==(0x28de,0x11ff) || !keys.contains(KeyCode::BTN_SELECT) || !keys.contains(KeyCode::BTN_START) {return None;}
-        Some((&pad.path,pad.generation.as_deref()?))
-    }
-    pub(crate) fn steam_pad(&self) -> Option<(&str,&str)> {
-        let mut candidates = self.pads.iter().filter(|pad| {
+    pub(crate) fn guide_pad(&self, allow_virtual: bool) -> Option<(&str, &str, bool)> {
+        let (index, virtual_pad) = guide_index(allow_virtual, self.pads.iter().map(|pad| {
             let id = pad.device.input_id();
             (id.vendor(), id.product()) == (0x28de, 0x11ff)
-        });
-        let pad = candidates.next()?;
-        candidates.next().is_none().then_some((pad.path.as_str(),pad.generation.as_deref()?))
+        }))?;
+        let pad = self.pads.get(index)?;
+        if !virtual_pad {
+            let keys = pad.device.supported_keys()?;
+            if !keys.contains(KeyCode::BTN_SELECT) || !keys.contains(KeyCode::BTN_START) { return None; }
+        }
+        Some((&pad.path, pad.generation.as_deref()?, virtual_pad))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -495,6 +506,21 @@ impl Sample {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gamepad_regression_guide_picks_one_source_and_never_a_mirror() {
+        let choose = |steam, devices: &[bool]| guide_index(steam, devices.iter().copied());
+        for steam in [true, false] {
+            assert_eq!(choose(steam, &[]), None);
+            assert_eq!(choose(steam, &[false]), Some((0, false)));
+            assert_eq!(choose(steam, &[false, false]), None);
+            assert_eq!(choose(steam, &[true]), steam.then_some((0, true)));
+            assert_eq!(choose(steam, &[false, true]), steam.then_some((1, true)));
+            assert_eq!(choose(steam, &[true, false]), steam.then_some((0, true)));
+            assert_eq!(choose(steam, &[true, false, true]), None);
+            assert_eq!(choose(steam, &[false, true, false]), steam.then_some((1, true)));
+        }
+    }
 
     #[test]
     fn gamepad_regression_xbox_aliases_and_positional_drivers() {

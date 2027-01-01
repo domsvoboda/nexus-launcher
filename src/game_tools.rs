@@ -147,6 +147,9 @@ pub(crate) struct Options {
     dual_shock: ControllerMode,
 }
 impl Options {
+    pub(crate) fn nested_gamescope(&self) -> bool {
+        self.gamescope
+    }
     pub fn parse(value: &Value) -> io::Result<Self> {
         if value.is_null() {
             return Ok(Self::default());

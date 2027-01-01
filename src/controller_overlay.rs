@@ -635,9 +635,9 @@ impl Controller {
             }
         }
     }
-    pub(crate) fn deck_frame(&mut self, ui:&App, sample:Option<(&str,&crate::input::PadFrame)>, launcher_active:bool, connected:bool) -> bool {
+    pub(crate) fn deck_frame(&mut self, ui:&App, sample:Option<(&str,&crate::input::PadFrame,bool)>, launcher_active:bool, connected:bool) -> bool {
         let was = self.deck.captured();
-        let desktop=crate::deck_guide::desktop();
+        let desktop=crate::deck_guide::kde_wayland();
         let enabled=(desktop && self.guide_shortcut.enabled()) || self.guide_shortcut.deck_enabled();
         let link = (|| {
             // A late capture or picker may not take over a keyboard-owned surface.
@@ -645,21 +645,21 @@ impl Controller {
             if !connected || !enabled || self.guide_display.status != crate::native_overlay::DisplayCapability::Ready
                 || (launcher_active && !was) {return None;}
             let scope = self.guide_scope()?;
-            let picker=!desktop && self.deck_picker_requested();
+            let (node, pad, virtual_pad) = sample?;
+            let picker=virtual_pad && !desktop && self.deck_picker_requested();
             self.deck.request_picker(picker);
             let operation = self.snapshot.child("gameOperation")?;
             let session = operation.text("guideSession")?;
-            let (node, pad) = sample?;
             let composing=self.deck.captured() && self.guide.as_ref().is_some_and(|g|g.worker.composing());
             let owner=if desktop {
-                if operation.text("steamGameId").is_some() || operation.text("status")!=Some("running") {return None;}
+                if operation.text("status")!=Some("running") {return None;}
                 if was {crate::deck_guide::Owner::Game} else {
-                    self.deck_focus.desktop_game(session)?
+                    self.deck_focus.desktop_game(session,virtual_pad)?
                 }
             } else {self.deck_focus.owner(operation.text("steamGameId")?,composing)?};
             // Steam+X belongs to Steam. While composing, suppress the chord
             // without tearing down the focused Wayland text field.
-            if pad.buttons[16] && !composing {return None;}
+            if pad.buttons[16] && (!composing || (desktop && operation.text("steamGameId").is_some())) {return None;}
             if self.deck.poll(session,node,pad).ok()? {
                 if self.guide.is_some() {return None;}
                 self.start_guide(ui,scope,picker);
@@ -730,7 +730,7 @@ impl Controller {
             .child("gameOperation")
             .and_then(|op| op.child("guideProcess"))
             .and_then(crate::guide_process::GuideProcess::from_json);
-        let permit=if self.deck.captured() && crate::deck_guide::desktop() {
+        let permit=if self.deck.captured() && crate::deck_guide::kde_wayland() {
             let Some(permit)=self.deck_focus.permit() else {return;};Some(permit)
         }else{None};
         let desktop_session = self.desktop_guide_session()
