@@ -490,6 +490,28 @@ impl Catalog {
         Ok(())
     }
 }
+/// A package identity, never an entitlement. Ask only for the selected base,
+/// not its bundle or the parent-family hint attached to DLC.
+pub(crate) fn base_package_family(market: &str, base: &str, content: &str) -> io::Result<String> {
+    if !market_code(market) || !product_id(base) || !content_id(content) {
+        return Err(invalid("Invalid base package selection"));
+    }
+    let rows = Catalog::new(market).fetch_batch(&[base.to_owned()])?;
+    selected_family(&rows, base, content)
+}
+
+fn selected_family(rows: &[Product], base: &str, content: &str) -> io::Result<String> {
+    // parse_scoped rejects conflicting families for a given content ID.
+    if let [game] = rows {
+        if game.id == base && game.kind == "Game" && game.parents.is_empty() {
+            if let Some(pkg) = game.packages.iter().find(|p| p.content == content && p.parent_family.is_none()) {
+                return Ok(pkg.family.clone());
+            }
+        }
+    }
+    Err(invalid("The selected base package family is unavailable"))
+}
+
 fn licensed(proof: &LibraryProof, id: &str) -> bool {
     let now = Utc::now();
     proof.expiry > now
@@ -1002,6 +1024,39 @@ impl ContentDiscovery {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_store_id_requires_exact_retail_base_package() {
+        let base = "AAA000000001";
+        let cid = "12345678-1234-abcd-9876-123456789abc";
+        let pkg = json!({"ContentId":cid,"PackageFamilyName":"Example.Game_publisher",
+            "PackageFormat":"MSIXVC","Architectures":["x64"],
+            "PlatformDependencies":[{"PlatformName":"Windows.Desktop"}]});
+        let product = json!({"ProductId":base,"ProductType":"Game","DisplaySkuAvailabilities":[
+            {"Sku":{"Properties":{"IsTrial":false,"IsPreOrder":false,"Packages":[pkg]}}}]});
+        let rows = [parse(&product).unwrap()];
+        assert_eq!(selected_family(&rows, base, cid).unwrap(), "Example.Game_publisher");
+        assert!(selected_family(&rows, "AAA000000002", cid).is_err());
+        assert!(selected_family(&rows, base, "12345678-1234-abcd-9876-123456789aba").is_err());
+        assert!(selected_family(&[], base, cid).is_err());
+        for variant in ["trial", "dlc", "parent", "unavailable", "console", "conflict"] {
+            let mut raw = product.clone();
+            let sku = &mut raw["DisplaySkuAvailabilities"][0]["Sku"]["Properties"];
+            match variant {
+                "trial" => sku["IsTrial"] = true.into(),
+                "dlc" => raw["ProductType"] = "GameAddOn".into(),
+                "parent" => sku["Packages"][0]["MainPackageFamilyNameForDlc"] = "Other.Game_pub".into(),
+                "unavailable" => sku["Packages"][0]["PackageFamilyName"] = Value::Null,
+                "console" => sku["Packages"][0]["PackageFormat"] = "XVC".into(),
+                _ => {
+                    let mut rival = pkg.clone();
+                    rival["PackageFamilyName"] = "Other.Game_pub".into();
+                    sku["Packages"] = json!([pkg,rival]);
+                }
+            }
+            assert!(parse(&raw).and_then(|p| selected_family(&[p], base, cid)).is_err(), "{variant}");
+        }
+    }
+
     #[test]
     fn sellable_windows_advance_over_empty_pages_and_reject_invalid_data() {
         let mut offsets = Vec::new();
