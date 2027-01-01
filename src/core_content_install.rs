@@ -154,12 +154,6 @@ impl Prepared {
             &proof,
         )?;
         let root = crate::core_game_libraries::recorded(profile, &lease, owner, &saved["library"])?;
-        let path = root
-            .path
-            .to_str()
-            .filter(|s| !s.contains(';') && s.len() < 190)
-            .ok_or_else(|| invalid("The library path is too long for managed runtime content"))?;
-        let _ = path;
         let title = metadata["title"]
             .as_str()
             .ok_or_else(|| invalid("Missing add-on title"))?
@@ -286,12 +280,8 @@ impl Prepared {
         leaf: &str,
     ) -> io::Result<(Command, crate::core_install_state::Receipt<'_>)> {
         self.current(configured)?;
-        if leaf.is_empty()
-            || leaf.len() > 64
-            || !leaf.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        {
-            return Err(invalid("Invalid add-on stage"));
-        }
+        crate::core_install_state::ContentRootBudget::default().admit(&self.root.path, leaf)?;
+        crate::core_install_state::content_plan(&self.profile, &self.lease, self.owner, &self.parent, true)?.admit_next()?;
         // Keep the public path and retained root descriptor bound until spawn.
         self.check_root()?;
         self.check_play_stage(leaf)?;
@@ -340,6 +330,8 @@ impl Prepared {
             return Err(invalid("Resuming add-on content must wait until Play finishes"));
         }
         self.current(configured)?;
+        crate::core_install_state::ContentRootBudget::default().admit(&self.root.path, leaf)?;
+        crate::core_install_state::content_plan(&self.profile, &self.lease, self.owner, &self.parent, true)?.admit_next()?;
         let receipt = crate::core_install_state::Receipt::recover(
             &self.lease,
             self.owner,

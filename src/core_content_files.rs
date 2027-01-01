@@ -58,6 +58,7 @@ struct Manifest {
     allowed: Vec<String>,
     related:Vec<String>,
     dependency: Option<String>,
+    non_dlc: bool,
 }
 pub(crate) fn base_metadata(dir:&File,owner:u32,expected:&str)->io::Result<Value>{let base=manifest(&named(dir,"MicrosoftGame.config",owner)?)?;if base.store!=expected{return Err(invalid("The installed base Store identity changed"));}Ok(json!({"storeId":base.store,"name":base.name,"related":base.related}))}
 fn manifest(xml: &str) -> io::Result<Manifest> {
@@ -159,6 +160,8 @@ fn manifest(xml: &str) -> io::Result<Manifest> {
         allowed,
         related,
         dependency,
+        non_dlc: root.children().any(|n| n.has_tag_name("Executables") || n.has_tag_name("ExecutableList")
+            || n.has_tag_name("PublisherContentBaseProduct")),
     })
 }
 fn glob(pattern: &str, name: &str) -> bool {
@@ -304,7 +307,15 @@ fn payload(dir: &File, owner: u32, groups: &[Group], coordinate: PayloadCoordina
     }
     Ok(())
 }
-fn layout(dir: &File, owner: u32, physical: &[String]) -> io::Result<()> {
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(crate) struct Compatibility {
+    pub non_dlc: bool,
+    pub bare_parent: bool,
+    pub long_exclude: bool,
+}
+
+fn layout(dir: &File, owner: u32, physical: &[String]) -> io::Result<Compatibility> {
+    let mut compatibility = Compatibility::default();
     let mut names = Vec::new();
     for (i, row) in fs::read_dir(beneath(dir))?.enumerate() {
         if i >= 4096 {
@@ -367,6 +378,7 @@ fn layout(dir: &File, owner: u32, physical: &[String]) -> io::Result<()> {
             return Err(invalid("Unsupported content source path"));
         }
         let parent_relative = source == ".." || prefixed_parent;
+        compatibility.bare_parent |= source == "..";
         let destination = node.attribute("DestinationPath");
         if (host || parent_relative) && destination.is_none_or(str::is_empty) {
             return Err(invalid("Build source requires an explicit destination"));
@@ -393,6 +405,9 @@ fn layout(dir: &File, owner: u32, physical: &[String]) -> io::Result<()> {
         {
             return Err(invalid("Unsupported content directory wildcard"));
         }
+        // R2 reads this attribute into a MAX_PATH byte buffer. This is a
+        // reader limitation, not a package validity or Windows rule.
+        compatibility.long_exclude |= node.attribute("Exclude").is_some_and(|s| s.len() >= 260);
         let exclude = node
             .attribute("Exclude")
             .filter(|s| !s.is_empty())
@@ -500,9 +515,12 @@ fn layout(dir: &File, owner: u32, physical: &[String]) -> io::Result<()> {
         payload(dir, owner, &groups, PayloadCoordinate::Extracted)
     } else {
         strict
-    }
+    }?;
+    Ok(compatibility)
 }
-fn verify_inner(
+// Completed receipts may predate the PC-only DLC policy. Return compatibility
+// separately, and only after all ownership, identity and payload checks pass.
+pub(crate) fn inspect(
     base: &File,
     addon: &File,
     owner: u32,
@@ -510,7 +528,7 @@ fn verify_inner(
     addon_id: &str,
     family: Option<&str>,
     allow_source_only:bool,
-) -> io::Result<Value> {
+) -> io::Result<(Value, Compatibility)> {
     let base = manifest(&named(base, "MicrosoftGame.config", owner)?)?;
     let (configuration, physical) = configuration(addon, owner,allow_source_only)?;
     let content = manifest(&configuration)?;
@@ -557,10 +575,19 @@ fn verify_inner(
     {
         return Err(invalid("Content package identities disagree"));
     }
-    layout(addon, owner, &physical)?;
-    Ok(
+    let mut compatibility = layout(addon, owner, &physical)?;
+    compatibility.non_dlc = content.non_dlc || root.children().any(|n| n.has_tag_name("Applications"));
+    Ok((
         json!({"name":content.name,"version":content.version,"productId":content.store,"parent":base.store}),
-    )
+        compatibility,
+    ))
+}
+
+fn verify_inner(base: &File, addon: &File, owner: u32, base_id: &str, addon_id: &str,
+                family: &str, staged: bool) -> io::Result<Value> {
+    let (proof, compatibility) = inspect(base, addon, owner, base_id, addon_id, Some(family), staged)?;
+    if compatibility.non_dlc { return Err(invalid("Unsupported PC add-on manifest")); }
+    Ok(proof)
 }
 
 /// Only call after full payload validation in an owned, stopped transfer stage.
@@ -584,7 +611,7 @@ fn publish_root_configuration(addon: &File, write: impl FnOnce(&mut File) -> io:
 
 /// Private incoming stages may have only the layout-declared SRC metadata.
 /// Completed legacy/native discovery retains its existing root requirement.
-pub(crate) fn verify_staged(base:&File,addon:&File,owner:u32,base_id:&str,addon_id:&str,family:&str)->io::Result<Value>{verify_inner(base,addon,owner,base_id,addon_id,Some(family),true)}
+pub(crate) fn verify_staged(base:&File,addon:&File,owner:u32,base_id:&str,addon_id:&str,family:&str)->io::Result<Value>{verify_inner(base,addon,owner,base_id,addon_id,family,true)}
 /// Native receipts retain package-family admission.
 pub(crate) fn verify(
     base: &File,
@@ -594,18 +621,7 @@ pub(crate) fn verify(
     addon_id: &str,
     family: &str,
 ) -> io::Result<Value> {
-    verify_inner(base, addon, owner, base_id, addon_id, Some(family),false)
-}
-/// Original completion markers do not contain a package-family claim. Validate
-/// all actual package identities/relationships instead of fabricating a receipt.
-pub(crate) fn verify_legacy(
-    base: &File,
-    addon: &File,
-    owner: u32,
-    base_id: &str,
-    addon_id: &str,
-) -> io::Result<Value> {
-    verify_inner(base, addon, owner, base_id, addon_id, None,false)
+    verify_inner(base, addon, owner, base_id, addon_id, family,false)
 }
 
 #[cfg(test)]
@@ -675,7 +691,7 @@ mod tests {
     fn check_dlc(root: &Path, xml: &str) -> io::Result<()> {
         fs::write(root.join("layout_00000042-1111-2222-3333-444444444444.xml"), xml)?;
         let dir = crate::core::directory(root)?;
-        layout(&dir, dir.metadata()?.uid(), &["MicrosoftGame.config".into()])
+        layout(&dir, dir.metadata()?.uid(), &["MicrosoftGame.config".into()]).map(|_| ())
     }
 
     #[test]
@@ -708,7 +724,21 @@ mod tests {
 
         fs::write(addon.join("MicrosoftGame.config"), config.replace("Fixture.Base", "Fixture.Other")).unwrap();
         assert!(verify_staged(&base, &dir, owner, BASE, ADDON, "Fixture.RoboCop_pub").is_err());
+        for tag in ["<ExecutableList><Executable Name=\"other.exe\"/></ExecutableList>", "<ExecutableList/>",
+                    "<Executables/>", "<PublisherContentBaseProduct/>"] {
+            fs::write(addon.join("MicrosoftGame.config"), config.replace("</Game>", &format!("{tag}</Game>"))).unwrap();
+            assert!(verify_staged(&base, &dir, owner, BASE, ADDON, "Fixture.RoboCop_pub").is_err());
+            assert!(inspect(&base, &dir, owner, BASE, ADDON, Some("Fixture.RoboCop_pub"),false).unwrap().1.non_dlc);
+        }
         fs::write(addon.join("MicrosoftGame.config"), config).unwrap();
+        for bad in [appx.replace(r#"<MainPackageDependency Name="Fixture.Base"/>"#, ""),
+                    appx.replace("</Dependencies>", r#"<MainPackageDependency Name="Fixture.Base"/></Dependencies>"#),
+                    appx.replace("</Package>", "<Applications><Application/></Applications></Package>")] {
+            fs::write(addon.join("appxmanifest.xml"), bad).unwrap();
+            for verify in [verify_staged, verify] {
+                assert!(verify(&base, &dir, owner, BASE, ADDON, "Fixture.RoboCop_pub").is_err());
+            }
+        }
         fs::write(addon.join("appxmanifest.xml"), appx.replace("CN=Fixture", "CN=Other")).unwrap();
         assert!(verify_staged(&base, &dir, owner, BASE, ADDON, "Fixture.RoboCop_pub").is_err());
     }

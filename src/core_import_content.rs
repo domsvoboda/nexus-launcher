@@ -164,9 +164,16 @@ pub(super) fn browse_target(profile: &Path, game: &Value) -> io::Result<String> 
     target_key(game, &base, &root)
 }
 
+fn check_destination(data: &Path, id: &str, base: &Path, product: &str) -> io::Result<()> {
+    let bucket = data.join("content").join(content_key(id, base));
+    crate::core_install_state::ContentRootBudget::default().admit(&bucket, product)
+}
 fn target_key(game:&Value,base:&Dir,root:&Dir)->io::Result<String> {
     base.check()?;
     root.check()?;
+    // Product IDs always occupy 12 ASCII units in the final publication path.
+    check_destination(&root.path, game["id"].as_str().ok_or_else(||invalid("Missing imported identity"))?,
+                      &base.path, "000000000000")?;
     let base_meta=base.fd.metadata()?;
     let root_meta=root.fd.metadata()?;
     let value=json!([signature(game),base.path,base_meta.dev(),base_meta.ino(),root.path,root_meta.dev(),root_meta.ino()]);
@@ -312,6 +319,7 @@ impl Reservation {
         };
         let parallel = crate::core_settings::capture_parallel_downloads(&lease, uid)?;
         let (game,base,root)=read_target(profile,id)?;
+        check_destination(&root.path, id, &base.path, product)?;
         if expected.is_some_and(|key|target_key(&game,&base,&root).as_deref().ok()!=Some(key)) {
             return Err(invalid("The imported game or content root changed while the add-on was waiting"));
         }
@@ -465,6 +473,7 @@ impl Prepared {
             return Err(invalid("Invalid content task identity"));
         }
         self.fresh()?;
+        crate::core_legacy_content::roots(&self.binding.game)?.admit_next()?;
         let required = self.metadata["downloadBytes"]
             .as_u64()
             .ok_or_else(|| invalid("Content download size is unavailable"))?
@@ -583,12 +592,9 @@ impl Stage<'_> {
         }
         self.root.check()?;
         self.dir.check()?;
-        let path = self
-            .dir
-            .path
-            .to_str()
-            .filter(|p| p.len() < 190 && !p.contains(';'))
-            .ok_or_else(|| invalid("Content stage exceeds supported path limits"))?;
+        // Only the final product directory enters Wine. The staging path is
+        // passed directly to the native streaming process, never serialized.
+        let path = self.dir.path.to_str().ok_or_else(|| invalid("Invalid content stage path"))?;
         let p = if self.prepared.binding.play.is_some() { "." } else { path };
         let mut command = crate::core_account::portable_command(
             &self.prepared.binding.profile,
@@ -663,6 +669,8 @@ impl Stage<'_> {
         self.check_play_scope()?;
         self.root.check()?;
         self.dir.check()?;
+        crate::core_install_state::ContentRootBudget::default().admit(&self.root.path, &b.product)?;
+        crate::core_legacy_content::roots(&b.game)?.admit_next()?;
         rename_new(
             &beneath(&self.root.fd).join(&self.leaf),
             &beneath(&self.root.fd).join(&b.product),
@@ -731,6 +739,48 @@ mod tests {
     const BASE: &str = "BASE00000001";
     const ADDON: &str = "ADDON0000001";
     const CONTENT: &str = "12345678-1234-abcd-9876-123456789abc";
+    #[test]
+    fn imported_content_admits_final_product_not_staging_bytes() {
+        for overflow in [false, true] {
+            let mut f = Fixture::new();
+            let temporary = tempfile::tempdir().unwrap();
+            let slot = temporary.path();
+            let pad = 209 + usize::from(overflow) - slot.to_str().unwrap().encode_utf16().count()
+                - 1 - "/content/".len() - 32 - 1 - ADDON.len();
+            let data = slot.join(if overflow { "a".repeat(pad) } else { format!("界{}", "a".repeat(pad-1)) });
+            fs::DirBuilder::new().mode(0o700).create(&data).unwrap();
+            f.game["importedRuntimeContext"]["dataRoot"] = json!(data);
+            let profile = profile_directory(&f.profile, owner().unwrap()).unwrap();
+            crate::core_import::save(&profile, &json!({"games":[f.game],"settings":{"market":"CZ"}})).unwrap();
+            let id = f.game["id"].as_str().unwrap();
+            assert_eq!(queued_target(&f.profile, id).is_err(), overflow);
+            let capture = Reservation::capture(&f.profile, id, ADDON, "CZ");
+            if overflow {
+                assert_eq!(capture.err().unwrap().to_string(), crate::core_install_state::CONTENT_PATH_WARNING);
+                assert!(!data.join("content").exists() && !data.join(".nexus-content.lock").exists());
+                // A legacy installation at this path must still be listed and protected.
+                let bucket = Dir::open(&data).unwrap().child("content").unwrap().child(&content_key(id, &f.base)).unwrap();
+                let old = bucket.child(ADDON).unwrap();
+                f.payload(&old);
+                complete_payload(&Dir::open(&f.base).unwrap().fd, &old.fd, BASE, ADDON, CONTENT, "Fixture.Content_pub").unwrap();
+                let entries = crate::core_legacy_content::roots(&f.game).unwrap();
+                assert_eq!(entries.products, [ADDON]);
+                assert_eq!(entries.protected_bucket.as_ref(), Some(&bucket.path));
+                assert!(entries.paths.is_empty());
+            } else {
+                let binding = capture.unwrap();
+                let root = Dir::open(&data).unwrap().child("content").unwrap().child(&content_key(id, &f.base)).unwrap();
+                let dir = root.child("stage-fixture").unwrap();
+                assert!(dir.path.as_os_str().len() > 189);
+                let prepared = Prepared { binding, binary: File::open("/dev/null").unwrap(),
+                    metadata: json!({"contentId":CONTENT}), account: "inert".into() };
+                let stage = Stage { prepared: &prepared, root, dir, id: "fixture".into(),
+                    leaf: "stage-fixture".into(), recovered: false, bytes: None };
+                assert_eq!(stage.command().unwrap().get_current_dir(), Some(stage.path()));
+            }
+            f.preserved();
+        }
+    }
     #[test]
     fn parallel_streams_reaches_imported_dlc_command() {
         let f=Fixture::new();

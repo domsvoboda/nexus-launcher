@@ -471,7 +471,6 @@ impl Prepared {
         }
         self.check_play_path(&self.profile.join(format!("rust-install-{id}.json")))?;
         let location=crate::core_game_libraries::selected_for_install(&self.profile,&self.lease,self.owner,&self.library)?;
-        if !self.addons.is_empty()&&!location.path.to_str().is_some_and(|s|s.len()<190&&!s.contains(';')){return Err(invalid("This library path exceeds managed add-on runtime limits"));}
         let stats=nix::sys::statvfs::fstatvfs(&location.dir).map_err(io::Error::from)?;
         let free=(stats.fragment_size() as u64).checked_mul(stats.blocks_available() as u64).ok_or_else(||invalid("Library capacity unavailable"))?;
         if self.required_bytes>free{return Err(invalid("Not enough free space in the selected library"));}
@@ -488,7 +487,12 @@ impl Prepared {
         protected.extend(paths(&snapshot["downloads"], "destination"));
         protected.extend(paths(&snapshot["gameLibraries"]["locations"], "path").into_iter().filter(|path| *path != location.path));
         if let Some(runtime) = snapshot["settings"]["runtimeRoot"].as_str() { protected.push(runtime.into()); }
-        for addon in &self.addons {self.check_play_path(&location.path.join(format!("{id}-{}",addon.product)))?;}
+        let mut budget = crate::core_install_state::ContentRootBudget::default();
+        for addon in &self.addons {
+            let child = format!("{id}-{}", addon.product);
+            budget.admit(&location.path, &child)?;
+            self.check_play_path(&location.path.join(child))?;
+        }
         let (leaf, stage) = reserve_install_folder(&location, self.owner, &self.title, &self.base, &protected,
             self.play_protected.as_ref())?;
         self.check_play_path(&location.path.join(&leaf))?;
@@ -513,7 +517,15 @@ impl Prepared {
         self.assert_current(configured)?;
         self.assert_not_installed()?;
         let receipt = Receipt::recover(&self.lease, self.owner, id,
-            &self.offer, &self.base, &self.content, &self.market)?.bind_resumed_account(&self.account)?;
+            &self.offer, &self.base, &self.content, &self.market)?;
+        if !self.addons.is_empty() {
+            let location = receipt.location()?;
+            let mut budget = crate::core_install_state::ContentRootBudget::default();
+            for addon in &self.addons {
+                budget.admit(&location.path, &format!("{id}-{}", addon.product))?;
+            }
+        }
+        let receipt = receipt.bind_resumed_account(&self.account)?;
         let destination = receipt.streaming_destination()?;
         let argument = if receipt.uses_named_destination() { Path::new(".") } else { &destination };
         Ok((self.streaming_into(&destination, argument), receipt))

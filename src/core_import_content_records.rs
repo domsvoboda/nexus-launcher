@@ -20,7 +20,9 @@ fn candidate(context:&Context,row:&Value)->io::Result<(Dir,bool)>{
  match open(leaf){Ok(dir)=>Ok((dir,leaf==product)),Err(e)if e.kind()==io::ErrorKind::NotFound&&leaf!=product=>Ok((open(product)?,true)),Err(e)=>Err(e)}
 }
 fn completed(context:&Context,dir:&Dir,row:&Value)->io::Result<()> {
- let family=row["metadata"]["packageFamilyName"].as_str().ok_or_else(||invalid("Missing content family"))?;let proof=crate::core_content_files::verify(&context.base.fd,&dir.fd,owner()?,context.game["storeId"].as_str().unwrap(),row["productId"].as_str().unwrap(),family)?;
+ let family=row["metadata"]["packageFamilyName"].as_str().ok_or_else(||invalid("Missing content family"))?;
+ let (proof, compatibility)=crate::core_content_files::inspect(&context.base.fd,&dir.fd,owner()?,context.game["storeId"].as_str().unwrap(),row["productId"].as_str().unwrap(),Some(family),false)?;
+ if compatibility.non_dlc && row["state"]!="complete" { return Err(invalid("Unsupported PC add-on manifest")); }
  let f=OpenOptions::new().read(true).custom_flags(FLAGS).open(beneath(&dir.fd).join(".nexus-content-complete.json"))?;let m=f.metadata()?;if !m.is_file()||m.uid()!=owner()?||m.nlink()!=1||m.mode()&0o022!=0||m.len()>16384{return Err(invalid("Unsafe imported completion marker"));}let marker:Value=serde_json::from_reader(f.take(16385)).map_err(|_|invalid("Invalid imported completion marker"))?;
  if marker["schema"]!=1||marker["productId"]!=row["productId"]||marker["contentId"]!=row["metadata"]["contentId"]||marker["parent"]!=context.game["storeId"]||marker["name"]!=proof["name"]||marker["version"]!=proof["version"]{return Err(invalid("Imported completion marker does not match admitted package"));}Ok(())
 }

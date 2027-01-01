@@ -662,7 +662,7 @@ pub(crate) fn bound_parent(profile:&File,owner:u32,leaf:&str)->io::Result<(Value
     let dir=checked_stage(profile,owner,leaf,&row)?;
     Ok((row,dir))
 }
-fn verify_content(profile:&File,owner:u32,stage:&File,row:&Value,finishing:bool,rows:&mut JournalRows)->io::Result<Value> {
+fn verify_content(profile:&File,owner:u32,stage:&File,row:&Value,finishing:bool,rows:&mut JournalRows)->io::Result<crate::core_content_files::Compatibility> {
     if row["schema"]!=4||row["kind"]!="content"{return Err(invalid("Invalid managed content receipt"));}
     let parent=row["parentInstall"].as_str().ok_or_else(||invalid("Missing content parent"))?;
     let (base,parent_dir)=scan_parent(profile,owner,parent,rows)?;
@@ -679,9 +679,111 @@ fn verify_content(profile:&File,owner:u32,stage:&File,row:&Value,finishing:bool,
         crate::core_content_files::materialize_configuration(stage,owner)
             .map_err(|e|FinalizationFailure::AddonConfig.classify(e))?;
     }
-    crate::core_content_files::verify(&parent_dir,stage,owner,base_id,addon_id,family)
+    let (_, compatibility) = crate::core_content_files::inspect(&parent_dir,stage,owner,base_id,addon_id,Some(family),false)?;
+    if finishing && compatibility.non_dlc { return Err(invalid("Unsupported PC add-on manifest")); }
+    Ok(compatibility)
 }
-fn content_entries(profile:&Path,dir:&File,owner:u32,parent:&str)->io::Result<Vec<(PathBuf,String)>> {
+/// XODUS_CONTENT_ROOTS is a semicolon-separated list of Windows paths. Count
+/// UTF-16 code units, including Z:, separators and the final NUL, not Unix bytes.
+#[derive(Default)]
+pub(crate) struct ContentRootBudget { count: usize, units: usize }
+pub(crate) const CONTENT_PATH_WARNING: &str = "Choose a shorter library path without semicolons for managed add-ons.";
+pub(crate) const CONTENT_WARNING: &str = "Some installed add-ons are not supported by this runtime. Their files were kept. Check Manage add-ons for details.";
+pub(crate) const UNSUPPORTED_ADDON: &str = "Files retained. This package cannot be used with the current runtime.";
+pub(crate) const CONTENT_CAPACITY: &str = "This game has reached the limit of 128 add-on folders.";
+impl ContentRootBudget {
+    pub(crate) fn encode(&mut self, path: &Path) -> io::Result<String> {
+        self.existing(path)?.ok_or_else(|| invalid(CONTENT_PATH_WARNING))
+    }
+    // Older launchers could complete a valid receipt for a path too long to
+    // open its layout in Wine. Keep it visible to Manage and transfer guards.
+    // Only that length mismatch is recoverable, not an unsafe path or receipt.
+    pub(crate) fn existing(&mut self, path: &Path) -> io::Result<Option<String>> {
+        let value = path.to_str().filter(|s| path.is_absolute() && path.parent().is_some()
+            && !s.contains([';', '\\', ':']) && !s.chars().any(char::is_control))
+            .ok_or_else(|| invalid(CONTENT_PATH_WARNING))?;
+        let length = value.encode_utf16().count() + 2;
+        // XGR must also be able to open \\layout_<guid>.xml in MAX_PATH.
+        if length + 1 + 47 >= 260 { return Ok(None); }
+        if self.count >= 128 || self.units + length + 1 > 32768 {
+            return Err(invalid("Content roots exceed runtime limits"));
+        }
+        self.count += 1;
+        self.units += length + 1;
+        Ok(Some(format!("Z:{}", value.replace('/', "\\"))))
+    }
+    pub(crate) fn admit(&mut self, library: &Path, leaf: &str) -> io::Result<()> {
+        if !valid_leaf(leaf) { return Err(invalid("Invalid add-on stage")); }
+        self.encode(&library.join(leaf)).map(|_| ())
+    }
+}
+
+/// Before the queue assigns a nonce, use the exact shape of new_id(product)
+/// and, for a bundle, its additional '-' + 12-character product ID.
+pub(crate) fn content_location(library: &Path, bundle: bool) -> io::Result<()> {
+    let task = "000000000000-00000000000000000000000000000000";
+    let leaf = if bundle { format!("{task}-000000000000") } else { task.into() };
+    ContentRootBudget::default().admit(library, &leaf)
+}
+
+pub(crate) type ContentEntry = (PathBuf, String, crate::core_content_files::Compatibility);
+
+/// Keep the installed inventory and transfer protection independent of the
+/// exact set of roots (and matching hints) usable by this captured runtime.
+#[derive(Debug, Default)]
+pub(crate) struct ContentPlan {
+    pub paths: Vec<String>,
+    pub launch_products: Vec<String>,
+    pub products: Vec<String>,
+    pub protected: Vec<PathBuf>,
+    pub protected_bucket: Option<PathBuf>,
+    pub unavailable: std::collections::BTreeMap<String, &'static str>,
+}
+impl ContentPlan {
+    pub fn from_entries(mut entries: Vec<ContentEntry>, extended: bool) -> io::Result<Self> {
+        // A rollback must not randomly change which valid roots fit.
+        entries.sort_by(|a,b| a.0.cmp(&b.0));
+        let mut plan = Self::default();
+        let mut budget = ContentRootBudget::default();
+        for (path, product, compatibility) in entries {
+            // Validate even paths omitted for another reason. Do not spend
+            // the launch budget on a retained but unsupported package.
+            let reason = if ContentRootBudget::default().existing(&path)?.is_none() {
+                Some(CONTENT_PATH_WARNING)
+            } else if compatibility.non_dlc || (!extended && compatibility.bare_parent)
+                || (extended && compatibility.long_exclude) || (!extended && budget.count >= 64) {
+                Some(UNSUPPORTED_ADDON)
+            } else if budget.count >= 128 {
+                Some(CONTENT_CAPACITY)
+            } else { None };
+            if let Some(reason) = reason {
+                plan.unavailable.insert(product.clone(), reason);
+            } else {
+                plan.paths.push(budget.encode(&path)?);
+                plan.launch_products.push(product.clone());
+            }
+            plan.protected.push(path);
+            plan.products.push(product);
+        }
+        Ok(plan)
+    }
+    pub fn launch(self, protected: &mut Vec<PathBuf>, warnings: &mut Vec<&'static str>) -> (Vec<String>, Vec<String>) {
+        if !self.unavailable.is_empty() {
+            warnings.insert(0, if self.unavailable.values().all(|v| *v == CONTENT_PATH_WARNING) {
+                CONTENT_PATH_WARNING
+            } else { CONTENT_WARNING });
+        }
+        if let Some(bucket) = self.protected_bucket { protected.push(bucket); }
+        else { protected.extend(self.protected); }
+        (self.paths, self.launch_products)
+    }
+    pub fn admit_next(&self) -> io::Result<()> {
+        if self.paths.len() >= 128 { return Err(invalid(CONTENT_CAPACITY)); }
+        Ok(())
+    }
+}
+
+pub(crate) fn content_plan(profile:&Path,dir:&File,owner:u32,parent:&str,extended:bool)->io::Result<ContentPlan> {
     let mut rows = JournalRows::default();
     scan_parent(dir,owner,parent,&mut rows)?;let mut roots=Vec::new();
     for (i,entry) in fs::read_dir(beneath(dir))?.enumerate(){
@@ -689,26 +791,33 @@ fn content_entries(profile:&Path,dir:&File,owner:u32,parent:&str)->io::Result<Ve
         let Some((name,leaf))=name.to_str().and_then(|s|Some((s,s.strip_prefix(PREFIX)?.strip_suffix(".json")?))).filter(|(_,s)|valid_leaf(s))else{continue};
         let row=read_json(dir,name,owner)?;
         if row["kind"]!="content"||row["parentInstall"]!=parent||row["state"]!="complete"{continue;}
-        let stage=checked_stage(dir,owner,leaf,&row)?;verify_content(dir,owner,&stage,&row,false,&mut rows)?;
+        if !row["content"].as_str().is_some_and(content_id) || !row["market"].as_str().is_some_and(market_code)
+            || !row["bytes"].as_u64().is_some_and(|n| n > 0 || row["recovered"] == true) {
+            return Err(invalid("Invalid saved package binding"));
+        }
+        let stage=checked_stage(dir,owner,leaf,&row)?;
+        let compatibility=verify_content(dir,owner,&stage,&row,false,&mut rows)?;
         let root=crate::core_game_libraries::recorded(profile,dir,owner,&row["library"])?;
-        let path=root.path.join(leaf);let _=path.to_str().filter(|s|s.len()+2<260&&!s.contains(';')&&!s.chars().any(char::is_control)).ok_or_else(||invalid("Content path exceeds runtime limits"))?;
-        let product=row["offer"].as_str().filter(|p|product_id(p)).ok_or_else(||invalid("Invalid installed add-on product"))?;roots.push((path,product.to_owned()));
-        if roots.len()>128||roots.iter().map(|(path,_)|path.as_os_str().len()+2).sum::<usize>()+roots.len()>16000{return Err(invalid("Content roots exceed runtime limits"));}
+        let path=root.path.join(leaf);
+        if fs::read_link(beneath(&stage))? != path { return Err(invalid("The install directory changed")); }
+        let product=row["offer"].as_str().filter(|p|product_id(p)).ok_or_else(||invalid("Invalid installed add-on product"))?;
+        roots.push((path,product.to_owned(),compatibility));
     }
-    Ok(roots)
+    ContentPlan::from_entries(roots, extended)
 }
 
+#[cfg(test)]
 pub(crate) fn content_roots(profile:&Path,dir:&File,owner:u32,parent:&str)->io::Result<(Vec<String>,Vec<PathBuf>)>{
-    Ok(content_entries(profile,dir,owner,parent)?.into_iter().map(|(path,_)|(format!("Z:{}",path.to_str().unwrap().replace('/',"\\")),path)).unzip())
+    let (roots, paths, _) = content_launch(profile, dir, owner, parent)?;
+    if roots.len() != paths.len() { return Err(invalid(CONTENT_PATH_WARNING)); }
+    Ok((roots, paths))
 }
-pub(crate) fn content_products(profile:&Path,dir:&File,owner:u32,parent:&str)->io::Result<Vec<String>>{Ok(content_entries(profile,dir,owner,parent)?.into_iter().map(|(_,id)|id).collect())}
-/// Validated installed add-on roots and their Store product hints for one launch.
+#[cfg(test)]
+pub(crate) fn content_products(profile:&Path,dir:&File,owner:u32,parent:&str)->io::Result<Vec<String>>{Ok(content_plan(profile,dir,owner,parent,true)?.products)}
+#[cfg(test)]
 pub(crate) fn content_launch(profile:&Path,dir:&File,owner:u32,parent:&str)->io::Result<(Vec<String>,Vec<PathBuf>,Vec<String>)>{
-    let entries=content_entries(profile,dir,owner,parent)?;
-    let roots=entries.iter().map(|(path,_)|format!("Z:{}",path.to_str().unwrap().replace('/',"\\"))).collect();
-    let paths=entries.iter().map(|(path,_)|path.clone()).collect();
-    let products=entries.into_iter().map(|(_,id)|id).collect();
-    Ok((roots,paths,products))
+    let plan=content_plan(profile,dir,owner,parent,true)?;
+    Ok((plan.paths,plan.protected,plan.launch_products))
 }
 
 // Called only under the startup profile lock. A new marker alone cannot
@@ -1271,13 +1380,87 @@ mod tests {
     }
 
     #[test]
+    fn content_feature_mixed_readers_keep_healthy_roots_and_protect_every_receipt() {
+        use crate::core_content_files::Compatibility;
+        for n in [64, 65, 128, 129] {
+            let entries: Vec<ContentEntry> = (0..n).rev().map(|i| {
+                let id = format!("AAA{i:09}");
+                (PathBuf::from(format!("/界/{id}")), id, Compatibility::default())
+            }).collect();
+            for extended in [true, false] {
+                let plan = ContentPlan::from_entries(entries.clone(), extended).unwrap();
+                let kept = n.min(if extended { 128 } else { 64 });
+                assert_eq!(plan.admit_next().is_err(), kept == 128);
+                assert_eq!(plan.products.len(), n);
+                assert_eq!(plan.unavailable.len(), n - kept);
+                let (mut protected, mut warnings) = (Vec::new(),Vec::new());
+                let (paths, ids) = plan.launch(&mut protected, &mut warnings);
+                assert_eq!((paths.len(), ids.len(), protected.len()), (kept, kept, n));
+                assert_eq!(warnings.is_empty(), n == kept);
+                assert_eq!(ids[kept-1], format!("AAA{:09}", kept-1));
+                for (path, id) in paths.iter().zip(ids) { assert!(path.ends_with(&id)); }
+            }
+        }
+        let edge = format!("/{}", "🦀".repeat(104));
+        let entries = vec![
+            ("/a".into(), "a".into(), Compatibility { non_dlc:true, ..Default::default() }),
+            ("/b".into(), "b".into(), Compatibility { bare_parent:true, ..Default::default() }),
+            ("/c".into(), "c".into(), Compatibility { long_exclude:true, ..Default::default() }),
+            ("/d".into(), "d".into(), Compatibility::default()),
+            (edge.clone().into(), "211".into(), Compatibility::default()),
+            (format!("{edge}x").into(), "212".into(), Compatibility::default()),
+        ];
+        for (extended, first) in [(true,"b"),(false,"c")] {
+            let plan = ContentPlan::from_entries(entries.clone(), extended).unwrap();
+            assert_eq!(plan.launch_products, [first,"d","211"]);
+            assert_eq!(plan.protected.len(), 6);
+            assert_eq!(plan.unavailable["212"], CONTENT_PATH_WARNING);
+        }
+        let mut bad = entries;
+        bad[0].0 = "/unsafe;path".into();
+        assert!(ContentPlan::from_entries(bad, true).is_err());
+        for message in [CONTENT_WARNING, UNSUPPORTED_ADDON, CONTENT_CAPACITY,
+                        "This backend may need extra disk space for private copies of add-ons."] {
+            assert_ne!(crate::i18n::message("cs", message), message);
+            assert_eq!(crate::i18n::message("xx-YY", message), message);
+        }
+    }
+
+    #[test]
+    fn content_roots_use_windows_units_and_keep_all_128_paths() {
+        let mut budget = ContentRootBudget::default();
+        let mut roots = Vec::new();
+        for n in 1..=128 {
+            let path = format!("/games/{}/dlc{n}", "界".repeat(125));
+            roots.push(budget.encode(Path::new(&path)).unwrap());
+            if matches!(n, 63 | 64 | 65 | 128) {
+                assert_eq!(roots.len(), n);
+                assert_eq!(budget.units, roots.join(";").encode_utf16().count() + 1);
+            }
+        }
+        assert!(budget.units > 16000 && roots.join(";").len() > 32768);
+        assert!(budget.encode(Path::new("/another")).is_err());
+        let mut budget = ContentRootBudget::default();
+        for path in ["/games/a;b", "/a:b", "/games/a\\b", "relative", "/"] {
+            assert!(budget.encode(Path::new(path)).is_err());
+        }
+        assert!(budget.encode(Path::new(&format!("/{}", "a".repeat(208)))).is_ok());
+        assert!(budget.encode(Path::new(&format!("/{}", "a".repeat(209)))).is_err());
+    }
+
+    #[test]
     fn content_feature_publishes_only_parent_bound_complete_payloads() {
-        check_content_publication(false);
+        check_content_publication(false, false);
+    }
+
+    #[test]
+    fn content_feature_reloads_deployed_payload_with_parent_build_source() {
+        check_content_publication(false, true);
     }
 
     #[test]
     fn content_feature_materializes_verified_src_configuration_before_completion() {
-        check_content_publication(true);
+        check_content_publication(true, false);
     }
 
     #[test]
@@ -1499,13 +1682,41 @@ mod tests {
         assert!(check().is_err());
     }
 
-    fn check_content_publication(source_only: bool) {
+    fn check_content_publication(source_only: bool, deployed: bool) {
+        check_content_publication_at(source_only, deployed, None);
+    }
+
+    #[test]
+    fn content_feature_full_task_boundaries_preserve_old_receipts_and_guard_paths() {
+        for bundle in [false, true] {
+            for overflow in [false, true] {
+                check_content_publication_at(false, true, Some((bundle, overflow)));
+            }
+        }
+    }
+
+    fn check_content_publication_at(source_only: bool, deployed: bool, boundary: Option<(bool, bool)>) {
         use std::os::unix::fs::DirBuilderExt;
-        let profile=tempfile::tempdir().unwrap();let library=tempfile::tempdir().unwrap();
+        let profile=tempfile::tempdir().unwrap();
+        let mut leaf = "addon-fixture".to_owned();
+        let library = if let Some((bundle, overflow)) = boundary {
+            leaf = format!("AAA000000002-{:032x}", 1);
+            if bundle { leaf.push_str("-AAA000000002"); }
+            let units = 209 + usize::from(overflow) - 1 - leaf.len();
+            let pad = units - std::env::temp_dir().to_str().unwrap().encode_utf16().count() - 1 - 6;
+            let prefix = if overflow { "a".repeat(pad) } else { format!("{}{}", "界".repeat(21), "a".repeat(pad-21)) };
+            let root = tempfile::Builder::new().prefix(&prefix).rand_bytes(6).tempdir().unwrap();
+            assert_eq!(root.path().to_str().unwrap().encode_utf16().count(), units);
+            if !overflow { assert!(root.path().as_os_str().len() > 189); }
+            assert_eq!(content_location(root.path(), bundle).is_err(), overflow);
+            assert_eq!(ContentRootBudget::default().admit(root.path(), &leaf).is_err(), overflow);
+            assert!(!root.path().join(&leaf).exists());
+            root
+        } else { tempfile::tempdir().unwrap() };
         let lease=File::open(profile.path()).unwrap();let owner=lease.metadata().unwrap().uid();
         let root=crate::core_game_libraries::Location{id:format!("library-{:x}",Sha256::digest(library.path().as_os_str().as_encoded_bytes())),path:library.path().into(),dir:File::open(library.path()).unwrap(),marker:None};
         let base_id="AAA000000001";let addon_id="AAA000000002";let cid="12345678-1234-abcd-9876-123456789abc";
-        let base=library.path().join("Fixture-Game");let addon=library.path().join("addon-fixture");
+        let base=library.path().join("Fixture-Game");let addon=library.path().join(&leaf);
         for path in [&base,&addon]{fs::DirBuilder::new().mode(0o700).create(path).unwrap();}
         let base_xml=format!("<Game><Identity Name=\"Fixture.Base\" Publisher=\"CN=Fixture\" Version=\"1.0.0.0\"/><StoreId>{base_id}</StoreId><ExecutableList><Executable Name=\"Game.exe\" TargetDeviceFamily=\"PC\"/></ExecutableList></Game>");
         fs::write(base.join("MicrosoftGame.config"),base_xml).unwrap();fs::write(base.join("Game.exe"),b"MZ fixture only").unwrap();fs::write(base.join("appxmanifest.xml"),"<Package/>").unwrap();
@@ -1544,13 +1755,43 @@ mod tests {
         fs::write(addon.join("appxmanifest.xml"),"<Package><Identity Name=\"Fixture.Addon\" Publisher=\"CN=Fixture\" Version=\"1.0.0.0\"/><Dependencies><MainPackageDependency Name=\"Fixture.Base\"/></Dependencies></Package>").unwrap();
         fs::write(addon.join(format!("layout_{cid}.xml")),format!("<Package><FileGroup SourcePath=\"{source}\" Include=\"MicrosoftGame.config\"/><FileGroup SourcePath=\"Data\" Include=\"*.pak\"/></Package>")).unwrap();
         fs::create_dir(addon.join("Data")).unwrap();fs::write(addon.join("Data/content.pak"),b"fixture payload").unwrap();
+        if deployed {
+            fs::write(addon.join(format!("layout_{cid}.xml")), r#"<Package>
+                <Chunk Id="Registration"><FileGroup SourcePath="." DestinationPath="\" Include="MicrosoftGame.config"/></Chunk>
+                <Chunk Id="1000"><FileGroup SourcePath=".." DestinationPath="\" Include="content.dat"/></Chunk>
+            </Package>"#).unwrap();
+            fs::write(addon.join("content.dat"), b"inside").unwrap();
+            fs::write(library.path().join("content.dat"), b"outside").unwrap();
+        }
         let metadata=json!({"productId":addon_id,"contentId":cid,"parentProductId":base_id,"packageFamilyName":"Fixture.Addon_publisher","title":"Fixture add-on","installable":true});
-        Receipt::begin_content(&lease,owner,"addon-fixture","base-fixture",&metadata,"CZ",root.binding().unwrap()).unwrap().finish(done).unwrap();
+        // Model receipts accepted by older versions, bypassing new claim-time admission.
+        Receipt::begin_content(&lease,owner,&leaf,"base-fixture",&metadata,"CZ",root.binding().unwrap()).unwrap().finish(done).unwrap();
         assert_eq!(fs::read(addon.join("MicrosoftGame.config")).unwrap(),addon_xml.as_bytes());
         let (games,downloads)=projection(profile.path(),&lease,owner).unwrap();assert_eq!(games.len(),1);assert_eq!(downloads.len(),3);assert!(downloads.iter().any(|r|r["productId"]==addon_id&&r["kind"]=="content"&&r["status"]=="completed"));
+        let (mut protected, mut warnings) = (Vec::new(), Vec::new());
+        let launch = crate::core_play::native_launch_content(profile.path(), &lease, owner, "base-fixture", true,
+                                                             &mut protected, &mut warnings).unwrap();
+        assert_eq!(protected, [addon.clone()]);
+        assert_eq!(content_products(profile.path(), &lease, owner, "base-fixture").unwrap(), [addon_id]);
+        if matches!(boundary, Some((_, true))) {
+            assert!(launch.0.is_empty() && launch.1.is_empty());
+            assert_eq!(warnings, [CONTENT_PATH_WARNING]);
+            fs::remove_file(addon.join("content.dat")).unwrap();
+            assert!(crate::core_play::native_launch_content(profile.path(), &lease, owner, "base-fixture", true,
+                                                            &mut protected, &mut warnings).is_err());
+            assert_eq!(fs::read(base.join("Game.exe")).unwrap(), b"MZ fixture only");
+            return;
+        }
+        assert!(warnings.is_empty());
+        assert_eq!(launch.1, [addon_id]);
         let (roots,physical)=content_roots(profile.path(),&lease,owner,"base-fixture").unwrap();assert_eq!(roots.len(),1);assert!(roots[0].starts_with("Z:"));assert!(physical[0].is_dir());
         let (launch_roots,launch_paths,launch_products)=content_launch(profile.path(),&lease,owner,"base-fixture").unwrap();
         assert_eq!(launch_roots,roots);assert_eq!(launch_paths,physical);assert_eq!(launch_products,vec![addon_id.to_owned()]);
+        if deployed {
+            fs::remove_file(addon.join("content.dat")).unwrap();
+            assert!(content_launch(profile.path(),&lease,owner,"base-fixture").is_err());
+            fs::write(addon.join("content.dat"), b"inside").unwrap();
+        }
         fs::write(addon.join("MicrosoftGame.config"),addon_xml.replace("CN=Fixture","CN=Other")).unwrap();
         assert!(content_roots(profile.path(),&lease,owner,"base-fixture").is_err());
         let (games,downloads)=projection(profile.path(),&lease,owner).unwrap();assert_eq!(games.len(),1);assert!(downloads.iter().any(|r|r["kind"]=="content"&&r["status"]=="failed"));

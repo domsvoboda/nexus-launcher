@@ -10,19 +10,8 @@ use std::{
     path::{Path, PathBuf},
 };
 const MARKER: &str = ".nexus-content-complete.json";
-#[derive(Debug)]
-pub(crate) struct Roots {
-    pub paths: Vec<String>,
-    pub products: Vec<String>,
-    pub protected_bucket: Option<PathBuf>,
-}
-fn empty() -> Roots {
-    Roots {
-        paths: Vec::new(),
-        products: Vec::new(),
-        protected_bucket: None,
-    }
-}
+use crate::core_install_state::ContentPlan as Roots;
+fn empty() -> Roots { Roots::default() }
 fn marker(dir: &File, owner: u32) -> io::Result<Value> {
     let file = OpenOptions::new()
         .read(true)
@@ -70,6 +59,9 @@ fn bucket(id: &str, base_path: &str) -> PathBuf {
 }
 
 pub(crate) fn roots(game: &Value) -> io::Result<Roots> {
+    plan(game, true)
+}
+pub(crate) fn plan(game: &Value, extended: bool) -> io::Result<Roots> {
     if game["origin"] != "import" {
         return Ok(empty());
     }
@@ -126,11 +118,11 @@ pub(crate) fn roots(game: &Value) -> io::Result<Roots> {
         }
     }
     products.sort();
-    let mut result = empty();
+    let mut entries = Vec::new();
     for product in products {
         // Match the original installedIds contract: incomplete/foreign/tampered
         // children stay uninstalled. No synthetic native receipt is created.
-        let validated = (|| -> io::Result<()> {
+        let validated = (|| -> io::Result<_> {
             let (child, _) = content_container(root.try_clone()?, &root_path, Path::new(&product), owner, relaxed)?;
             let stamp = marker(&child, owner)?;
             if stamp["schema"] != 1
@@ -144,47 +136,21 @@ pub(crate) fn roots(game: &Value) -> io::Result<Roots> {
                     "The original content marker belongs to another package",
                 ));
             }
-            let content =
-                crate::core_content_files::verify_legacy(&base, &child, owner, base_id, &product)?;
+            let (content, compatibility) =
+                crate::core_content_files::inspect(&base, &child, owner, base_id, &product, None, false)?;
             if stamp["name"] != content["name"] || stamp["version"] != content["version"] {
                 return Err(invalid(
                     "The original content marker no longer matches its files",
                 ));
             }
-            Ok(())
+            Ok(compatibility)
         })();
-        if validated.is_err() {
-            continue;
-        }
-        let path = root_path.join(&product);
-        let path = path
-            .to_str()
-            .ok_or_else(|| invalid("The content path cannot be represented by the runtime"))?;
-        if path.contains([';', '\\', ':'])
-            || path.chars().any(char::is_control)
-            || path.encode_utf16().count() + 2 >= 260
-        {
-            return Err(invalid(
-                "Original content paths exceed runtime discovery limits",
-            ));
-        }
-        result.paths.push(format!("Z:{}", path.replace('/', "\\")));
-        result.products.push(product);
-        if result.paths.len() > 128
-            || result
-                .paths
-                .iter()
-                .map(|p| p.encode_utf16().count())
-                .sum::<usize>()
-                + result.paths.len()
-                > 16000
-        {
-            return Err(invalid(
-                "Original content roots exceed runtime discovery limits",
-            ));
+        if let Ok(compatibility) = validated {
+            entries.push((root_path.join(&product), product, compatibility));
         }
     }
-    if !result.paths.is_empty() { result.protected_bucket = Some(root_path); }
+    let mut result = Roots::from_entries(entries, extended)?;
+    if !result.products.is_empty() { result.protected_bucket = Some(root_path); }
     Ok(result)
 }
 

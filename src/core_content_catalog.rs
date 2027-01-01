@@ -86,7 +86,7 @@ fn parse_scoped(v: &Value, include_base_bundles: bool) -> io::Result<Product> {
                     bundles.insert(id.to_owned());
                 }
             }
-            if r["RelationshipType"] == "addOnParent" {
+            if r["RelationshipType"].as_str().is_some_and(|kind| kind.eq_ignore_ascii_case("AddOnParent")) {
                 if let Some(p) = r["RelatedProductId"].as_str().filter(|s| product_id(s)) {
                     parents.insert(p.to_owned());
                 }
@@ -181,14 +181,90 @@ struct Catalog {
     bundle_base: Option<String>,
 }
 
-/// A separate, small public lookup for launch. An add-on with no package
-/// cannot be discovered by enumerating installed DLC directories. These are
-/// only receipt-query hints; the runtime must still verify the account rights.
-pub(crate) fn launch_license_hints(base: &str, market: &str) -> Vec<String> {
-    if cfg!(test) || !product_id(base) || !market_code(market) { return Vec::new(); }
+/// Never refresh credentials during launch. Keep the existing bundle path
+/// independent of both the read-only library and the optional public index.
+pub(crate) fn launch_license_hints(profile: &std::path::Path, account: &str, base: &str, market: &str,
+    cancel: &std::sync::atomic::AtomicBool) -> Vec<String> {
+    if cfg!(test) || !product_id(base) || !market_code(market) || cancel.load(Ordering::Acquire) { return Vec::new(); }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    std::thread::scope(|scope| {
+        let bundle = scope.spawn(|| bundle_hints(base, market, deadline));
+        let library = scope.spawn(|| crate::core_entitlements::display_proof(profile, market, false,
+            || cancel.load(Ordering::Acquire) || Instant::now() >= deadline));
+        let mut catalog = Catalog::new(market);
+        let index = lookup_ids(base, market, &catalog, deadline, false).unwrap_or_default();
+        let mut ids = index.clone();
+        // A delisted product may be absent from SellableBy but already known
+        // from Manage content. This cache holds public metadata, never rights.
+        if let Some(cache) = CACHE.get().and_then(|cache| cache.lock().ok()) {
+            for ((region, id, _), (until, product)) in cache.iter() {
+                if region == market && *until > Instant::now() && product.as_ref().is_some_and(|p| launch_durable(p, base)) {
+                    ids.insert(id.clone());
+                }
+            }
+        }
+        let mut load = |batch: &[String]| {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() || cancel.load(Ordering::Acquire) { return Err(invalid("Content hint lookup timed out")); }
+            catalog.agent = ureq::Agent::config_builder().https_only(true).max_redirects(0)
+                .timeout_global(Some(remaining)).build().into();
+            catalog.load(batch.iter().cloned())?;
+            Ok(batch.iter().filter_map(|id| catalog.products.get(id).cloned()).collect())
+        };
+        // A slow or incomplete account feed must not suppress publicly verified
+        // candidates. As with bundle children, a hint still requires a signed
+        // receipt for the active account and the exact product and SKU in XGR.
+        let public = durable_hints(base, &index.into_iter().collect::<Vec<_>>(), &mut load);
+        let mut hints = Vec::new();
+        if let Ok(Ok((proof, _))) = library.join() {
+            hints = library_hints(base, account, market, &proof, ids, load);
+        }
+        for id in public.into_iter().chain(bundle.join().unwrap_or_default()) {
+            if !hints.contains(&id) { hints.push(id); }
+        }
+        hints
+    })
+}
+
+fn launch_durable(row: &Product, base: &str) -> bool {
+    row.id != base && row.kind == "Durable" && row.license_only && row.parents.iter().any(|id| id == base)
+}
+
+fn library_hints(base: &str, account: &str, market: &str, proof: &LibraryProof, ids: BTreeSet<String>,
+    mut load: impl FnMut(&[String]) -> io::Result<Vec<Product>>) -> Vec<String> {
+    if proof.account != account || proof.market != market || proof.expiry <= Utc::now() { return Vec::new(); }
+    // SellableBy is a priority index, not an admission rule. On a cold cache
+    // even the unfiltered index may omit a delisted, owned add-on. As in
+    // Manage content, look up public metadata by active library ID. Bound the
+    // extra work to one wave, after the title-specific matches, on the same
+    // deadline. Never send account data or the library list to the game.
+    let active = |id: &String| id != base && licensed(proof, id);
+    let preferred = ids.iter().filter(|id| active(id)).cloned().collect::<Vec<_>>();
+    let mut fallback = proof.entries.keys().filter(|id| !ids.contains(*id) && active(id))
+        .cloned().collect::<Vec<_>>();
+    fallback.sort_unstable();
+    fallback.truncate(80);
+    let mut hints = durable_hints(base, &preferred, &mut load);
+    hints.extend(durable_hints(base, &fallback, load));
+    hints.into_iter().filter(|id| licensed(proof, id)).collect()
+}
+
+fn durable_hints(base: &str, ids: &[String], mut load: impl FnMut(&[String]) -> io::Result<Vec<Product>>) -> BTreeSet<String> {
+    let mut hints = BTreeSet::new();
+    // At most four 20-product requests per wave. Keep earlier valid pages if
+    // a later batch fails, and never forward unrelated account entries.
+    for batch in ids.chunks(80) {
+        let Ok(rows) = load(batch) else { continue };
+        for row in rows {
+            if batch.contains(&row.id) && launch_durable(&row, base) { hints.insert(row.id); }
+        }
+    }
+    hints
+}
+
+fn bundle_hints(base: &str, market: &str, deadline: Instant) -> Vec<String> {
     let mut catalog = Catalog::new(market);
     catalog.bundle_base = Some(base.into());
-    let deadline = Instant::now() + Duration::from_secs(2);
     related_license_hints(base, |ids| {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() { return Err(invalid("Content hint lookup timed out")); }
@@ -211,8 +287,7 @@ fn related_license_hints(base: &str, mut load: impl FnMut(&[String]) -> io::Resu
         .flat_map(|row| row.children).filter(|id| id != base).collect::<BTreeSet<_>>();
     if children.is_empty() || children.len() > BATCH { return Ok(Vec::new()); }
     Ok(load(&children.iter().cloned().collect::<Vec<_>>())?.into_iter()
-        .filter(|row| children.contains(&row.id) && row.kind == "Durable" && row.license_only
-            && row.parents.iter().any(|id| id == base))
+        .filter(|row| children.contains(&row.id) && launch_durable(row, base))
         .map(|row| row.id).collect::<BTreeSet<_>>().into_iter().collect())
 }
 
@@ -757,6 +832,9 @@ pub(crate) fn download_ids(base: &str, market: &str, cancel: std::sync::Arc<std:
         let mut catalog = Catalog::new(market);
         catalog.cancel = cancel;
         let deadline = Instant::now() + Duration::from_secs(8);
+        lookup_ids(base, market, &catalog, deadline, true)
+}
+fn lookup_ids(base: &str, market: &str, catalog: &Catalog, deadline: Instant, purchase: bool) -> io::Result<BTreeSet<String>> {
         sellable_ids(|skip| {
             if catalog.cancel.load(Ordering::Acquire) {
                 return Err(io::Error::new(io::ErrorKind::Interrupted, "Content discovery cancelled"));
@@ -767,7 +845,8 @@ pub(crate) fn download_ids(base: &str, market: &str, cancel: std::sync::Arc<std:
             url.query_pairs_mut().append_pair("value", base).append_pair("market", market)
                 .append_pair("languages", "en-US").append_pair("$top", &SELLABLE_PAGE.to_string())
                 .append_pair("$skip", &skip.to_string()).append_pair("fieldsTemplate", "StoreSDK")
-                .append_pair("actionFilter", "Purchase").append_pair("alternateId", "SellableBy");
+                .append_pair("alternateId", "SellableBy");
+            if purchase { url.query_pairs_mut().append_pair("actionFilter", "Purchase"); }
             let mut reply = catalog.agent.get(url.as_str()).config().timeout_global(Some(remaining)).build()
                 .call().map_err(|_| invalid("Related Store lookup unavailable"))?;
             let raw = reply.body_mut().with_config().limit(65536).read_to_vec()
@@ -1030,6 +1109,46 @@ mod discovery_tests {
             packages: vec![],
             license_only: false,
         }
+    }
+
+    #[test]
+    fn active_library_hints_are_parent_bound_not_a_purchase_list() {
+        const BASE: &str = "9PC1ZMD65L0T";
+        const DREDGE: &str = "9PJFVMDM1QLT";
+        const GODZILLA: &str = "9NTH8ZLDHJ4M";
+        let (_, mut proof) = fixture();
+        let ids = sellable_ids(|skip| Ok(match skip {
+            0 => json!({"BigIds":[DREDGE],"HasMorePages":true}),
+            25 => json!({"BigIds":[],"HasMorePages":true}),
+            50 => json!({"BigIds":[DREDGE,GODZILLA],"HasMorePages":false}),
+            _ => panic!(),
+        })).unwrap();
+        let durable = |id, parent, packages: Value| parse(&json!({"ProductId":id,"ProductType":"Durable",
+            "MarketProperties":[{"RelatedProducts":[{"RelationshipType":"AddOnParent","RelatedProductId":parent}]}],
+            "DisplaySkuAvailabilities":[{"Sku":{"Properties":{"IsTrial":false,"Packages":packages}}}]})).unwrap();
+        let rows = [durable(DREDGE, BASE, json!([])), durable(GODZILLA, BASE, json!([]))];
+        let public = durable_hints(BASE, &[GODZILLA.into()], |_| Ok(rows.to_vec()));
+        assert_eq!(public, BTreeSet::from([GODZILLA.to_owned()]));
+        let hints = |proof: &LibraryProof, rows: &[Product]| library_hints(BASE, "fixture", "CZ", proof, ids.clone(), |_| Ok(rows.to_vec()));
+        proof.entries.insert(DREDGE.into(), ("owned", proof.expiry));
+        assert_eq!(hints(&proof, &rows), [DREDGE]);
+        proof.entries.insert(GODZILLA.into(), ("gamepass", proof.expiry));
+        assert_eq!(hints(&proof, &rows), [GODZILLA, DREDGE]);
+        assert_eq!(library_hints(BASE, "fixture", "CZ", &proof, BTreeSet::new(), |batch| {
+            assert!(batch.iter().all(|id| proof.entries.contains_key(id)));
+            Ok(rows.to_vec())
+        }), [GODZILLA, DREDGE]);
+        assert!(hints(&proof, &[durable(DREDGE, "AAA000000001", json!([])), durable(GODZILLA, BASE, json!([{}]))]).is_empty());
+        proof.entries.get_mut(DREDGE).unwrap().1 = Utc::now();
+        assert_eq!(hints(&proof, &rows), [GODZILLA]);
+        proof.market = "GB".into();
+        assert!(hints(&proof, &rows).is_empty());
+        proof.market = "CZ".into();
+        proof.account = "other".into();
+        assert!(hints(&proof, &rows).is_empty());
+        proof.account = "fixture".into();
+        proof.expiry = Utc::now();
+        assert!(hints(&proof, &rows).is_empty());
     }
 
     #[test]
