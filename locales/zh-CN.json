@@ -2982,7 +2982,6 @@
   "downloads.invalid_imported_completion_marker_53149b5e73": "无效的导入完成标记",
   "downloads.invalid_imported_content_identity_350d1e9060": "无效的导入内容身份",
   "downloads.invalid_imported_content_journal_255ecf0e73": "无效的导入内容日志",
-  "downloads.invalid_imported_content_task_bbe1c3a8cf": "无效的导入内容任务",
   "downloads.invalid_imported_content_task_c5620cd5b3": "无效的导入内容任务",
   "downloads.invalid_install_identity_da4427db15": "无效的安装身份",
   "downloads.invalid_install_queue_03935fdff3": "无效的安装队列",
@@ -3211,7 +3210,6 @@
   "downloads.wait_for_the_paused_download_to_hand_off_t_27082f587a": "等待暂停的下载交接给队列中的更新，然后再试一次「游玩」。",
   "downloads.wait_for_this_game_s_transfer_before_check_ac6233ae07": "检查附加组件前，请等待此游戏的传输完成。",
   "downloads.windows_package_file_is_missing_e5cca557ee": "Windows 包文件缺失",
-  "error.companion_failed": "私有伴随进程失败（退出代码 {{code}}）。",
   "error.unknown_channel": "未知的启动器通道 {{method}}",
   "error.unsupported_method": "操作尚未实现：{{method}}",
   "language.name.ar": "阿拉伯语",
@@ -3247,7 +3245,6 @@
   "social.achievements_unlocked": "已解锁 {{count}} 个成就",
   "social.followers": "关注者",
   "social.following": "正在关注",
-  "social.gamerscore": "{{count}} Gamerscore",
   "social.gamerscore_progress": "{{count}} / {{total}} Gamerscore",
   "ui.last_played_one_day_ago": "最后游玩于 1 天前"
 }

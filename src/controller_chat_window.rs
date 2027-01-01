@@ -264,7 +264,7 @@ impl Controller {
             chat.view
                 .set_send_label(self.lang.t("ui.send_f6f4688").into());
             chat.view
-                .set_refresh_label(self.lang.t("ui.refresh_0e91610").into());
+                .set_refresh_label(self.lang.t("offline.refresh").into());
             chat.view.set_profile_enabled(self.implemented("xbox-social-people"));
             chat.view.set_profile_label(self.lang.t("social.xbox_player_profile_b05c1d").into());
             chat.view.set_loading(true);

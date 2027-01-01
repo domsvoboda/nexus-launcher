@@ -2982,7 +2982,6 @@
   "downloads.invalid_imported_completion_marker_53149b5e73": "無效的匯入完成標記",
   "downloads.invalid_imported_content_identity_350d1e9060": "無效的匯入內容身分",
   "downloads.invalid_imported_content_journal_255ecf0e73": "無效的匯入內容記錄",
-  "downloads.invalid_imported_content_task_bbe1c3a8cf": "無效的匯入內容任務",
   "downloads.invalid_imported_content_task_c5620cd5b3": "無效的匯入內容任務",
   "downloads.invalid_install_identity_da4427db15": "無效的安裝身分",
   "downloads.invalid_install_queue_03935fdff3": "無效的安裝佇列",
@@ -3211,7 +3210,6 @@
   "downloads.wait_for_the_paused_download_to_hand_off_t_27082f587a": "等待暫停的下載交接給佇列中的更新，然後再試一次「遊玩」。",
   "downloads.wait_for_this_game_s_transfer_before_check_ac6233ae07": "檢查附加元件前，請等待此遊戲的傳輸完成。",
   "downloads.windows_package_file_is_missing_e5cca557ee": "Windows 包檔案缺失",
-  "error.companion_failed": "私有附隨進程失敗（結束代碼 {{code}}）。",
   "error.unknown_channel": "未知的啟動器通道 {{method}}",
   "error.unsupported_method": "操作尚未實作：{{method}}",
   "language.name.ar": "阿拉伯語",
@@ -3247,7 +3245,6 @@
   "social.achievements_unlocked": "已解鎖 {{count}} 個成就",
   "social.followers": "關注者",
   "social.following": "正在關注",
-  "social.gamerscore": "{{count}} Gamerscore",
   "social.gamerscore_progress": "{{count}} / {{total}} Gamerscore",
   "ui.last_played_one_day_ago": "最後遊玩於 1 天前"
 }

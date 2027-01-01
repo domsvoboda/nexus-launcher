@@ -10,7 +10,9 @@ Your Microsoft Store PC games, on Linux.
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/uu8ZfxFhm4)
 
-**[Help translate Nexus Launcher on Tolgee](https://app.tolgee.io/projects/36162)**
+[![Help translate Nexus](https://img.shields.io/badge/Help_translate_Nexus-Tolgee-126B52?style=for-the-badge)](https://app.tolgee.io/projects/36162)
+
+[Translation guide](CONTRIBUTING.md#help-translate-nexus) · No GitHub fork needed
 
 </div>
 

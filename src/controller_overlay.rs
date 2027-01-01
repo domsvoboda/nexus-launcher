@@ -401,7 +401,7 @@ fn messages(rows: &[Value], peer: &str, lang: &crate::i18n::Lang) -> Vec<Message
                 when,
                 Message {
                     author: if mine {
-                        lang.t("ui.you_08b0419")
+                        lang.t("social.party_you")
                     } else {
                         peer.to_owned()
                     },
@@ -1868,7 +1868,7 @@ impl Controller {
                 } else if !guide.panel.chat_available {
                     lang.t("native.xbox_messages_are_unavailable_f2a59a32dc")
                 } else {
-                    format!("{count} {}", lang.t("ui.online_0d21bd5").to_lowercase())
+                    lang.online_count(count)
                 };
                 // A kept picture is republished only when its exact validated
                 // source is still current, so this snapshot never carries a
