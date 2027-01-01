@@ -674,6 +674,37 @@ mod pad_walk_tests {
     }
 
     #[test]
+    fn hdr_switch_selects_the_cachyos_runtime() {
+        let mut w = Walk::new(1440, 1000);
+        let state = |variants: serde_json::Value| json!({"settings":{"firstRunCompleted":true,"interfaceLanguage":"es"},
+            "credentialStore":{"provider":"portable"},"runtime":{"variants":variants},
+            "auth":{"stored":true,"running":false,"username":"tienda@example.invalid"},
+            "games":[{"id":"game-0","title":"Game 0","path":"/inert/game-0","installState":"ready"}]});
+        let edit = |w: &mut Walk, value: &str| {
+            w.host.controller.borrow_mut().intent(&w.ui, &w.host.wire, "fixture", &Connection::Ready, "game-settings-edit", "hdr", value);
+            w.draw();
+        };
+        {
+            let mut c = w.host.controller.borrow_mut();
+            c.implemented.extend(["login", "logout", "saved-accounts", "saved-players", "update-settings", crate::domain::wire::SET_SIGNIN_BROWSER].map(str::to_owned));
+            c.apply_snapshot(&w.ui, &state(json!([{"id":"nexus"}])));
+            c.open_game_settings(&w.ui, &w.host.wire, "game-0");
+        }
+        w.draw();
+        edit(&mut w, "true");
+        assert!(!w.ui.get_game_settings_launch_tools().hdr, "HDR needs the CachyOS runtime");
+        w.host.controller.borrow_mut().apply_snapshot(&w.ui, &state(json!([{"id":"nexus"},{"id":"nexus-cachyos"}])));
+        w.draw();
+        edit(&mut w, "true");
+        assert!(w.ui.get_game_settings_launch_tools().hdr);
+        assert_eq!(w.host.controller.borrow().game_settings.as_ref().unwrap().runtime, "nexus-cachyos");
+        w.capture("hdr");
+        edit(&mut w, "false");
+        assert!(!w.ui.get_game_settings_launch_tools().hdr);
+        assert!(w.host.controller.borrow().game_settings.as_ref().unwrap().launch_tools.launch_options.is_empty());
+    }
+
+    #[test]
     fn pad_walk_narrow_stacked_games_and_settings_footer() {
         let mut w = Walk::new(800, 720);
         {

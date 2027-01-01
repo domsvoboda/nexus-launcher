@@ -3442,6 +3442,9 @@ fn paint_overlays(ctrl: &mut Controller, ui: &App) {
             mango_hud_label: t.t("ui.enable_mangohud_dcae6c8").into(),
             gamescope_label: t.t("ui.run_in_gamescope_58f2d35").into(),
             gamescope_args_label: t.t("ui.gamescope_options_cb81326").into(),
+            hdr_label: t.t("native.enable_hdr").into(),
+            hdr_help: t.t(ctrl.game_hdr_help()).into(),
+            hdr: tools.hdr(), hdr_enabled: tools.hdr() || ctrl.game_hdr_available(),
             launch_options_label: t.t("ui.launch_options_5dfe538").into(),
             launch_options_example: t.t_values("ui.launch_options_example", &[
                 ("command", "PROTON_ENABLE_WAYLAND=1 gamemoderun %command% --launcher-skip"),

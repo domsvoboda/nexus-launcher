@@ -19,6 +19,10 @@ export struct LaunchToolFields {
     mango-hud-label: string,
     gamescope-label: string,
     gamescope-args-label: string,
+    hdr-label: string,
+    hdr-help: string,
+    hdr: bool,
+    hdr-enabled: bool,
     launch-options-label: string,
     launch-options-example: string,
     launch-options-help: string,
@@ -197,6 +201,11 @@ export component GameSettingsDialog inherits Rectangle {
                     spacing: 16px;
                     GameToggle { label: root.tools.mango-hud-label; checked: root.tools.mango-hud; enabled: !root.busy; focus-id: 5312; toggled(value) => { root.edited("mango-hud", value ? "true" : "false"); } }
                     GameToggle { label: root.tools.gamescope-label; checked: root.tools.gamescope; enabled: !root.busy; focus-id: 5313; toggled(value) => { root.edited("gamescope", value ? "true" : "false"); } }
+                }
+                GameToggle {
+                    label: root.tools.hdr-label; description: root.tools.hdr-help;
+                    checked: root.tools.hdr; enabled: root.tools.hdr-enabled && !root.busy; focus-id: 5316;
+                    toggled(value) => { root.edited("hdr", value ? "true" : "false"); }
                 }
                 if root.tools.gamescope: VerticalLayout {
                     spacing: 8px;

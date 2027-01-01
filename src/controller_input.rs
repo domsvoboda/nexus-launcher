@@ -196,7 +196,7 @@ impl Controller{
   if s.starts_with("unported:"){return false;}
   if s=="shutdown"{return id==9100;}
    if s.starts_with("picker:"){return id==4099||self.picker.as_ref().is_some_and(|p|id>=4100&&(id-4100)<p.options.len()as i32);}
-   if s=="game-settings"{return (5301..=5315).contains(&id);}
+   if s=="game-settings"{return (5301..=5316).contains(&id);}
     if self.install_focus_scope(){return self.focus_front_ids.contains(&id);}
    if s.starts_with("dialog:"){return (8800..=8840).contains(&id)||(11898..=12100).contains(&id);}
    if s.starts_with("menu:"){let items=if let Some(m)=&self.menu{m.items.clone()}else{self.detail_menu_specs()};return items.iter().any(|i|i.focus_id==id&&i.enabled);}

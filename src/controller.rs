@@ -706,6 +706,8 @@ impl LaunchToolsDraft {
         }
     }
 
+    pub fn hdr(&self) -> bool { crate::game_tools::has_hdr(&self.launch_options) }
+
     fn patch(&self) -> Value {
         let mut patch = json!({"mangoHud": self.mango_hud, "gamescope": self.gamescope,
             "gamescopeArgs": self.gamescope_args, "launchOptions": self.launch_options});
@@ -4389,6 +4391,7 @@ impl Controller {
             "game-locale-select"|"game-runtime-select"=>self.select_game_setting_label(ui,if action=="game-locale-select"{"game-locale"}else{"game-runtime"},target),
             "game-settings-edit" => {
                 if target=="cloud-saves-disabled" && value=="true" && !self.game_settings.as_ref().is_some_and(|draft|self.game_cloud_disable_supported(&draft.runtime)) {return;}
+                let hdr_available = self.game_hdr_available();
                 if let Some(draft) = self.game_settings.as_mut().filter(|draft| draft.save_request.is_none()) {
                     match target {
                         "title" => draft.title = value.to_owned(),
@@ -4396,6 +4399,12 @@ impl Controller {
                         "xbox-compatibility" if matches!(value, "true" | "false") => draft.xbox_compatibility = value == "true",
                         "mango-hud" => draft.launch_tools.mango_hud = value == "true",
                         "gamescope" => draft.launch_tools.gamescope = value == "true",
+                        "hdr" => {
+                            if value == "true" && !hdr_available {return;}
+                            draft.launch_tools.launch_options = crate::game_tools::with_hdr(&draft.launch_tools.launch_options, value == "true");
+                            // Only the CachyOS family ships the Wayland driver HDR needs.
+                            if value == "true" {draft.runtime = "nexus-cachyos".into();}
+                        }
                         "gamescope-args" => draft.launch_tools.gamescope_args = value.to_owned(),
                         "launch-options" => draft.launch_tools.launch_options = value.to_owned(),
                         _ => return,
@@ -8650,6 +8659,17 @@ impl Controller {
         self.snapshot.items("games").iter().find(|game|game.text("id")==Some(id))
             .and_then(|game|game.child("importedRuntimeContext")?.text("runtimeRoot"))
             .is_some_and(|root|root!=default)
+    }
+    pub(crate) fn game_hdr_available(&self)->bool {
+        self.game_settings.is_some() && !self.runtime_choices_loading() && !self.game_runtime_uses_import_origin()
+            && snapshot::runtime_family_installed(&self.snapshot,"nexus-cachyos")
+    }
+    pub(crate) fn game_hdr_help(&self)->&'static str {
+        match self.game_settings.as_ref() {
+            Some(draft) if draft.launch_tools.hdr() && draft.runtime!="nexus-cachyos" => "native.hdr_wrong_runtime",
+            Some(draft) if !draft.launch_tools.hdr() && !self.game_hdr_available() => "native.hdr_needs_cachyos",
+            _ => "native.hdr_help",
+        }
     }
     pub(crate) fn game_runtime_options(&self)->Vec<(String,String,bool)>{
         let Some(draft)=self.game_settings.as_ref()else{return Vec::new()};

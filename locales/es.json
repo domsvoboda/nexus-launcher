@@ -1,6 +1,10 @@
 {
   "runtime.game_runtime": "Entorno del juego",
   "runtime.use_default": "Usar el entorno predeterminado",
+  "native.enable_hdr": "Activar HDR (experimental)",
+  "native.hdr_help": "Para juegos que tengan HDR. Pone este juego en el entorno CachyOS y en Wayland. Activa también el HDR en el escritorio y dentro del juego.",
+  "native.hdr_needs_cachyos": "Instala el entorno CachyOS en Configuración para usar HDR.",
+  "native.hdr_wrong_runtime": "El HDR necesita el entorno CachyOS. Elígelo arriba o desactiva el HDR.",
   "runtime.unavailable": "{{name}} (no disponible)",
   "auth.browser": "Continuar en el navegador",
   "auth.browser_error": "No se ha podido abrir el inicio de sesión en el navegador. Google Chrome debe estar instalado. Inténtalo de nuevo o elige otro método.",

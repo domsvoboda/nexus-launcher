@@ -135,6 +135,44 @@ impl ControllerMode {
     }
 }
 
+const HDR: [&str; 2] = ["PROTON_ENABLE_WAYLAND=1", "DXVK_HDR=1"];
+
+/// Leading plain NAME=value words, and the untouched remainder. Quoted words
+/// end the scan so their text is never rewritten.
+fn leading_environment(options: &str) -> (Vec<&str>, &str) {
+    let mut rest = options.trim();
+    let mut words = Vec::new();
+    while !rest.is_empty() {
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let word = &rest[..end];
+        if word.contains(['"', '\'', '\\']) || !word.split_once('=').is_some_and(|(key, _)| name(key)) {
+            break;
+        }
+        words.push(word);
+        rest = rest[end..].trim_start();
+    }
+    (words, rest)
+}
+
+pub(crate) fn has_hdr(options: &str) -> bool {
+    let (words, _) = leading_environment(options);
+    HDR.iter().all(|setting| words.contains(setting))
+}
+
+/// Adds or removes the HDR variables and keeps every other launch option.
+pub(crate) fn with_hdr(options: &str, enabled: bool) -> String {
+    let (words, rest) = leading_environment(options);
+    let ours = |word: &str| HDR.iter().any(|setting| setting.split('=').next() == word.split('=').next());
+    let mut out: Vec<&str> = if enabled { HDR.to_vec() } else { Vec::new() };
+    out.extend(words.into_iter().filter(|word| !ours(word)));
+    if !rest.is_empty() && !(out.is_empty() && rest == "%command%") {
+        out.push(rest);
+    } else if enabled && rest.is_empty() {
+        out.push("%command%");
+    }
+    out.join(" ")
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Options {
     environment: BTreeMap<String, String>,
@@ -558,6 +596,20 @@ mod tests {
             assert_eq!(saved.environment["TEST"], "keep");
             assert_eq!(saved.game_args, ["--a b"]);
         }
+    }
+
+    #[test]
+    fn hdr_switch_keeps_other_launch_options() {
+        assert_eq!(with_hdr("", true), "PROTON_ENABLE_WAYLAND=1 DXVK_HDR=1 %command%");
+        for original in ["", "MANGOHUD=1 %command% -windowed", "gamemoderun %command%", "NAME=\"two words\" %command%"] {
+            let on = with_hdr(original, true);
+            assert!(has_hdr(&on) && !has_hdr(original), "{on}");
+            assert_eq!(with_hdr(&on, true), on);
+            assert_eq!(with_hdr(&on, false), original);
+            Options::parse(&serde_json::json!({"launchOptions": on})).unwrap();
+        }
+        assert_eq!(with_hdr("DXVK_HDR=0 A=1 %command%", true), "PROTON_ENABLE_WAYLAND=1 DXVK_HDR=1 A=1 %command%");
+        assert!(!has_hdr("%command% PROTON_ENABLE_WAYLAND=1 DXVK_HDR=1"));
     }
 
     #[test]
