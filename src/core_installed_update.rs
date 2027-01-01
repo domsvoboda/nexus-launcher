@@ -126,6 +126,40 @@ pub(crate) fn projection(dir: &File, uid: u32) -> io::Result<Vec<Value>> {
     rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
     Ok(rows)
 }
+/// Keep in-place SDK updates resumable only on the verified copy of their
+/// original game. External installations (including offline disks) stay put.
+pub(crate) fn relocate_builtin(source:&File, dest:&File, next:&Path, uid:u32)->io::Result<()> {
+    let profile = fs::read_link(beneath(source))?;
+    for item in projection(source,uid)? {
+        let id = item["id"].as_str().ok_or_else(||invalid("Missing update task"))?;
+        let (mut row,_) = receipt(source,uid,id)?;
+        let path = PathBuf::from(row["destination"].as_str().unwrap());
+        if !path.starts_with(profile.join("Games")) { continue; }
+        let rel = path.strip_prefix(&profile).map_err(|_|invalid("Invalid update folder"))?;
+        if !rel.components().all(|c|matches!(c,std::path::Component::Normal(_))) {
+            return Err(invalid("Invalid update folder"));
+        }
+        match checked_game(&profile,source,uid,&row) {
+            Ok(_) => {
+                let info = crate::core::descend_game_data(dest.try_clone()?,rel,uid)?.metadata()?;
+                row["device"] = info.dev().to_string().into();
+                row["inode"] = info.ino().to_string().into();
+            }
+            // A completed game's folder may legitimately no longer exist.
+            // Keep its history without granting access to a replacement.
+            Err(_) if row["status"] == "completed" => {
+                row["device"] = Value::Null;
+                row["inode"] = Value::Null;
+            }
+            Err(error) => return Err(error),
+        }
+        row["destination"] = json!(next.join(rel));
+        save(dest,id,&row,false)?;
+        if receipt(dest,uid,id)?.0 != row {return Err(invalid("Could not verify the copied update record"));}
+    }
+    Ok(())
+}
+
 pub(crate) fn folder(profile: &Path, id: &str) -> io::Result<Value> {
     let uid = owner()?;
     let dir = profile_directory(profile, uid)?;

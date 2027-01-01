@@ -4,6 +4,22 @@
 mod records;
 pub(crate) use records::Recovery;
 pub(crate) fn record_info(profile:&Path,id:&str)->io::Result<Value>{records::info(profile,id)}
+/// External add-on buckets are keyed by absolute game path and sealed with
+/// the complete imported runtime context. Never rewrite a shared bucket.
+pub(crate) fn bound_to_storage(dir:&File,root:&Path)->io::Result<bool> {
+    let inside=|value:&Value|value.as_str().is_some_and(|p|Path::new(p).starts_with(root));
+    for entry in fs::read_dir(beneath(dir))? {
+        let name=entry?.file_name();
+        let Some(id)=name.to_str().and_then(|s|s.strip_prefix("rust-import-content-")?.strip_suffix(".json")) else {continue};
+        let row=records::read(dir,id)?;
+        let game=&row["game"];
+        if inside(&row["dataRoot"]) || inside(&game["path"]) || inside(&game["executable"])
+            || ["home","dataRoot","runtimeRoot","winePath"].iter().any(|key|inside(&game["importedRuntimeContext"][*key])) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 pub(crate) fn record_version(dir:&File,id:&str)->io::Result<String>{records::version(dir,id)}
 pub(crate) fn record_exists(profile:&Path,id:&str)->io::Result<bool>{match record_info(profile,id){Ok(_)=>Ok(true),Err(e)if e.kind()==io::ErrorKind::NotFound=>Ok(false),Err(e)=>Err(e)}}
 pub(crate) fn projection(profile:&Path,dir:&File,games:&[Value])->io::Result<Vec<Value>>{records::projection(profile,dir,games)}

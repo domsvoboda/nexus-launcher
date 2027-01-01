@@ -26,6 +26,8 @@ use serde_json::{json, Value};
 
 use crate::domain::json::{Fields, Json};
 use crate::domain::snapshot::{self, AuthVm, BackendVm, SettingsVm};
+#[path = "controller_storage.rs"]
+mod controller_storage;
 use crate::domain::wire::{BACKEND_FOLDER,DOWNLOAD_FOLDER, EXPORT_APPLICATION_SHORTCUT, EXPORT_DESKTOP_SHORTCUT, EXPORT_DETAIL_SHORTCUT, EXPORT_FOLDER_SHORTCUT, EXPORT_STEAM_SHORTCUT, GAME_FOLDER, RUNTIME_FOLDER, SAVE_FOLDER};
 use crate::game_tools::{ControllerMode, DUAL_SENSE, DUAL_SHOCK_4};
 use crate::i18n::Lang;
@@ -404,6 +406,7 @@ pub struct Controller {
     component_update_plan: Option<Json>,
     pub(crate) component_update_review_rows: Vec<ComponentUpdateRow>,
     pub(crate) component_restart_requested: bool,
+    pub(crate) storage: controller_storage::StorageUi,
     component_update_retry: Option<String>,
     offline_permissions: OfflinePermissionsUi,
     update_preview_request: Option<(String, String, String)>,
@@ -527,6 +530,8 @@ enum ChooserPurpose {
     AddGameLibrary,
     InstallRoot,
     WizardInstallRoot,
+    WizardData,
+    MoveData,
     RuntimeRoot,
     WinePath,
     ImportGame,
@@ -1114,6 +1119,7 @@ impl Controller {
             component_update_plan: None,
             component_update_review_rows: Vec::new(),
             component_restart_requested: false,
+            storage: Default::default(),
             component_update_retry: None,
             offline_permissions: OfflinePermissionsUi::default(),
             update_preview_request: None,
@@ -1537,10 +1543,10 @@ impl Controller {
         true
     }
 
-    fn wizard_active(&self)->bool {self.has_snapshot && !SettingsVm::from_json(&self.snapshot).first_run_completed}
+    pub(crate) fn wizard_active(&self)->bool {self.storage.bootstrap || self.has_snapshot && !SettingsVm::from_json(&self.snapshot).first_run_completed}
     pub(crate) fn wizard_can_edit(&self)->bool {
         self.wizard_active() && self.companion_note.is_empty() && !self.wizard_saving && self.pending_chooser.is_none()
-            && (self.implemented(crate::domain::wire::FINISH_LOCAL_SETUP) || self.implemented("update-settings"))
+            && !self.storage.recovery && (self.storage.bootstrap || self.implemented(crate::domain::wire::FINISH_LOCAL_SETUP) || self.implemented("update-settings"))
     }
     pub(crate) fn wizard_can_finish(&self)->bool {
         self.wizard_can_edit() && !self.account_busy() && crate::platform::chooser::valid_path(&self.settings.install_root)
@@ -4216,6 +4222,11 @@ impl Controller {
                 self.open_game_detail(ui, wire, target);
             }
             "library-product" if ready => self.open_catalog_detail(ui, wire, target),
+            "storage-move" if ready && self.storage_idle() && self.dialog.is_none() => {
+                self.begin_chooser(ui,ChooserPurpose::MoveData,None);
+                self.paint(ui);
+            }
+            "storage-back" if ready => self.storage_review(ui,crate::app_paths::storage::Plan::Rollback),
             "add-game-library" if ready && self.page == "settings" && self.implemented("add-game-library") => {
                 self.begin_chooser(ui, ChooserPurpose::AddGameLibrary, None);
             },
@@ -4566,7 +4577,14 @@ impl Controller {
                 self.queue_cleanup(ui, wire, None);
             }
             // Settings: draft edits stay local until an explicit save control.
+            "wizard-data" if self.storage.bootstrap && self.wizard_can_edit()=>{
+                let root=self.storage.root();
+                self.begin_chooser(ui,ChooserPurpose::WizardData,root.parent().and_then(|p|p.to_str()));
+                self.paint(ui);
+            }
+            "wizard-start"|"wizard-sign-in" if self.storage.bootstrap => self.complete_storage(ui,action=="wizard-sign-in"),
             "wizard-field" if self.wizard_can_edit() => {
+                if self.settings.install_root != target {self.storage.games=None;}
                 self.settings.install_root=target.to_string();
                 self.paint(ui);
             }
@@ -8074,6 +8092,7 @@ impl Controller {
     fn cancel_dialog(&mut self, ui: &App) {
         if self.back_to_install_content(){self.paint(ui);return;}
         if !self.dialog.as_ref().is_some_and(|dialog| dialog.busy) {
+            self.cancel_storage();
             self.dialog = None;
             self.remove_delete_review = None;
             self.cancel_download_scope = None;
@@ -8182,6 +8201,13 @@ impl Controller {
     fn dialog_confirm(&mut self, ui: &App, wire: &Wire) {
         let Some(dialog) = self.dialog.clone().filter(|dialog| !dialog.busy) else { return };
         match dialog.kind.as_str() {
+            "storage-review" => {
+                self.dialog=None;
+                let plan=self.storage.reviewed.take();
+                if self.storage_idle() {self.storage.shutdown=plan;}
+                else {self.toast(ui,"error",&self.lang.t("storage.busy"));}
+                self.paint(ui);
+            }
             "cloud-launch-review"=>{
                 self.dialog=None;
                 if self.can_acknowledge_cloud_warning() {
@@ -8859,7 +8885,17 @@ impl Controller {
                 // Settings picks edit the draft only. Explicit imports pass a
                 // single absolute path to the Core, which applies its own guards.
                 let action = match purpose {
+                    ChooserPurpose::WizardData|ChooserPurpose::MoveData => {self.choose_data(ui,&path,purpose==ChooserPurpose::WizardData);None}
                     ChooserPurpose::AddGameLibrary => Some(("add-game-library", "add-game-library", path)),
+                    ChooserPurpose::WizardInstallRoot if self.storage.bootstrap => {
+                        use std::os::unix::fs::MetadataExt;
+                        let profile=self.storage.root().join("profile");
+                        match std::fs::metadata("/proc/self").and_then(|m|crate::core_game_libraries::check_setup_folder(&profile,&path,m.uid())) {
+                            Ok(choice)=>{self.storage.games=Some(choice);self.settings.install_root=path;}
+                            Err(e)=>self.storage_error(ui,e),
+                        }
+                        None
+                    }
                     ChooserPurpose::InstallRoot|ChooserPurpose::WizardInstallRoot => { self.settings.install_root = path; None }
                     ChooserPurpose::RuntimeRoot => { self.settings.runtime_root = path; None }
                     ChooserPurpose::WinePath => { self.settings.wine_path = path; None }

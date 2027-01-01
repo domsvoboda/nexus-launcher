@@ -8963,6 +8963,74 @@ fn compiled_component_update_preview_scrolls_localized_rows_and_closes_without_a
 }
 
 #[test]
+fn storage_bootstrap_gamepad_reaches_both_browsers_and_start_before_core() {
+    use crate::{app_paths::storage::Boot, input::{Direction::*,PadAction}};
+    let window=MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clock=Rc::new(Cell::new(Duration::ZERO));
+    slint::platform::set_platform(Box::new(ScenePlatform{window:window.clone(),clock:clock.clone()})).unwrap();
+    let ui=crate::generated::App::new().unwrap();
+    window.set_size(PhysicalSize::new(1280,800));ui.show().unwrap();ui.set_pad(true);
+    let (wire,frames)=crate::wire::Wire::capturing_for_tests();
+    let reports=Rc::new(RefCell::new(Vec::new()));let out=reports.clone();
+    ui.global::<crate::generated::Focus>().on_publish(move|generation,id,layer,x,y,width,height,enabled|out.borrow_mut().push(FocusRectDto{generation,id,layer,x,y,width,height,enabled}));
+    let mut c=Controller::new(crate::i18n::Lang::new("cs"));
+    c.init_storage(&ui,Boot::First,true,None);c.paint(&ui);
+    let mut pixels=vec![Rgb8Pixel::default();1280*800];
+    let mut draw=|c:&mut Controller,width| {
+        for _ in 0..5 {
+            clock.set(clock.get()+Duration::from_millis(32));slint::platform::update_timers_and_animations();
+            window.draw_if_needed(|renderer|{renderer.render(&mut pixels,width);});
+            for rect in reports.borrow_mut().drain(..) {c.publish_geometry(rect);}
+            c.flush_geometry();ui.global::<crate::generated::Focus>().set_focused(c.focused);
+        }
+    };
+    for (width,height) in [(1280,800),(960,540),(800,600)] {
+        window.set_size(PhysicalSize::new(width,height));c.paint(&ui);draw(&mut c,width as usize);
+        c.focus_moved(&ui,8131);draw(&mut c,width as usize);
+        assert!(ui.get_first_run() && !ui.get_booting() && ui.get_wizard_start_enabled());
+        for id in [8131,8101,8120] {
+            if id!=8131 {c.pad_action(&ui,&wire,PadAction::Direction(Down));draw(&mut c,width as usize);}
+            assert_eq!(c.focused,id,"{width}x{height}");
+            let rect=c.registry.rect(id).unwrap();
+            assert!(rect.top>=0. && rect.bottom<=height as f32,"{id}: {width}x{height}");
+            assert!(matches!(c.pad_action(&ui,&wire,PadAction::Accept),Some(UiInput::Activate(found,_)) if found==id));
+        }
+    }
+    assert!(frames.try_recv().is_err());
+    c.storage.bootstrap=false;c.page="settings".into();
+    let mut state=serde_json::json!({"settings":{"firstRunCompleted":true},"auth":{"running":false,"stored":false},"games":[]});
+    c.apply_snapshot(&ui,&state);assert!(c.storage_idle());
+    state["runtimeImport"]=serde_json::json!({"running":true});c.apply_snapshot(&ui,&state);assert!(!c.storage_idle());
+    state["runtimeImport"]=serde_json::Value::Null;state["gameOperation"]=serde_json::json!({"status":"running"});
+    c.apply_snapshot(&ui,&state);assert!(!c.storage_idle());
+    state["gameOperation"]=serde_json::Value::Null;state["auth"]["running"]=true.into();c.apply_snapshot(&ui,&state);assert!(!c.storage_idle());
+    state["auth"]["running"]=false.into();c.apply_snapshot(&ui,&state);
+    for (width,height) in [(1280,800),(960,540),(800,600)] {
+        window.set_size(PhysicalSize::new(width,height));
+        for review in [false,true] {
+            let long_path=format!("/{}", "dlouhá cesta/".repeat(140));
+            c.dialog=Some(crate::controller::DialogState {
+                kind:if review {"storage-review"} else {"storage-scan"}.into(),target:String::new(),
+                title:"Move Nexus data".into(),detail:if review {format!("{long_path}\n{long_path}")}else{"Checking folders".into()},
+                cancel:"Cancel".into(),confirm:review.then(||"Copy and restart".into()),danger:None,busy:false,
+            });
+            c.paint(&ui);draw(&mut c,width as usize);
+            assert_eq!(ui.get_dialog_symbol(),"folder");assert_eq!(ui.get_dialog_scroll_detail(),review);
+            assert!(c.registry.rect(8800).is_some());
+            if review {
+                assert_eq!(c.focused,8800,"Cancel must get initial focus");
+                c.pad_action(&ui,&wire,PadAction::Direction(Right));draw(&mut c,width as usize);
+                assert_eq!(c.focused,8830);
+                let rect=c.registry.rect(8830).unwrap();
+                assert!(rect.top>=0. && rect.bottom<=height as f32,"{width}x{height}");
+                assert!(matches!(c.pad_action(&ui,&wire,PadAction::Accept),Some(UiInput::Activate(8830,_))));
+            }
+        }
+        c.dialog=None;c.paint(&ui);draw(&mut c,width as usize);
+    }
+}
+
+#[test]
 fn compiled_first_run_wizard_edits_selected_folder_and_keeps_optional_sign_in_separate() {
     use serde_json::{json,Value};
     use slint::{LogicalPosition,platform::{Key,PointerEventButton,WindowEvent}};

@@ -910,6 +910,44 @@ fn checked_stage(profile: &File, owner: u32, id: &str, row: &Value) -> io::Resul
     Ok(dir)
 }
 
+/// A copy gives both the built-in library and its children new identities.
+/// Never re-authorize a replaced original, nor mint provenance for a mod.
+pub(crate) fn relocate_builtin(source: &File, dest: &File, profile: &Path, owner: u32) -> io::Result<()> {
+    for entry in fs::read_dir(beneath(source))? {
+        let name = entry?.file_name();
+        let Some(name) = name.to_str() else {continue};
+        let Some(id) = name.strip_prefix(PREFIX).and_then(|n| n.strip_suffix(".json")).filter(|s| valid_leaf(s)) else {continue};
+        let mut row = read_json(source, name, owner)?;
+        // A confirmed discard already removed its folder. Keep the historical
+        // row byte-for-byte; it no longer authorizes any installation.
+        if row["state"] == "discarded" {continue;}
+        if !row["library"].is_null() && row["library"]["id"] != "default" {continue;}
+        let original = checked_stage(source, owner, id, &row)?;
+        let games = crate::core_game_libraries::builtin_directory(dest, owner)?;
+        let copied = descend_game_data(games.try_clone()?, Path::new(stage_leaf(id, &row)?), owner)?;
+        let info = copied.metadata()?;
+        if let Some(proof) = row.get("installPayload") {
+            let verified = row["base"].as_str().and_then(|base| {
+                let (_, exe, _) = verified_game_metadata(&original, base, owner, &mut JournalRows::default(), Binding::Saved(&row)).ok()?;
+                if !evidence::matches_receipt(&original, owner, &exe, proof) {return None;}
+                evidence::capture(&copied, owner, &exe).ok()
+            });
+            row.as_object_mut().unwrap().remove("installPayload");
+            if let Some(current) = verified {attach_install_payload(&mut row, current);}
+        }
+        row["device"] = info.dev().into();
+        row["inode"] = info.ino().into();
+        if row["library"].is_object() {
+            row["library"]["path"] = json!(profile.join("Games"));
+            row["library"]["device"] = games.metadata()?.dev().into();
+            row["library"]["inode"] = games.metadata()?.ino().into();
+        }
+        save(dest, id, &row, false)?;
+        if read_json(dest,name,owner)? != row {return Err(invalid("Could not verify the copied install record"));}
+    }
+    Ok(())
+}
+
 fn resumable(dir: &File, owner: u32, leaf: &str, row: &Value) -> bool {
     matches!(row["schema"].as_u64(),Some(2|3|4|NAMED_BASE_SCHEMA)) && row["state"] == "prepared"
         && checked_stage(dir, owner, leaf, row).is_ok_and(|stage| has_checkpoint(&stage, owner))
@@ -981,6 +1019,19 @@ pub(crate) fn mark_discarded(profile:&File,owner:u32,id:&str,stamp:&str)->io::Re
     if row["state"]!="prepared" {return Err(invalid("The installation is no longer incomplete"));}
     row["state"]="discarded".into();
     save(profile,id,&row,false)
+}
+
+/// Called only after confirmed base-game deletion under the profile lease.
+/// A missing folder alone cannot distinguish an uninstall from missing data.
+pub(crate) fn mark_uninstalled(profile: &File, owner: u32, id: &str, stamp: &str) -> io::Result<()> {
+    let mut row = read_json(profile, &format!("{PREFIX}{id}.json"), owner)?;
+    if row["state"] != "complete" || !row["kind"].is_null() || !row["parentInstall"].is_null()
+        || receipt_version(profile, owner, id)? != stamp
+    {
+        return Err(invalid("The installation record changed"));
+    }
+    row["state"] = "discarded".into();
+    save(profile, id, &row, false)
 }
 
 pub(crate) fn recovery_selection(profile: &Path, leaf: &str) -> io::Result<Value> {

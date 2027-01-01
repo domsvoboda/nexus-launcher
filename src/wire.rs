@@ -507,14 +507,19 @@ impl Wire {
     pub fn allow_shutdown_retry_after_warning(&self){self.shutdown_sent.store(false,std::sync::atomic::Ordering::SeqCst);}
     pub fn request_shutdown(&self) { self.request_shutdown_for_download(None); }
     pub fn request_shutdown_for_download(&self, download:Option<&str>) {
+        self.shutdown_request(download, false);
+    }
+    pub fn shutdown_request(&self, download:Option<&str>, storage:bool) {
         if self.shutdown_sent.swap(true, std::sync::atomic::Ordering::SeqCst) {
             return;
         }
         let args=download.map(|id|vec![id]).unwrap_or_default();
-        let _ = self.write_frame(&json!({
+        let mut frame = json!({
             "v": VERSION, "kind": "request", "id": "shutdown",
             "window": "main", "method": "shutdown", "args": args,
-        }));
+        });
+        if storage {frame["requireIdle"]=true.into();}
+        let _ = self.write_frame(&frame);
     }
 
     pub fn reply_platform(&self, id: &str, result: Result<Value, Value>) -> Result<(), WireError> {

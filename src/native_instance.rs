@@ -173,7 +173,7 @@ impl Instance {
         let owner = fs::metadata("/proc/self")?.uid();
         crate::app_paths::admit_profile(profile)?;
         crate::app_paths::prepare_instance(owner)?;
-        let parent = crate::app_paths::instance_data_directory()?;
+        let parent = crate::app_paths::ipc_directory()?;
         // This is IPC data, never a new account/game profile. Do not create or
         // migrate the requested profile merely to activate a launcher window.
         let parent_info = fs::symlink_metadata(&parent)?;
@@ -182,9 +182,7 @@ impl Instance {
         }
         let base = parent.join("instances");
         private_directory(&base, owner)?;
-        let identity = profile
-            .canonicalize()
-            .unwrap_or_else(|_| profile.to_owned());
+        let identity = crate::app_paths::storage::instance_identity(profile);
         let hash = format!(
             "{:x}",
             Sha256::digest(identity.as_os_str().as_encoded_bytes())

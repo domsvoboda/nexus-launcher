@@ -114,6 +114,8 @@ pub fn parse_options() -> Result<Options, String> {
     if !options.profile.is_absolute() {
         return Err("--profile must be an absolute launcher profile path".into());
     }
+    // Older, verified desktop and Steam wrappers pass the original profile.
+    crate::app_paths::storage::redirect(&mut options.profile);
     crate::app_paths::admit_profile(&options.profile).map_err(|e|e.to_string())?;
     Ok(options)
 }
@@ -211,9 +213,14 @@ struct Host {
 struct ActivationLease{event:crate::native_instance::Activation,handled:bool,launcher:bool,owns_launch:bool,request_id:Option<String>,seen_operation:bool}
 impl ActivationLease{fn new(event:crate::native_instance::Activation)->Self{Self{event,handled:false,launcher:false,owns_launch:false,request_id:None,seen_operation:false}}}
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::app_paths::storage::{self,Boot};
     let options = parse_options().map_err(|error| format!("{error}"))?;
-    let shortcut_only=options.launch_game;
-    let scale_override = crate::core_settings::ui::startup_scale(&options.profile);
+    let mode=storage::boot();
+    let bootstrap=mode!=Boot::Normal;
+    let notice=std::env::var("NEXUS_STORAGE_NOTICE").ok();
+    std::env::remove_var("NEXUS_STORAGE_NOTICE");
+    let shortcut_only=options.launch_game && !bootstrap;
+    let scale_override = if bootstrap {None}else{crate::core_settings::ui::startup_scale(&options.profile)};
     let inherited_scale = std::env::var_os("SLINT_SCALE_FACTOR");
     // Set the backend override before acquiring the instance or creating
     // threads/windows. System default leaves Slint's normal DPI handling alone.
@@ -226,7 +233,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let capture_detail=options.screenshot.is_some()&&std::env::var("NEXUS_UI_CAPTURE_VIEW").as_deref()==Ok("game-detail");
     let isolated=options.no_companion||options.screenshot.is_some()||options.quit_after_ms.is_some()||options.request_close_ms.is_some()||options.open_chooser||options.social||std::env::var_os("NEXUS_SLINT_INSTALL_PROBE").is_some();
     let primary_steam=steam.is_some();
-    let instance=if isolated{None}else{
+    let instance=if isolated || bootstrap{None}else{
         let request=crate::native_instance::Request{game:options.open_game.clone(),launch:options.launch_game,product:options.open_product.clone(),page:options.initial_page.clone(),steam:steam.clone()};
         match crate::native_instance::Instance::acquire(&options.profile,request)?{
             crate::native_instance::Instance::Primary(primary)=>Some(primary),
@@ -273,7 +280,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let profile = options.profile.display().to_string();
-    let (wire, child) = if options.no_companion {
+    let (wire, child) = if options.no_companion || bootstrap {
         (Wire::disconnected(), None)
     } else {
         match wire::spawn_core(&options.profile) {
@@ -428,13 +435,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         started: Instant::now(),
     });
     recording_host.replace(Rc::downgrade(&host));
-    host.controller.borrow_mut().set_notification_store(&options.profile);
-    host.controller.borrow_mut().background_cache();
+    if !bootstrap {
+        host.controller.borrow_mut().set_notification_store(&options.profile);
+        host.controller.borrow_mut().background_cache();
+    }
     if instance.is_some() { host.controller.borrow_mut().guide_shortcut.set_primary_profile(&options.profile, primary_steam); }
     host.controller.borrow_mut().set_steam_launch_context(steam.clone());
     host.controller.borrow_mut().boot(&ui);
-    if !has_child { host.set_connection(&ui, Connection::Closed); }
-    {
+    host.controller.borrow_mut().init_storage(&ui,mode,storage::available() && !isolated,notice);
+    if !has_child && !bootstrap { host.set_connection(&ui, Connection::Closed); }
+    if !bootstrap {
         // Publish the tray once, only when the desktop really has a watcher;
         // the capability is reported to the controller, never assumed.
         let weak = ui.as_weak();
@@ -473,7 +483,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     if options.social {
         host.controller.borrow_mut().navigate(&ui, "social");
     }
-    if let Some(page) = options.initial_page.clone() {
+    if let Some(page) = options.initial_page.clone().filter(|_|!bootstrap) {
         // Same path a sidebar click takes, including that page's data reads.
         host.controller.borrow_mut().navigate_live(&ui, &wire, &page);
     }
@@ -493,6 +503,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         let Some(ui) = weak.upgrade() else { return };
         if crate::process_signals::take_close_request(){host_for_tick.request_close(&ui);}
         host_for_tick.tick(&ui);
+        if host_for_tick.controller.borrow().storage.copying(){return;}
         let clicks=crate::platform::take_notification_activations();
         let mut reveal=false;
         if !host_for_tick.close_requested.get() {
@@ -928,6 +939,20 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     host.close_and_wait();
     if let Some(instance)=&instance{instance.stop();}
     drop(instance);
+    if let Some(action)=host.controller.borrow().storage.restart.filter(|_|result.is_ok()) {
+        use std::os::unix::process::CommandExt;
+        let mut restart=std::process::Command::new(std::env::current_exe()?);
+        restart.arg("--size").arg(format!("{}x{}",options.width,options.height));
+        if matches!(action,"login"|"done"|"failed") || action.starts_with("storage.") {
+            restart.env("NEXUS_STORAGE_NOTICE",action).args(["--page","settings"]);
+        } else if action=="retry" || options.open_game.is_some() || options.open_product.is_some() {
+            restart.args(std::env::args_os().skip(1));
+        }
+        if scale_override.is_some() {
+            if let Some(value)=&inherited_scale {restart.env("SLINT_SCALE_FACTOR",value);}else{restart.env_remove("SLINT_SCALE_FACTOR");}
+        }
+        return Err(Box::new(restart.exec()));
+    }
     if result.is_ok() && host.component_restart.get() && host.lifecycle.borrow().clean_exit()==Some(true) {
         use std::os::unix::process::CommandExt;
         let current=std::env::current_exe()?;
@@ -1198,6 +1223,7 @@ impl Host {
     }
 
     fn request_close(&self, ui: &App) -> slint::CloseRequestResponse {
+        if self.controller.borrow().storage.copying(){return slint::CloseRequestResponse::KeepWindowShown;}
         if self.controller.borrow().dialog.as_ref().is_some_and(|d|d.kind=="quit-active-download") {
             self.show_launcher(ui);
             return slint::CloseRequestResponse::KeepWindowShown;
@@ -1252,14 +1278,25 @@ impl Host {
             ui.set_shutdown_can_force(*self.connection.borrow()!=Connection::Ready);
             ui.set_shutdown_pending(true);
         }
-        self.lifecycle.borrow_mut().request_shutdown_for_download(&self.wire,download);
+        if self.controller.borrow().storage.shutdown.is_some() {
+            self.lifecycle.borrow_mut().apply(crate::lifecycle::Event::CloseRequested);
+            self.wire.shutdown_request(None,true);
+        } else {self.lifecycle.borrow_mut().request_shutdown_for_download(&self.wire,download);}
         slint::CloseRequestResponse::KeepWindowShown
     }
 
     fn tick(&self, ui: &App) {
         {
             let mut controller = self.controller.borrow_mut();
+            if controller.storage.copying() {
+                if controller.storage.poll_copy(){let _=slint::quit_event_loop();}
+                return;
+            }
+            controller.poll_storage(ui,&self.wire);
             if controller.release_notes.poll() && controller.page == "release-notes" { controller.paint(ui); }
+        }
+        if self.controller.borrow().storage.shutdown.is_some() && self.has_child.get() && !self.close_requested.get(){
+            self.request_confirmed_close(ui,None);
         }
         if std::mem::take(&mut self.controller.borrow_mut().component_restart_requested) && self.component_restart_allowed
             && self.has_child.get() && !self.close_requested.get() {
@@ -1292,7 +1329,7 @@ impl Host {
                 self.lifecycle.borrow().phase(),
                 crate::lifecycle::Phase::Exited
             ) && self.close_requested.get();
-            if requested {
+            if requested && (!success || self.controller.borrow().storage.shutdown.is_none()) {
                 ui.set_shutdown_pending(false);
                 let _ = ui.hide();
                 let _ = slint::quit_event_loop();
@@ -1337,6 +1374,18 @@ impl Host {
                     // Only the companion's own shutdown answer may advance the
                     // pending shutdown; a snapshot or read reply never does.
                     if id == "shutdown" {
+                        if self.controller.borrow().storage.shutdown.is_some(){
+                            if !ok && self.lifecycle.borrow_mut().shutdown_needs_review(&self.wire) {
+                                self.close_requested.set(false);
+                                ui.set_shutdown_pending(false);
+                                let mut ctrl=self.controller.borrow_mut();
+                                ctrl.storage.shutdown=None;
+                                ctrl.storage_error(ui,std::io::ErrorKind::WouldBlock.into());
+                                ctrl.paint(ui);
+                                continue;
+                            }
+                            self.controller.borrow_mut().storage.acknowledged=ok && result["saved"]==true;
+                        }
                         let code=error.as_ref().and_then(|e|e["code"].as_str());
                         let download=error.as_ref().and_then(|e|e["downloadId"].as_str()).filter(|id|!id.is_empty()&&id.len()<=128&&id.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_')));
                         if let Some(download)=download.filter(|_|!ok&&code==Some("ACTIVE_DOWNLOAD_CONFIRMATION")) {
@@ -1414,6 +1463,20 @@ impl Host {
         }
         if *self.connection.borrow()==Connection::Ready {
             self.publish_cloud_notice();
+        }
+        if self.close_requested.get() && self.lifecycle.borrow().clean_exit()==Some(true) {
+            let mut ctrl=self.controller.borrow_mut();
+            if ctrl.storage.acknowledged {
+                if let Some(plan)=ctrl.storage.shutdown.take(){
+                    ctrl.notifications.flush_writes();
+                    ui.set_shutdown_can_force(false);
+                    ui.set_shutdown_label(ctrl.lang().t("storage.copying").into());
+                    ctrl.storage.start_copy(plan);
+                }
+            } else if ctrl.storage.shutdown.is_some() && *self.connection.borrow()==Connection::Closed {
+                ctrl.storage.restart=Some("failed");
+                let _=slint::quit_event_loop();
+            }
         }
     }
 

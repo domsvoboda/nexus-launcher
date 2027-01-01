@@ -228,10 +228,51 @@ fn stem(title: &str) -> String {
         text.trim_end().to_owned()
     }
 }
+/// Do not silently leave a managed shortcut pointing into the retained copy.
+/// No registry changes or redirect to a temporary tester: a different image
+/// cannot be assumed to implement the storage selector.
+pub(crate) fn verify_storage_entries(
+    installed: Option<&Path>, root: &Path, origin: &Path, anchor: &Path,
+    active: &Path, aliases: &[PathBuf], current: impl Fn() -> io::Result<PathBuf>,
+) -> io::Result<()> {
+    if let Some(path) = installed {
+        match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Ok(meta) if meta.is_file() && path.canonicalize()? == current()? => (),
+            _ => return Err(bad()),
+        }
+    }
+    match private_directory(root, false) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        result => result?,
+    }
+    let dir = crate::core::directory(root)?;
+    for (name, game) in [("launch-game", true), ("launch-nexus", false)] {
+        let Some(bytes) = read_safe(&crate::core::beneath(&dir).join(name))? else { continue };
+        let mut old = Shortcuts::new(origin, &current()?)?;
+        let mut matched = false;
+        for profile in std::iter::once(active).chain(aliases.iter().map(PathBuf::as_path)) {
+            old.profile = profile.into();
+            // Before the selector, wrappers used the original XDG root. New
+            // wrappers always export that same root even after further moves.
+            if old.wrapper(game, Some(anchor))?.as_bytes() == bytes
+                || (profile == origin && old.wrapper(game, None)?.as_bytes() == bytes) {
+                matched = true;
+                break;
+            }
+        }
+        if !matched { return Err(bad()); }
+    }
+    Ok(())
+}
 impl Shortcuts {
     pub fn installed(profile: &Path) -> io::Result<Self> {
         if crate::app_paths::APPIMAGE {
-            return Self::new(profile,&crate::app_paths::shortcut_entry()?);
+            let (origin,root)=crate::app_paths::storage::shortcut_origin(profile)?;
+            let mut shortcuts=Self::new(&origin,&crate::app_paths::shortcut_entry()?)?;
+            shortcuts.profile=profile.into();
+            shortcuts.root=root;
+            return Ok(shortcuts);
         }
         let binary = std::env::current_exe()?;
         let mut shortcuts = Self::new(profile, &binary)?;
@@ -359,22 +400,24 @@ impl Shortcuts {
         }
         Ok(path)
     }
+    fn wrapper(&self, game: bool, anchor: Option<&Path>) -> io::Result<String> {
+        let marker = format!("# {}", self.marker());
+        let export = |key: &str, path: Option<&Path>| -> io::Result<String> {
+            match path {
+                Some(p) => Ok(format!("export {key}={}\n", shell(p.to_str().ok_or_else(bad)?))),
+                None => Ok(String::new()),
+            }
+        };
+        let binary = export("NEXUS_LAUNCHER_BINARY", self.native_binary.as_deref())?;
+        let data_home = export("XDG_DATA_HOME", anchor)?;
+        Ok(format!("#!/bin/sh\n{marker}\n{binary}{data_home}unset APPIMAGE APPDIR ARGV0 OWD ELECTRON_RUN_AS_NODE VITE_DEV_SERVER_URL XODUS_DEMO XODUS_DEMO_TOUR XODUS_DEMO_CAPTURE_DIR XODUS_SMOKE_SCREENSHOT NEXUS_SLINT_INSTALL_PROBE\nexec {} --profile {}{} \"$@\"\n",
+            shell(self.launcher.to_str().ok_or_else(bad)?), shell(self.profile.to_str().ok_or_else(bad)?),
+            if game { " --launch-game" } else { "" }))
+    }
     fn initialize(&self) -> io::Result<()> {
         let marker = format!("# {}", self.marker());
         for (name, game) in [("launch-game", true), ("launch-nexus", false)] {
-            let binary = self
-                .native_binary
-                .as_ref()
-                .map(|p| {
-                    p.to_str()
-                        .map(|p| format!("export NEXUS_LAUNCHER_BINARY={}\n", shell(p)))
-                        .ok_or_else(bad)
-                })
-                .transpose()?
-                .unwrap_or_default();
-            let data_home=crate::app_paths::shortcut_data_home().map(|path|path.to_str()
-                .map(|path|format!("export XDG_DATA_HOME={}\n",shell(path))).ok_or_else(bad)).transpose()?.unwrap_or_default();
-            let body=format!("#!/bin/sh\n{marker}\n{binary}{data_home}unset APPIMAGE APPDIR ARGV0 OWD ELECTRON_RUN_AS_NODE VITE_DEV_SERVER_URL XODUS_DEMO XODUS_DEMO_TOUR XODUS_DEMO_CAPTURE_DIR XODUS_SMOKE_SCREENSHOT NEXUS_SLINT_INSTALL_PROBE\nexec {} --profile {}{} \"$@\"\n",shell(self.launcher.to_str().ok_or_else(bad)?),shell(self.profile.to_str().ok_or_else(bad)?),if game{" --launch-game"}else{""});
+            let body = self.wrapper(game, crate::app_paths::shortcut_data_home())?;
             if !publish(
                 &self.root.join(name),
                 body.as_bytes(),
@@ -619,6 +662,38 @@ pub(crate) fn destination(kind: &str) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn moving_storage_checks_original_wrappers_and_install_without_rewriting() {
+        let slot=tempfile::tempdir().unwrap();
+        let profile=slot.path().join("profile");
+        let image=slot.path().join("custom launcher ' Ž.AppImage");
+        let other=slot.path().join("older.AppImage");
+        for file in [&image,&other] {
+            fs::write(file,b"fixture").unwrap();
+            fs::set_permissions(file,fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut entries=Shortcuts::new(&profile,&image).unwrap();
+        private_directory(&entries.root,true).unwrap();
+        entries.initialize().unwrap();
+        let path=entries.root.join("launch-game");
+        let before=fs::read(&path).unwrap();
+        let moved=slot.path().join("other profile");
+        let verify=|installed:Option<&Path>,current:io::Result<PathBuf>| {
+            verify_storage_entries(installed,&profile.join("shortcuts"),&profile,slot.path(),&moved,
+                std::slice::from_ref(&profile),||current.as_ref().cloned().map_err(|_|bad()))
+        };
+        verify(None,Ok(image.clone())).unwrap();
+        verify(Some(&image),Ok(image.clone())).unwrap();
+        assert!(verify(Some(&other),Ok(image.clone())).is_err());
+        assert!(verify(None,Ok(other)).is_err());
+        assert!(verify(Some(&image),Err(bad())).is_err());
+        assert_eq!(fs::read(&path).unwrap(),before);
+        entries.profile=moved.clone();
+        fs::write(&path,entries.wrapper(true,Some(slot.path())).unwrap()).unwrap();
+        verify(None,Ok(image.clone())).unwrap();
+        fs::write(&path,entries.wrapper(true,Some(&profile)).unwrap()).unwrap();
+        assert!(verify(None,Ok(image)).is_err());
+    }
     #[test]
     fn persistent_shortcut_launches_native_game_and_preserves_unrelated_entries() {
         let slot = tempfile::Builder::new()
