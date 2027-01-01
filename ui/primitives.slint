@@ -258,20 +258,21 @@ export component PrimaryButton inherits Rectangle {
     in property <length> button-width-floor: 0px;
     in property <bool> wide: false;
     in property <bool> play-accent: false;
+    in property <bool> dialog-colors: false;
     in property <bool> guard-touch-swipe: false;
     callback clicked;
     callback focus-requested;
 
-    private property <color> base-fill: root.play-accent ? Tokens.xbox-action : Tokens.dark-control;
-    private property <color> hover-fill: root.play-accent ? Tokens.xbox-action-hover : Tokens.dark-hover;
-    private property <color> pressed-fill: root.play-accent ? Tokens.xbox-action.darker(0.12) : Tokens.dark-pressed;
+    private property <color> base-fill: root.play-accent ? Tokens.xbox-action : root.dialog-colors ? Tokens.background : Tokens.dark-control;
+    private property <color> hover-fill: root.play-accent ? Tokens.xbox-action-hover : root.dialog-colors ? Tokens.surface-hover : Tokens.dark-hover;
+    private property <color> pressed-fill: root.play-accent ? Tokens.xbox-action.darker(0.12) : root.dialog-colors ? Tokens.surface : Tokens.dark-pressed;
     private property <color> ink: root.play-accent ? Tokens.primary-text : Tokens.text;
     width: max(root.button-width-floor, content.preferred-width);
     horizontal-stretch: wide ? 1.0 : 0.0;
     height: control-height;
     border-radius: dark ? control-height / 2 : Tokens.button-radius;
     border-width: root.play-accent ? 0px : 1px;
-    border-color: Tokens.dark-border;
+    border-color: root.dialog-colors ? Tokens.line : Tokens.dark-border;
     background: !enabled || busy ? root.base-fill : hit.pressed ? root.pressed-fill : hit.has-hover ? root.hover-fill : root.base-fill;
     opacity: enabled || busy ? 1.0 : 0.45;
     content := HorizontalLayout {
@@ -308,6 +309,7 @@ export component PrimaryButton inherits Rectangle {
 
 export component SecondaryButton inherits Rectangle {
     in property <bool> quiet: false;
+    in property <bool> dialog-colors: false;
     in property <bool> guard-touch-swipe: false;
     in property <bool> dark: !root.danger;
     in property <string> label;
@@ -329,10 +331,13 @@ export component SecondaryButton inherits Rectangle {
     horizontal-stretch: wide ? 1.0 : 0.0;
     height: control-height;
     border-radius: dark ? control-height / 2 : Tokens.button-radius;
-    background: quiet && !hit.has-hover ? transparent : dark ? (enabled && !busy && hit.has-hover ? (hit.pressed ? Tokens.dark-pressed : Tokens.dark-hover) : Tokens.dark-control)
+    private property <color> base-fill: root.dialog-colors ? Tokens.background : Tokens.dark-control;
+    private property <color> hover-fill: root.dialog-colors ? Tokens.surface-hover : Tokens.dark-hover;
+    private property <color> pressed-fill: root.dialog-colors ? Tokens.surface : Tokens.dark-pressed;
+    background: quiet && !hit.has-hover ? transparent : dark ? (enabled && !busy && hit.has-hover ? (hit.pressed ? root.pressed-fill : root.hover-fill) : root.base-fill)
         : !enabled || busy ? Tokens.secondary-background : hit.pressed ? Tokens.secondary-pressed : hit.has-hover ? Tokens.secondary-hover : Tokens.secondary-background;
     border-width: !quiet && (dark || danger) ? 1px : 0px;
-    border-color: danger ? #aa6060 : Tokens.dark-border;
+    border-color: danger ? #aa6060 : root.dialog-colors ? Tokens.line : Tokens.dark-border;
     opacity: enabled || busy ? 1.0 : 0.45;
     content := HorizontalLayout {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
