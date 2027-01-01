@@ -1,6 +1,7 @@
 mod pad_walk_tests {
     use super::*;
     include!("console_walk_tests.rs");
+    include!("player_panel_tests.rs");
     use crate::{
         generated::Focus,
         input::{PadFrame, PadInput, Rect, REPEAT_FIRST, REPEAT_NEXT},

@@ -93,7 +93,7 @@ export global Focus {
 
 // One exact scroll owner; no simulated wheel and no fall-through to a page
 // behind a dialog. Scroll widgets still handle mouse/touch normally.
-export enum PadScrollLayer { page, dialog, picker, content, achievements, notifications, game-settings, install, people, inbox, chat, profile, party, notes-list, notes-detail }
+export enum PadScrollLayer { page, dialog, picker, content, achievements, notifications, game-settings, install, people, inbox, chat, profile, party, notes-list, notes-detail, players }
 export global PadScroll {
     in-out property <PadScrollLayer> layer: PadScrollLayer.page;
     in-out property <length> distance: 0px;
@@ -308,6 +308,7 @@ export component PrimaryButton inherits Rectangle {
 
 export component SecondaryButton inherits Rectangle {
     in property <bool> quiet: false;
+    in property <bool> guard-touch-swipe: false;
     in property <bool> dark: !root.danger;
     in property <string> label;
     in property <image> icon;
@@ -358,7 +359,7 @@ export component SecondaryButton inherits Rectangle {
     }
     hit := TouchTapArea {
         enabled: enabled && !busy;
-        guard-touch-swipe: root.danger;
+        guard-touch-swipe: root.danger || root.guard-touch-swipe;
         tapped => { Focus.request(focus-id, Kind.Button); root.clicked(); }
     }
 }

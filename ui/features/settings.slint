@@ -96,6 +96,7 @@ export component SettingsPage inherits Rectangle {
     in property <[ToggleRow]> controller-defaults;
     callback controller-toggled(string, bool);
     in property <string> account-title;
+    in-out property <bool> show-accounts;
     in property <string> account-player-role;
     in property <string> account-status;
     in property <string> account-status-tone;
@@ -379,6 +380,14 @@ export component SettingsPage inherits Rectangle {
     private property <int> active-section: current(62px - pad-page-view.content-y);
     private property <length> end-offset: min(0px, pad-page-view.height - content.height);
     changed end-offset => { if pad-page-view.content-y < end-offset { pad-page-view.content-y = end-offset; } }
+    // Wait for the section offsets on entry, including navigation from another page.
+    Timer {
+        running: root.show-accounts; interval: 1ms;
+        triggered => {
+            pad-page-view.content-y = max(root.end-offset, -account-card.y);
+            root.show-accounts = false;
+        }
+    }
 
     pad-page-view := Flickable {
         PadScrollHook { layer: PadScrollLayer.page; advance(delta) => { pad-page-view.content-y = max(root.end-offset, min(0px, pad-page-view.content-y - delta)); } }

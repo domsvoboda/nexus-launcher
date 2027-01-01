@@ -432,6 +432,35 @@ pub fn paint(ctrl: &mut Controller, ui: &App, textures_only: bool) {
     let avatar = ctrl.peek_avatar(auth.avatar.as_deref());
     ui.set_avatar(avatar.clone().unwrap_or_default());
     ui.set_avatar_loaded(avatar.is_some());
+    ui.set_players_label(t.t("players.title").into());
+    ui.set_players_open(ctrl.players_open);
+    if ctrl.players_open {
+        use crate::generated::{PlayerPanelData, SavedPlayerRow};
+        let current = auth.player.as_deref().or_else(|| auth.username.as_deref().filter(|_| auth.stored == Some(true)));
+        let saved = ctrl.saved_players().into_iter().flat_map(|list| list.items("accounts").iter())
+            .filter_map(Json::as_str).filter(|name| Some(*name) != current)
+            .map(|name| SavedPlayerRow {
+                name: name.into(), initial: name.chars().take(1).collect::<String>().to_uppercase().into(),
+            }).collect();
+        let store = match auth.stored {
+            Some(true) => auth.username.clone().unwrap_or_else(|| t.t("ui.microsoft_account_6c2b1f2")),
+            Some(false) => t.t("ui.not_signed_in_491fc91"),
+            None => t.t("ui.status_unavailable_7eb5af9"),
+        };
+        ui.set_player_panel(PlayerPanelData {
+            saved: sync_control_rows(ui.get_player_panel().saved, saved, |a,b| a.name == b.name),
+            active: current.is_some(), can_switch: ctrl.player_switch_enabled(), can_add: ctrl.player_add_enabled(),
+            current: t.t(if current.is_some() { "players.current" } else { "players.manage" }).into(),
+            profile: t.t(if ctrl.can_open_full_profile("me") { "social.view_profile_d4788f" } else { "players.manage" }).into(),
+            saved_label: t.t("players.saved").into(), switch_label: t.t("players.switch").into(),
+            add: t.t("players.add").into(), manage: t.t("players.manage").into(),
+            store_label: t.t("auth.store_account").into(), store: store.into(),
+            subscription: if ui.get_membership_badge() { ui.get_membership() } else { Default::default() },
+            note: ctrl.player_panel_note(&auth).into(),
+        });
+    } else if !ui.get_player_panel().store_label.is_empty() {
+        ui.set_player_panel(Default::default());
+    }
 
     paint_queue_preview(ctrl, ui, &t, &snapshot, &games);
 
