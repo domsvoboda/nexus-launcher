@@ -28,6 +28,7 @@
   "message.the_base_game_s_package_binding_is_unavailable_ce79cb7171": "Nelze ověřit vazbu na balíček základní hry.",
   "message.content_base_unverified": "Nexus nemohl ve Storu ověřit přístup k základní hře. Zkontroluj edici hry v knihovně a obnov seznam. Licence doplňků se ověřují samostatně.",
   "message.content_addon_verified": "Balíček pro PC i licence tohoto doplňku jsou ověřené. Instalace vyžaduje také ověření základní hry a umístění doplňků.",
+  "ui.content_store_account": "Správa obsahu ověřuje licence doplňků na aktivním účtu Microsoft Store. Nákupy ze samostatného účtu hráče Xbox nezapočítává.",
   "store.chart_games": "Z žebříčků Microsoft Storu",
   "store.chart_position": "{{position}} ze {{total}}",
   "ui.default_game_location_5e830cb": "Výchozí umístění her",

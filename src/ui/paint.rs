@@ -741,6 +741,29 @@ pub fn paint(ctrl: &mut Controller, ui: &App, textures_only: bool) {
     paint_overlays(ctrl, ui);
 }
 
+fn content_policy(t: &crate::i18n::Lang, can_install: bool, separate_player: bool) -> String {
+    let mut notes = Vec::new();
+    if separate_player {
+        notes.push(t.t("ui.content_store_account"));
+    }
+    if !can_install {
+        notes.push(t.t("native.add_on_installation_is_unavailable_2e742b8a8b"));
+    }
+    notes.join("\n")
+}
+
+#[test]
+fn content_store_account_note_is_localized_and_preserves_install_warning() {
+    use crate::i18n::Lang;
+    let en = Lang::new("en");
+    let note = content_policy(&en, true, true);
+    assert!(note.contains("active Store account") && note.contains("Xbox player"));
+    assert!(content_policy(&en, true, false).is_empty());
+    assert_eq!(content_policy(&en, false, true), format!("{note}\n{}", content_policy(&en, false, false)));
+    assert!(content_policy(&Lang::new("cs"), true, true).contains("aktivním účtu"));
+    assert_eq!(content_policy(&Lang::new("xx-YY"), true, true), note);
+}
+
 /// DLC/content dialog (renderer `GameContentDialog` + `ContentList`). Item
 /// statuses and their action enablement come from the applied plan.
 fn paint_content(ctrl: &mut Controller, ui: &App) {
@@ -762,8 +785,7 @@ fn paint_content(ctrl: &mut Controller, ui: &App) {
     ui.set_content_banner(ctrl.peek_hero(banner.as_deref()).unwrap_or_default());
     ui.set_content_game_title(game.as_ref().map(|game| game.title.clone()).unwrap_or_default().into());
     let can_install = ctrl.implemented("install-game-content");
-    ui.set_content_policy(if can_install { String::new() }
-        else { t.t("native.add_on_installation_is_unavailable_2e742b8a8b") }.into());
+    ui.set_content_policy(content_policy(&t, can_install, AuthVm::from_json(&snapshot).player.is_some()).into());
     ui.set_content_loading_label(if content.waiting_for_transfer {
         if ctrl.library_install_active() {
             t.t("native.waiting_for_the_active_transfer_to_finish_7be999ea95")

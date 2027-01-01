@@ -21,6 +21,7 @@
   "message.content_target_unverified": "Nexus could not verify where to install add-ons for this game. Check the game and content folders, then refresh. No files were changed.",
   "message.content_base_unverified": "Nexus could not verify Store access to the base game. Check the game edition in your library, then refresh. Add-on licenses are checked separately.",
   "message.content_addon_verified": "The PC package and license for this add-on were verified. Installation also requires a verified base game and content location.",
+  "ui.content_store_account": "Manage content checks add-on licenses on the active Store account. Purchases on a separate Xbox player account aren’t included.",
   "settings.index_interface": "Interface",
   "settings.index_controllers": "Controllers & Overlay",
   "settings.index_accounts": "Accounts",
