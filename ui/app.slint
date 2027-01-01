@@ -16,6 +16,8 @@ import { RemoveGameDialog } from "features/remove-game.slint";
 import { QueuePage } from "features/queue.slint";
 import { GameSettingsDialog, LaunchToolFields, ControllerModeFieldData } from "features/game-settings.slint";
 import { SettingsPage } from "features/settings.slint";
+import { PlayerPanel, PlayerPanelData } from "features/players.slint";
+export { PlayerPanelData, SavedPlayerRow } from "features/players.slint";
 import { ReleaseNotesPage, NotesView } from "features/release-notes.slint";
 import { QueuePreviewRow, UpdateMeter, DownloadRow, GameUpdateRow, FactRow, GalleryThumb, AchievementRow, RuntimeFamilyRow, LibraryLocationRow, ToggleRow } from "models.slint";
 import { GameDetailPage, GalleryLightbox, AchievementsDialog } from "features/detail.slint";
@@ -111,6 +113,13 @@ export component App inherits Window {
     in-out property <int> sidebar-capacity: 5;
     in property <string> recents-label;
     in property <string> account-name;
+    in property <bool> players-open;
+    in property <string> players-label;
+    in property <PlayerPanelData> player-panel;
+    in property <bool> players-reveal-request;
+    out property <bool> players-selection-clipped;
+    in-out property <bool> settings-show-accounts;
+    changed players-open => { if !root.dialog-open { root.focus-navigation(); } }
     in property <string> membership;
     in property <bool> membership-badge;
     in property <image> avatar;
@@ -126,7 +135,7 @@ export component App inherits Window {
     private property <bool> header-social: !root.booting && !root.pad && (root.detail-open || root.page == "settings" || root.page == "downloads" || root.page == "release-notes");
     private property <bool> floating-social: !root.booting && !root.pad && !root.header-social && root.page != "home" && root.page != "library" && root.page != "store";
     out property <bool> queue-preview-visible: root.queue-hovered && root.queue-preview-count > 0 && root.height >= 150px
-        && !root.booting && !root.first-run && !root.pad && !root.dialog-open && !root.picker-open
+        && !root.booting && !root.first-run && !root.pad && !root.dialog-open && !root.picker-open && !root.players-open
         && !root.shutdown-pending && !root.notifications-open && !root.social-open && !root.gallery-open
         && !root.achievements-dialog-open && !root.content-open && !root.search-open;
     in property <int> unread-count: 0;
@@ -951,7 +960,7 @@ export component App inherits Window {
     in property <string> pad-hint-social-label;
     private property <bool> show-pad-hints: root.pad && !root.booting && !root.shutdown-pending && !root.first-run
         && !root.dialog-open && !root.install-content-open && !(root.picker-open && root.picker-steam) && !root.gallery-open
-        && !root.achievements-dialog-open && !root.content-open;
+        && !root.achievements-dialog-open && !root.content-open && !root.players-open;
     // Both the page viewport and the visible dock end at the same boundary.
     out property <float> pad-bottom-inset: root.show-pad-hints ? pad-hints.height / 1px : 0;
 
@@ -1042,6 +1051,8 @@ export component App inherits Window {
             capacity-changed(count) => { root.sidebar-capacity = count; }
             recents-label: root.recents-label;
             account-name: root.account-name;
+            players-open: root.players-open;
+            players-label: root.players-label;
             membership: root.membership;
             membership-badge: root.membership-badge;
             avatar: root.avatar;
@@ -1439,6 +1450,7 @@ export component App inherits Window {
                 }
 
                 if root.page=="settings"&&!root.detail-open: SettingsPage {
+                    show-accounts <=> root.settings-show-accounts;
                     reduce-motion: root.reduce-motion;
                     pad: root.pad;
                     language-options: root.settings-language-options;
@@ -2242,6 +2254,19 @@ export component App inherits Window {
             }
         }
 
+        if root.players-open && !root.booting: PlayerPanel {
+            init => { root.players-selection-clipped = self.selection-clipped; }
+            changed selection-clipped => { root.players-selection-clipped = self.selection-clipped; }
+            reveal-request: root.players-reveal-request;
+            compact: root.narrow-sidebar;
+            data: root.player-panel;
+            title: root.players-label;
+            close-label: root.close-label;
+            account-name: root.account-name;
+            avatar: root.avatar;
+            avatar-loaded: root.avatar-loaded;
+            action(kind, target) => { root.intent(kind, target, ""); }
+        }
         if root.dialog-open && root.dialog-game-settings && !root.booting: GameSettingsDialog {
             width: parent.width;
             height: parent.height;
@@ -2307,6 +2332,7 @@ export component App inherits Window {
             }
             if !root.dialog-game-removal: DialogShell {
                 steam: root.dialog-steam;
+                guard-touch-dismiss: root.players-open;
                 width: parent.width;
                 height: parent.height;
                 title: root.dialog-title;

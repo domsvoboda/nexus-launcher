@@ -1,4 +1,12 @@
 {
+  "auth.store_account": "Účet obchodu Store",
+  "players.title": "Kdo hraje?",
+  "players.current": "Aktuální hráč",
+  "players.saved": "Uložený hráč",
+  "players.switch": "Přepnout na tohoto hráče",
+  "players.add": "Přidat dalšího hráče",
+  "players.manage": "Spravovat účty",
+  "players.opt_in": "Pokud chceš přidat hráče, nejdřív v nastavení povol více účtů.",
   "guide.deck_setup": "Nexus Overlay otevřeš současným podržením View + Menu (Back + Start) na půl sekundy. Pak tlačítka pusť. Kombinace bude vyhrazená a jednotlivé stisky se mohou opozdit o 0,1 s. Volbu změníš v části Ovladače a Overlay.",
   "guide.deck_chord": "View + Menu / Back + Start",
   "guide.deck_runtime": "Od příštího spuštění hry vyžaduje kompatibilní runtime Nexusu a jeden virtuální ovladač Steamu.",

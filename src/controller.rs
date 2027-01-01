@@ -1,6 +1,7 @@
 #[path="controller_surface_cache.rs"]mod surface_cache_controller;
 #[path="controller_warm_home.rs"]mod warm_home_controller;
 #[path="controller_picks.rs"]mod picks;
+#[path="controller_players.rs"]mod players;
 #[path="controller_retained_log.rs"]mod retained_controller;
 #[path="controller_notifications.rs"]mod notification_controller;
 #[path="controller_overlay.rs"]mod overlay_controller;
@@ -512,6 +513,9 @@ pub struct Controller {
     pub(crate) save_import_path: String,
     pub game_settings: Option<GameSettingsDraft>,
     pub picker: Option<PickerState>,
+    pub(crate) players_open: bool,
+    #[cfg(test)]
+    pub(crate) browser_request: Option<Vec<Value>>,
     browser_chooser: Option<(crate::platform::browser_chooser::Chooser,Vec<Value>)>,
     signin_after_browser:Option<(String,Vec<Value>)>,
     saved_list_attempted:bool,
@@ -1216,6 +1220,9 @@ impl Controller {
             browser_chooser: None,
             signin_after_browser:None,
             saved_list_attempted:false,
+            players_open: false,
+            #[cfg(test)]
+            browser_request: None,
             saved_players_read: SavedPlayersRead::Idle,
         }
     }
@@ -1415,7 +1422,7 @@ impl Controller {
         self.poll_retained_folder(ui);
         if (self.save_import_offer.is_some() || self.save_import_attempts < 2)
             && self.can_offer_save_import()
-            && self.dialog.is_none() && self.picker.is_none() && !self.detail.open && !ui.get_booting() {
+            && self.dialog.is_none() && self.picker.is_none() && !self.players_open && !self.detail.open && !ui.get_booting() {
             if let Some(offer)=self.save_import_offer.take() {
                 self.show_save_import(ui,&offer);
             } else if self.save_import_attempts < 2
@@ -1450,7 +1457,10 @@ impl Controller {
             }
             self.paint(ui);
         }
-        if self.saved_management_visible() && !self.saved_list_attempted && !self.account_busy()
+        let read_accounts = if self.players_open {
+            !self.library_profile_active() && self.management_available()
+        } else { self.saved_management_visible() };
+        if read_accounts && !self.saved_list_attempted && !self.account_busy()
             && SettingsVm::from_json(&self.snapshot).multi_account_enabled
             && AuthVm::from_json(&self.snapshot).stored.is_some()
             && AuthVm::from_json(&self.snapshot).saved_accounts_enabled.is_none() {
@@ -1458,7 +1468,7 @@ impl Controller {
             let _=self.send(ui,wire,crate::core_saved_accounts::READ,Vec::new(),"saved-account-list");
         }
         if matches!(self.saved_players_read, SavedPlayersRead::Idle)
-            && self.can_read_saved_players() && !self.account_busy() {
+            && read_accounts && self.can_read_saved_players() && !self.account_busy() {
             self.saved_players_read = match self.send(ui, wire, crate::core_saved_players::READ, Vec::new(), "saved-players-list") {
                 Ok(id) => SavedPlayersRead::Pending(id),
                 Err(reason) => {
@@ -1608,13 +1618,20 @@ impl Controller {
         }
         self.paint(ui);
     }
-    pub(crate) fn saved_management_visible(&self)->bool {
-        self.page=="settings" && self.has_snapshot && !self.wizard_active() && self.companion_note.is_empty()
+    fn management_available(&self)->bool {
+        self.has_snapshot && !self.wizard_active() && self.companion_note.is_empty()
             && self.implemented(crate::core_saved_accounts::READ) && self.implemented("update-settings")
     }
+    pub(crate) fn saved_management_visible(&self)->bool {
+        self.page=="settings" && self.management_available()
+    }
+    fn player_management_open(&self) -> bool {
+        (self.page == "settings" || self.players_open) && self.management_available()
+            && SettingsVm::from_json(&self.snapshot).multi_account_enabled
+            && AuthVm::from_json(&self.snapshot).saved_accounts_enabled == Some(true)
+    }
     pub(crate) fn saved_management_open(&self)->bool {
-        self.saved_management_visible() && SettingsVm::from_json(&self.snapshot).multi_account_enabled
-            && AuthVm::from_json(&self.snapshot).saved_accounts_enabled==Some(true)
+        self.page == "settings" && self.player_management_open()
     }
     pub(crate) fn saved_management_busy(&self)->bool {
         self.pending_labels.values().any(|label|matches!(label.as_str(),"account-management"|"saved-account-list"|"saved-account-use"|"saved-account-forget"))
@@ -1630,7 +1647,7 @@ impl Controller {
                 && auth.flag("stored").is_some())
     }
     fn can_read_saved_players(&self) -> bool {
-        self.saved_management_open() && self.implemented(crate::core_saved_players::READ)
+        self.player_management_open() && self.implemented(crate::core_saved_players::READ)
             && Self::saved_player_management_confirmed(&self.snapshot)
     }
     pub(crate) fn saved_player_management(&self) -> bool {
@@ -1650,6 +1667,7 @@ impl Controller {
     }
     fn saved_player_args(&self, method:&str, target:&str) -> Option<Vec<Value>> {
         if self.account_busy() || !self.implemented(method)
+            || (self.players_open && (method != crate::core_saved_players::USE || self.library_profile_active()))
             || !matches!(method, crate::core_saved_players::USE | crate::core_saved_players::FORGET) {return None;}
         let status=self.saved_players()?;
         let scope=json!(status.text("scope")?);
@@ -1727,6 +1745,9 @@ impl Controller {
     fn signout_args(&self,player_only:bool)->Option<Vec<Value>> {
         if self.page!="settings" || !self.has_snapshot || !self.companion_note.is_empty() || self.wizard_active()
             || !self.implemented(crate::core_logout::METHOD) || (player_only && !self.saved_management_open()) {return None;}
+        self.role_args(player_only)
+    }
+    fn role_args(&self,player_only:bool)->Option<Vec<Value>> {
         let auth=self.snapshot.child("auth")?;
         let store=if auth.flag("stored")? {Some(auth.text("username")?)} else {None};
         let mut args=vec![json!(store),json!(auth.text("player"))];
@@ -1772,8 +1793,9 @@ impl Controller {
     }
 
     pub(crate) fn player_signin_args(&self)->Option<Vec<Value>> {
-        if !self.account_sign_in_available() || !self.saved_management_open() {return None;}
-        let values=self.signout_args(false)?;
+        if !self.account_sign_in_available() || !self.player_management_open() || !self.implemented(crate::core_logout::METHOD)
+            || (self.players_open && self.library_profile_active()) {return None;}
+        let values=self.role_args(false)?;
         let [store,previous]=values.as_slice() else {return None;};
         Some(vec![json!(true),store.clone(),previous.clone()])
     }
@@ -1785,6 +1807,12 @@ impl Controller {
         }
     }
     fn begin_signin_browser(&mut self,ui:&App,args:Vec<Value>) {
+        #[cfg(test)]
+        if self.players_open {
+            // Stop the offline player-panel fixture at the desktop boundary.
+            self.browser_request=Some(args);
+            return;
+        }
         match crate::platform::browser_chooser::Chooser::start(self.lang.code()) {
             Ok(chooser)=>self.browser_chooser=Some((chooser,args)),
             Err(_)=>self.toast(ui,"error",&self.lang.text("The native application chooser could not start.")),
@@ -2314,6 +2342,7 @@ impl Controller {
             let Some((_,args))=self.signin_after_browser.take().filter(|(request,_)|request==id) else {return;};
             if ok && self.current_signin_scope(&args) {
                 let purpose=if matches!(args.first(),Some(Value::Bool(true))) {"login-player"}else{"login"};
+                if purpose == "login-player" { self.players_open = false; }
                 if let Err(reason)=self.send(ui,wire,"login",args,purpose) {self.toast(ui,"error",&self.lang.text(&reason));}
             } else if ok {
                 self.toast(ui,"error",&self.lang.text("The active accounts changed before player sign-in."));
@@ -3964,6 +3993,14 @@ impl Controller {
     #[allow(clippy::too_many_arguments)]
     pub fn intent(&mut self, ui: &App, wire: &Wire, _profile: &str, connection: &crate::domain::connection::Connection, action: &str, target: &str, value: &str) {
         let ready = matches!(connection, crate::domain::connection::Connection::Ready);
+        if self.players_open {
+            if self.dialog.is_none() {
+                self.player_panel_intent(ui, wire, ready, action, target);
+                return;
+            }
+            if self.dialog.as_ref().is_some_and(|d| d.kind == "saved-player-use")
+                && !matches!(action, "dialog-cancel" | "dialog-confirm") { return; }
+        }
         match action {
             "navigate" if target != "release-notes" => self.navigate_live(ui, wire, target),
             "release-notes-open" if self.page == "settings" && self.dialog.is_none() && self.picker.is_none() => {
@@ -4703,7 +4740,7 @@ impl Controller {
                 }
                 self.paint(ui);
             }
-            "account-open" => self.open_own_profile(ui, wire, ready),
+            "account-open" => self.open_player_panel(ui),
             "settings-account-sign-in"|"wizard-sign-in" if ready && (action=="settings-account-sign-in" || self.wizard_active() && !self.wizard_saving && self.pending_chooser.is_none()) => {
                 let method=if self.can_cancel_sign_in() {
                     Some(crate::domain::wire::CANCEL_LOGIN)
@@ -8213,6 +8250,7 @@ impl Controller {
                 let current=captured.as_ref().and_then(|args|args.first()).and_then(Value::as_str)
                     .and_then(|target|self.saved_player_args(method,target));
                 if let Some(args)=current.filter(|args|Some(args)==captured.as_ref()) {
+                    self.players_open = false;
                     if let Err(message)=self.send(ui,wire,method,args,method) {self.toast(ui,"error",&self.lang.text(&message));}
                 } else {self.toast(ui,"error",&self.lang.t("native.the_player_list_changed_check_it_again_97d922d1ab"));}
                 self.paint(ui);
@@ -8993,7 +9031,7 @@ impl Controller {
                             return Some(UiInput::Activate(id, self.paint_generation));
                         }
                     }
-                    if self.install_focus_scope() { return None; } // The list reveals the row within its own viewport.
+                    if self.install_focus_scope() || self.focus_scope == "players" { return None; } // The list reveals the row within its own viewport.
                     if self.pad_mode && self.focus_scope=="game-settings" && !matches!(id,5303|5304) {
                         // GameSettingsDialog: the scroll view excludes its header and fixed footer.
                         let height=ui.get_rendered_height();
@@ -9004,6 +9042,11 @@ impl Controller {
                     }
                     if let(Some(from),Some(to))=(before,self.registry.rect(id)){return Some(UiInput::Reveal(from,to));}
                 } else if direction==Direction::Down && self.pad_mode && self.can_scroll_for_more(){return Some(UiInput::Scroll(150.));}
+            }
+            // Free scrolling may leave the selected player behind the header
+            // or footer. Reveal on the first press, never click through it.
+            PadAction::Accept if self.focus_scope == "players" && ui.get_players_selection_clipped() => {
+                ui.set_players_reveal_request(!ui.get_players_reveal_request());
             }
             PadAction::Accept => return self.registry.rect(self.focused).filter(|_|self.input_allows(self.focused)).map(|_|UiInput::Activate(self.focused,self.paint_generation)),
             PadAction::Back => self.back(ui, wire),
@@ -9041,6 +9084,7 @@ impl Controller {
         use slint::ComponentHandle;
         if self.picker.is_some(){self.picker=None;}
         else if self.dialog.is_some(){self.cancel_dialog(ui);return;}
+        else if self.players_open {self.players_open=false;}
         else if self.menu.is_some()||self.manage_menu_open{self.menu=None;self.manage_menu_open=false;}
         else if self.gallery.is_some(){self.gallery=None;}
         else if self.detail.achievements_open{self.detail.achievements_open=false;self.detail.achievements_revealed.clear();}

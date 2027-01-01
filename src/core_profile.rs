@@ -64,8 +64,11 @@ fn picture(value: &Value) -> Value {
         .map(Value::from)
         .unwrap_or(Value::Null)
 }
-fn display(profile: &Path, expected: &Identity) -> io::Result<Value> {
-    let view = query(profile, false)?;
+fn presentation(
+    expected: &Identity,
+    view: Value,
+    license_query: impl FnOnce() -> io::Result<Value>,
+) -> io::Result<Value> {
     if view["account"].as_str() != Some(expected.player.as_str()) {
         return Err(invalid("Xbox profile account changed"));
     }
@@ -79,17 +82,45 @@ fn display(profile: &Path, expected: &Identity) -> io::Result<Value> {
         .as_deref()
         .is_some_and(|s| s != expected.player)
     {
-        if let Ok(license) = query(profile, true) {
+        // A separate player's membership says nothing about the Store license.
+        data["subscription"] = Value::Null;
+        if let Ok(license) = license_query() {
             if license["account"].as_str() == expected.license.as_deref() {
                 data["licenseAvatarDataUrl"] = picture(&license);
                 data["subscription"] = license["subscription"].clone();
             }
         }
     }
+    Ok(data)
+}
+fn display(profile: &Path, expected: &Identity) -> io::Result<Value> {
+    let data = presentation(expected, query(profile, false)?, || query(profile, true))?;
     if identity(&core_account::status(profile)?).as_ref() != Some(expected) {
         return Err(invalid("Xbox profile account changed"));
     }
     Ok(data)
+}
+
+#[test]
+fn player_panel_membership_belongs_only_to_the_license_owner() {
+    let mut roles = Identity {
+        license: Some("store".into()),
+        player: "player".into(),
+    };
+    let view = json!({"account":"player", "gamertag":"Player", "subscription":"player-plan"});
+    let project =
+        |reply| presentation(&roles, view.clone(), || reply).unwrap()["subscription"].clone();
+    assert!(project(Err(invalid("fixture"))).is_null());
+    assert!(project(Ok(view.clone())).is_null());
+    assert_eq!(
+        project(Ok(json!({"account":"store","subscription":"store-plan"}))),
+        "store-plan"
+    );
+    roles.license = Some("player".into());
+    assert_eq!(
+        presentation(&roles, view, || unreachable!()).unwrap()["subscription"],
+        "player-plan"
+    );
 }
 #[derive(Default)]
 pub(crate) struct Profiles {

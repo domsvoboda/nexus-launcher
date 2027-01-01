@@ -5358,6 +5358,9 @@ fn compiled_home_shows_three_played_games_and_account_opens_expanded_profile() {
     ctrl.borrow_mut().apply_snapshot(&ui,&other);frame();assert!(!ui.get_home_has_featured());
     ctrl.borrow_mut().response(&ui,&history_wire,id,true,&reply,None);frame();assert!(!ui.get_home_has_featured());
     let account=ctrl.borrow().registry.rect(1001).unwrap();click((account.left+account.right)/2.,(account.top+account.bottom)/2.);frame();
+    assert!(ui.get_players_open() && !ui.get_expanded_profile());
+    let current=ctrl.borrow().registry.rect(18701).unwrap();click((current.left+current.right)/2.,(current.top+current.bottom)/2.);frame();
+    assert!(!ui.get_players_open());
     assert!(ui.get_expanded_profile());assert_eq!(ctrl.borrow().page,"home");assert_eq!(ui.get_social_tab(),"profile");
     let events=requests.try_iter().map(|raw|serde_json::from_slice::<serde_json::Value>(&raw[4..]).unwrap()).collect::<Vec<_>>();
     let read=|kind:&str| events.iter().find(|m|m["method"]=="xbox-social-people" && m["args"]==json!([kind,"me"])).unwrap()["id"].as_str().unwrap();

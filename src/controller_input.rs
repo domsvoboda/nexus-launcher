@@ -152,6 +152,13 @@ impl Controller{
     self.focus_scope.starts_with("page:") && self.focus_layout.more && self.focus_layout.region(self.focused)==Region::Grid
   }
  fn collect_foreground_focus(&self,ui:&App)->std::collections::HashSet<i32>{let mut ids=std::collections::HashSet::new();
+  if self.focus_scope=="players" {
+      let panel=ui.get_player_panel();
+      ids.extend([18700,18701,18767]); // close, current profile, manage
+      if panel.can_switch {ids.extend((0..panel.saved.row_count()).map(|i|18702+i as i32));}
+      if panel.can_add {ids.insert(18766);}
+      return ids;
+  }
   if self.install_focus_scope() {
       if ui.get_install_content_open() && ui.get_install_location_step()==self.focus_scope.starts_with("dialog:package-location:") {
           ids.insert(11898);
@@ -174,6 +181,7 @@ impl Controller{
   if let Some(p)=&self.picker{return format!("picker:{}",p.kind);}
   if self.game_settings.is_some(){return "game-settings".into();}
   if let Some(d)=&self.dialog{return format!("dialog:{}:{}",d.kind,d.target);}
+  if self.players_open{return "players".into();}
   if let Some(m)=&self.menu{return format!("menu:{}",m.game_id);}
   if self.manage_menu_open{return format!("menu:{}",self.detail.id);}
   if self.gallery.is_some(){return "gallery".into();}
@@ -203,7 +211,7 @@ impl Controller{
    if s=="gallery"{return (7100..=7102).contains(&id);}
    if s=="achievements"{return (7420..=7423).contains(&id)||(7700..7900).contains(&id);}
   if s.starts_with("content:"){return (10100..=10191).contains(&id);}
-  if matches!(s,"notifications"|"search")||s.starts_with("social:"){return self.focus_front_ids.contains(&id);}
+  if matches!(s,"notifications"|"search"|"players")||s.starts_with("social:"){return self.focus_front_ids.contains(&id);}
   if s=="wizard"{return (8000..8200).contains(&id);}
   self.focus_view_ids.contains(&id)
  }
@@ -239,7 +247,7 @@ impl Controller{
          && matches!(ui.get_detail_play_mode().as_str(),"play"|"install");
      // Never let a held keyboard/controller action select the new destructive
      // button. On narrow screens the topmost button is not Cancel.
-     if entering && ["dialog:remove:", "dialog:delete-files-confirm:"].iter().any(|prefix| self.focus_scope.starts_with(prefix)) {
+     if entering && ["dialog:remove:", "dialog:delete-files-confirm:", "dialog:saved-player-use:"].iter().any(|prefix| self.focus_scope.starts_with(prefix)) {
          self.focus_restore = None;
          self.focused = 8800;
      }
@@ -266,6 +274,7 @@ impl Controller{
         self.focused=7210;
     }
     }
+   if self.focus_scope=="players" && !self.input_allows(self.focused) { self.focused=18701; }
    if self.pad_mode && self.notes_scope() {
        // Both panes reveal their own focus. Never scroll the page behind them.
        self.focus_reveal_pending = false;
@@ -335,7 +344,8 @@ impl Controller{
       let mut items=self.registry.candidates(0,0).into_iter().filter(|(id,_)|self.input_allows(*id)).collect::<Vec<_>>();
       // Clipped rows can be geometrically below the fixed footer. Tab and D-pad
       // follow model order, not the current viewport coordinates.
-      if self.install_focus_scope() {items.sort_by_key(|(id,_)|(*id<11900,*id));}
+      if self.focus_scope=="players" {items.sort_by_key(|(id,_)|*id);}
+      else if self.install_focus_scope() {items.sort_by_key(|(id,_)|(*id<11900,*id));}
       else {items.sort_by(|(ai,a),(bi,b)|a.top.total_cmp(&b.top).then(a.left.total_cmp(&b.left)).then(ai.cmp(bi)));}
       items
   }
@@ -390,6 +400,15 @@ impl Controller{
   pub(super) fn move_input_focus(&mut self,direction:crate::input::Direction)->Option<i32>{
    if self.awaiting_current_focus(){return None;}
     let mut candidates=self.input_candidates();
+    if self.focus_scope=="players" {
+        use crate::input::Direction::*;
+        self.focused=match direction {
+            Up => candidates.iter().rev().find(|(id,_)|*id<self.focused),
+            Down => candidates.iter().find(|(id,_)|*id>self.focused),
+            _ => None,
+        }?.0;
+        return Some(self.focused);
+    }
     if self.pad_mode && self.focus_scope=="game-settings" {
         use crate::input::Direction::*;
         // The footer is fixed. Scrolled fields can be behind it, not beside it.
@@ -488,7 +507,7 @@ impl Controller{
             Region::SettingsIndex => 1, Region::Settings => 2, _ => 0,
         });
     }
-    if items.is_empty(){return None;}let index=items.iter().position(|(id,_)|*id==self.focused);let next=match index{Some(i)=>(i as i32+if previous{-1}else{1}).rem_euclid(items.len()as i32)as usize,None=>if previous{items.len()-1}else{0}};let old=self.registry.rect(self.focused);self.focused=items[next].0;if self.install_focus_scope(){return None;}old.map(|from|UiInput::Reveal(from,items[next].1))}
+    if items.is_empty(){return None;}let index=items.iter().position(|(id,_)|*id==self.focused);let next=match index{Some(i)=>(i as i32+if previous{-1}else{1}).rem_euclid(items.len()as i32)as usize,None=>if previous{items.len()-1}else{0}};let old=self.registry.rect(self.focused);self.focused=items[next].0;if self.install_focus_scope()||self.focus_scope=="players"{return None;}old.map(|from|UiInput::Reveal(from,items[next].1))}
  pub(super) fn open_focused_menu(&mut self,ui:&App){
   if self.menu.is_some()||self.manage_menu_open{self.menu=None;self.manage_menu_open=false;self.paint(ui);return;}
   if !self.focus_scope.starts_with("page:"){return;}
@@ -554,6 +573,7 @@ impl Controller{
        if ui.get_notes_detail_visible() && (!ui.get_notes_list_visible() || matches!(self.focused, 6352 | 6353)) { NotesDetail } else { NotesList }
    } else if scope.starts_with("page:"){Page}
   else if scope.starts_with("picker:"){Picker}
+  else if scope=="players"{Players}
   else if scope=="game-settings"{GameSettings}
   else if scope.starts_with("dialog:")&&ui.get_install_content_open(){Install}
   else if scope.starts_with("dialog:"){Dialog}

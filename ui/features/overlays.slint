@@ -1,4 +1,4 @@
-import { PadScrollHook, PadScrollLayer } from "../primitives.slint";
+import { PadScrollHook, PadScrollLayer, TouchTapArea } from "../primitives.slint";
 import { KeyboardTextInput } from "../primitives.slint";
 import { CheckField } from "../primitives.slint";
 // Shared overlay layers (ui-inventory S-12): context/manage menu, modal dialog
@@ -222,6 +222,7 @@ export component DialogShell inherits Rectangle {
     in property <bool> delete-checked;
     callback delete-toggled(bool);
     in property <bool> show-cancel: true;
+    in property <bool> guard-touch-dismiss;
     in property <bool> show-confirm: true;
     in property <bool> show-danger: false;
     in property <bool> confirm-enabled: true;
@@ -241,11 +242,12 @@ export component DialogShell inherits Rectangle {
 
     // The backdrop is behind the dialog, never above its buttons.
     background: root.symbol-layout ? #030707a8 : #000000b3;
-    backdrop-hit := TouchArea {
+    backdrop-hit := TouchTapArea {
+        guard-touch-swipe: root.guard-touch-dismiss;
         x: 0px; y: 0px;
         width: parent.width; height: parent.height;
         enabled: root.show-cancel && !root.busy;
-        clicked => { root.cancelled(); }
+        tapped => { root.cancelled(); }
     }
     dialog := Rectangle {
         width: root.symbol-layout ? min(root.width - 32px, root.show-danger || root.update-review || root.scroll-detail ? 660px : root.checklist ? 520px : 538px)
@@ -440,6 +442,7 @@ export component DialogShell inherits Rectangle {
                 // An invisible child still reserves layout width. Instantiate
                 // only buttons that belong to this dialog's action row.
                 if root.show-cancel: SecondaryButton {
+                    guard-touch-swipe: root.guard-touch-dismiss;
                     button-width-floor: root.vc ? 106px : 0px; control-height: root.symbol-layout ? 40px : Tokens.control-height;
                     label: root.cancel-label; enabled: !root.busy; focus-id: root.cancel-id; clicked => { root.cancelled(); }
                 }
