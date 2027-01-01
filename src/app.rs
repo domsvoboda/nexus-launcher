@@ -430,7 +430,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     recording_host.replace(Rc::downgrade(&host));
     host.controller.borrow_mut().set_notification_store(&options.profile);
     host.controller.borrow_mut().background_cache();
-    if instance.is_some() { host.controller.borrow_mut().guide_shortcut.set_primary_profile(&options.profile); }
+    if instance.is_some() { host.controller.borrow_mut().guide_shortcut.set_primary_profile(&options.profile, primary_steam); }
     host.controller.borrow_mut().set_steam_launch_context(steam.clone());
     host.controller.borrow_mut().boot(&ui);
     if !has_child { host.set_connection(&ui, Connection::Closed); }
