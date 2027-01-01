@@ -36,7 +36,7 @@ const KEYS: [&str; 6] = [
 ];
 
 pub(crate) fn forward_configuration(command: &mut Command) {
-    if crate::deck_guide::desktop() {
+    if crate::deck_guide::desktop() || crate::deck_guide::kde_steam() {
         command.env("XDG_SESSION_TYPE", "wayland").env("XDG_CURRENT_DESKTOP", "KDE");
     } else if crate::deck_guide::gamescope() {
         command.env("NEXUS_RUST_GAMESCOPE_GUIDE", "1");
@@ -69,22 +69,26 @@ fn controller_guide_session(
     profile: &Path,
     runtime: &crate::core_runtime::Resolved,
     steam: bool,
+    nested_gamescope: bool,
     tools: &crate::game_tools::Captured,
-) -> Option<String> {
+) -> Option<(String, &'static [&'static str])> {
     if runtime.legacy || !matches!(runtime.family.as_str(), "nexus" | "nexus-cachyos") {
         return None;
     }
     let gaming = std::env::var_os("NEXUS_RUST_GAMESCOPE_GUIDE").is_some();
+    // For the per-game Gamescope tool, KWin sees the outer compositor,
+    // not the Wine window. Leave Steam's renderer and input path alone.
+    let kde_steam = steam && !nested_gamescope && crate::deck_guide::kde_steam();
     let eligible = if steam {
-        gaming && tools.environment.get("PROTON_NO_STEAMINPUT").map(String::as_str) != Some("1")
+        gaming || kde_steam
     } else {
         crate::deck_guide::desktop()
     };
-    if !eligible || !crate::platform::guide_shortcut::overlay_preference(profile, gaming, steam).0 {
+    if !eligible || !crate::platform::guide_shortcut::overlay_preference(profile, gaming, steam && !kde_steam).0 {
         return None;
     }
     // Old Wine builds do not reply to the handshake and keep normal input.
-    crate::deck_guide::session().ok()
+    Some((crate::deck_guide::session().ok()?, crate::deck_guide::session_keys(steam, tools)))
 }
 
 fn unavailable() -> io::Error {
@@ -257,12 +261,13 @@ fn controller_guide_session_follows_the_overlay_switch_without_a_keyboard() {
     // Keep display and portal fixtures out of other tests and off the real desktop.
     if std::env::var_os("NEXUS_TEST_GUIDE").is_none() {
         let home = tempfile::tempdir().unwrap();
-        for desktop in ["gamescope", "KDE"] {
+        for (desktop, steam) in [("gamescope", true), ("KDE", false), ("KDE", true)] {
             let mut child = Command::new("/proc/self/exe");
             child.env_clear().env("HOME", home.path()).env("TMPDIR", home.path())
                 .env("NEXUS_TEST_GUIDE", "1").env("XDG_CURRENT_DESKTOP", desktop)
                 .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/nexus-test-bus")
                 .args(["--exact", std::thread::current().name().unwrap()]);
+            if steam { child.env("SteamGameId", "1234567890123456789"); }
             if desktop == "gamescope" {
                 child.env("NEXUS_RUST_GAMESCOPE_GUIDE", "1");
             } else {
@@ -275,7 +280,18 @@ fn controller_guide_session_follows_the_overlay_switch_without_a_keyboard() {
     let temp = tempfile::tempdir_in(crate::core::profiles_root()).unwrap();
     let profile = temp.path().join("service");
     fs::create_dir(&profile).unwrap();
-    let steam = crate::deck_guide::gamescope();
+    let gaming = crate::deck_guide::gamescope();
+    let steam = crate::steam_context::Steam::current().unwrap().is_some();
+    if steam && !gaming {
+        assert!(crate::deck_guide::kde_steam());
+        assert!(!crate::deck_guide::desktop());
+        let mut core = Command::new("inert");
+        forward_configuration(core.env_clear());
+        let vars = core.get_envs().collect::<std::collections::HashMap<_,_>>();
+        assert_eq!(vars[std::ffi::OsStr::new("XDG_CURRENT_DESKTOP")], Some("KDE".as_ref()));
+        assert_eq!(vars[std::ffi::OsStr::new("SteamGameId")], Some("1234567890123456789".as_ref()));
+        assert!(!vars.contains_key(std::ffi::OsStr::new("NEXUS_RUST_GAMESCOPE_GUIDE")));
+    }
     let mut shortcut = Shortcut::default();
     shortcut.set_primary_profile(&profile, steam);
     let mut runtime = crate::core_runtime::Resolved {
@@ -284,11 +300,15 @@ fn controller_guide_session_follows_the_overlay_switch_without_a_keyboard() {
     };
     let tools = crate::game_tools::Options::parse(&json!({})).unwrap().capture(&profile, false).unwrap();
     let session = |runtime: &crate::core_runtime::Resolved, steam, tools: &crate::game_tools::Captured| {
-        controller_guide_session(&profile, runtime, steam, tools)
+        controller_guide_session(&profile, runtime, steam, false, tools)
     };
-    assert_eq!(shortcut.enabled(), !steam);
-    assert_eq!(session(&runtime, steam, &tools).is_some(), !steam);
+    assert_eq!(shortcut.enabled(), !gaming);
+    assert_eq!(session(&runtime, steam, &tools).is_some(), !gaming);
     if steam {
+        if !gaming {
+            shortcut.toggle(String::new());
+            assert!(session(&runtime, true, &tools).is_none());
+        }
         shortcut.toggle(String::new());
         assert!(session(&runtime, true, &tools).is_some());
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -297,13 +317,22 @@ fn controller_guide_session_follows_the_overlay_switch_without_a_keyboard() {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(shortcut.status, Status::Failed);
-        assert!(shortcut.deck_enabled());
+        assert!(shortcut.enabled());
+        assert_eq!(shortcut.deck_enabled(), gaming);
         let disabled = crate::game_tools::Options::parse(&json!({"launchOptions":"PROTON_NO_STEAMINPUT=1 %command%"}))
             .unwrap().capture(&profile, false).unwrap();
-        assert!(session(&runtime, true, &disabled).is_none());
+        let (_, physical_only) = session(&runtime, true, &disabled).unwrap();
+        assert_eq!(physical_only, &[crate::deck_guide::DESKTOP_SESSION]);
+        assert!(!physical_only.contains(&crate::deck_guide::SESSION));
     }
     assert!(session(&runtime, !steam, &tools).is_none());
-    assert!(session(&runtime, steam, &tools).is_some());
+    let (_, keys) = session(&runtime, steam, &tools).unwrap();
+    assert_eq!(keys.contains(&crate::deck_guide::SESSION), steam);
+    assert!(keys.contains(&crate::deck_guide::DESKTOP_SESSION));
+    let nested = crate::game_tools::Options::parse(&json!({"gamescope":true})).unwrap();
+    assert!(nested.nested_gamescope());
+    assert_eq!(controller_guide_session(&profile, &runtime, steam, nested.nested_gamescope(), &tools).is_some(),
+               !steam || gaming);
     runtime.family = "nexus-cachyos".into();
     assert!(session(&runtime, steam, &tools).is_some());
     runtime.legacy = true;
@@ -715,7 +744,7 @@ impl Session {
             {
                 return Err(invalid("The desktop display is unavailable"));
             }
-            let steam = match steam_override {
+            let mut steam = match steam_override {
                 Some(steam) => Some(steam),
                 None => crate::steam_context::Steam::current()?,
             };
@@ -723,6 +752,7 @@ impl Session {
                 .as_ref()
                 .is_some_and(|s| !s.overlay_libraries(&home).is_empty());
             let mut options = crate::game_tools::Options::parse(&game["launchTools"])?;
+            let nested_gamescope = options.nested_gamescope();
             language_warnings.extend(options.apply_xbox_compatibility(game, || context.runtime.supports_xinput_steam_xbox()));
             let mut tools = options.capture_with_controller_defaults(&path, overlay, settings)?;
             battleye_notice = crate::core_battleye::configure(
@@ -740,9 +770,14 @@ impl Session {
             // The first prefix helper can create the persistent Wine service.
             // Use one operation identity from bootstrap through the actual game.
             let mut helper_display=display.clone();
-            let guide_session = controller_guide_session(profile, &context.runtime, steam.is_some(), &tools);
-            if let Some(id) = &guide_session {
-                helper_display.push((crate::deck_guide::session_key(steam.is_some()), OsString::from(id)));
+            let mut guide_session = controller_guide_session(profile, &context.runtime, steam.is_some(), nested_gamescope, &tools);
+            if guide_session.is_some() && crate::deck_guide::kde_steam() {
+                if let Some(context) = steam.as_mut() {
+                    if !context.reserve_kde_guide(&mut tools) { guide_session = None; }
+                }
+            }
+            if let Some((id, keys)) = &guide_session {
+                helper_display.extend(keys.iter().map(|&key| (key, OsString::from(id))));
             }
             let mut prefix_display = helper_display.clone();
             prefix_display.extend(
@@ -783,7 +818,7 @@ impl Session {
             check()?;
             crate::core_elytra::after_prepare(elytra,&plan,runner_dir.path(),&helper_display,download.is_some(),cancel,prerequisite_progress).inspect_err(retain_prefix)?;
             check()?;
-            plan.guide_session = guide_session;
+            plan.guide_session = guide_session.map(|(id, _)| id);
             plan.steam = steam;
             plan.tools = Some(tools);
             language_warnings.extend(crate::game_locale::sync_prefix(
@@ -1147,7 +1182,11 @@ impl Session {
     pub(crate) fn projection(&self) -> Value {
         let (live, previews) = self.invitation.as_ref().map(|(_, bridge)| bridge.invite_views()).unwrap_or_default();
         let deck = self.runtime.shared.as_ref().and_then(|(plan,_)| plan.guide_session.as_deref());
-        json!({"guideSession":deck,"id":self.operation_id(),"requestId":self.request_id,"steamGameId":self.runtime.shared.as_ref().and_then(|(plan,_)|plan.steam.as_ref().map(|steam|steam.game_id())),"gameId":self.id,"kind":"launch","guideProcess":self.guide_process.filter(|_|!self.finalizing&&!self.settled).map(crate::guide_process::GuideProcess::value),"status":if self.finalizing{"finalizing"}else{"running"},"phase":if self.finalizing {if self.offline {"Finishing the offline game session..."} else {"Finishing the game session and cloud service..."}}
+        let guide_steam_input = deck.is_some() && self.runtime.shared.as_ref().is_some_and(|(plan,_)| {
+            plan.tools.as_ref().is_some_and(|tools| crate::deck_guide::session_keys(plan.steam.is_some(), tools)
+                .contains(&crate::deck_guide::SESSION))
+        });
+        json!({"guideSteamInput":guide_steam_input,"guideSession":deck,"id":self.operation_id(),"requestId":self.request_id,"steamGameId":self.runtime.shared.as_ref().and_then(|(plan,_)|plan.steam.as_ref().map(|steam|steam.game_id())),"gameId":self.id,"kind":"launch","guideProcess":self.guide_process.filter(|_|!self.finalizing&&!self.settled).map(crate::guide_process::GuideProcess::value),"status":if self.finalizing{"finalizing"}else{"running"},"phase":if self.finalizing {if self.offline {"Finishing the offline game session..."} else {"Finishing the game session and cloud service..."}}
             else if self.evidence_lost() {crate::steamrt::LOST}
             else if matches!(self.exit_probe, Some(ExitProbe::Failed)) {crate::steamrt::WAIT_FAILED}
             else if self.offline {"Running with offline license checks."} else {"Game session is active."},"offline":self.offline,"achievementNotices":self.can_show_achievements(),"runtimeRoot":self.runtime.path,"compatibilityDataPath":self.compat,"cloudSaveWarning":self.warning(),"cloudSaveWarningKind":self.diagnostics.diagnostics.status(),"cloudSaveReason":self.diagnostics.diagnostics.reason(),"cloudSaveErrorCode":self.diagnostics.diagnostics.error_code(),"cloudSession":self.cloud_session,"languageWarning":self.language_warning(),"inviteState":self.invite_state(),"inviteInboxTitle":self.invitation.as_ref().and_then(|(_,bridge)|bridge.inbox_title()),"incomingInvites":live,"invitePreviews":previews,"invitePickerRequests":self.invitation.as_ref().map_or_else(Vec::new,|(_,bridge)|bridge.picker_requests())})

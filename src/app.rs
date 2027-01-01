@@ -1619,13 +1619,18 @@ impl Host {
         let now=Instant::now();
         let elapsed=state.last_poll.replace(now).map(|before|now.saturating_duration_since(before).as_secs_f32().min(0.040)).unwrap_or(0.);
         let gaming=self.controller.borrow().guide_shortcut.gaming;
-        let desktop=crate::deck_guide::desktop();
+        let desktop=crate::deck_guide::kde_wayland();
         let frames=pads.poll_window(interactive || gaming || desktop);
         if gaming || desktop {
-            let source=if desktop {pads.desktop_pad()} else {pads.steam_pad()};
-            let steam=source.and_then(|(path,node)| frames.iter().find(|(id,_)|id==path).map(|(_,frame)|(node,frame)));
+            let source=self.controller.borrow().snapshot().child("gameOperation").and_then(|op| {
+                op.text("guideSession")?;
+                let steam = op.text("steamGameId").is_some();
+                if !steam && !(desktop && crate::deck_guide::desktop()) { return None; }
+                pads.guide_pad(steam && op.flag("guideSteamInput")?)
+            });
+            let sample=source.and_then(|(path,node,virtual_pad)| frames.iter().find(|(id,_)|id==path).map(|(_,frame)|(node,frame,virtual_pad)));
             let connected=!self.close_requested.get() && *self.connection.borrow()==Connection::Ready;
-            if self.controller.borrow_mut().deck_frame(ui,steam,interactive,connected) {
+            if self.controller.borrow_mut().deck_frame(ui,sample,interactive,connected) {
                 state.reset();PADS.with(|slot|slot.borrow_mut().replace(owned));return;
             }
         }
