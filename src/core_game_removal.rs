@@ -312,6 +312,8 @@ fn imported_game<'a>(view: &'a Value, id: &str) -> Option<&'a Value> {
 
 pub(crate) fn folder_identity(path: &Path, folder: &File, import: Option<&Value>) -> io::Result<String> {
     use std::hash::{Hash, Hasher};
+    // Both the library projection and the locked confirmation use this path.
+    if crate::app_paths::storage::contains_storage(path) { return Err(invalid(PROTECTED_FOLDER)); }
     let mut location = std::collections::hash_map::DefaultHasher::new();
     path.hash(&mut location);
     if let Some(game) = import {
@@ -464,6 +466,7 @@ fn erase_contents(dir: &File, mount: u64, depth: usize) -> io::Result<()> {
 /// Detach the exact inode to an owned, same-mount temporary directory; never
 /// use the desktop Trash and never erase a replacement at the old name.
 fn delete_owned(parent:&File,folder:&File,leaf:&str,path:&Path,recheck:impl Fn()->io::Result<()>)->io::Result<()> {
+    if crate::app_paths::storage::contains_storage(path) { return Err(invalid(PROTECTED_FOLDER)); }
     let original=folder.metadata()?;
     let same=|name:&Path|crate::core::directory(name).and_then(|dir|dir.metadata())
         .is_ok_and(|m|(m.dev(),m.ino())==(original.dev(),original.ino()));
@@ -557,7 +560,13 @@ pub(crate) fn delete_files(profile:&Path,id:&str,expected:&str)->io::Result<()> 
         if Stamp::of(&fs::symlink_metadata(beneath(&target.folder).join(LOCK))?)!=stamp {return Err(invalid("The installation lock changed"));}
         if target.review()? != expected { return Err(invalid("The installation record changed")); }
         Ok(())
-    })
+    })?;
+    // Deletion already succeeded. A bookkeeping error must not invite a second
+    // delete; a remaining unmatched receipt will still fail closed on migration.
+    if let Err(error) = crate::core_install_state::mark_uninstalled(&lease, owner, id, expected) {
+        eprintln!("[nexus] Could not retire the uninstalled game's receipt: {:?}", error.kind());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

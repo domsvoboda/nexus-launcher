@@ -15,13 +15,15 @@ const PREVIOUS_PROFILES: &str = "rust-profiles";
 const RUNNER_DATA_HOME: &str = "NEXUS_RUNNER_DATA_HOME";
 const RUNNER_LAYOUT: &str = "NEXUS_RUNNER_PROFILE_LAYOUT";
 static APP_PATHS: OnceLock<AppPaths> = OnceLock::new();
+#[path = "storage.rs"]
+pub(crate) mod storage;
 
 struct AppPaths {
     data_home: PathBuf,
     layout: ProfileLayout,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum ProfileLayout {
     Standard,
     InitialAppImage,
@@ -139,6 +141,7 @@ pub(crate) fn initialize(runner: bool) -> io::Result<()> {
             let owner = fs::metadata("/proc/self")?.uid();
             desktop_data_layout(std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"), owner)?
         };
+        let paths = storage::select(paths, runner)?;
         APP_PATHS
             .set(paths)
             .map_err(|_| invalid("The data directory is already selected"))?;
@@ -158,7 +161,7 @@ fn selected_data_home() -> &'static Path {
 
 pub(crate) fn forward_core(command: &mut Command) {
     if APPIMAGE {
-        command.env("XDG_DATA_HOME", selected_data_home());
+        command.env("XDG_DATA_HOME", storage::anchor());
         if let Ok(entry) = shortcut_entry() {
             command.env("APPIMAGE", entry);
         }
@@ -169,7 +172,7 @@ pub(crate) fn forward_core(command: &mut Command) {
 pub(crate) fn forward_runner(command: &mut Command) {
     if APPIMAGE {
         command
-            .env(RUNNER_DATA_HOME, selected_data_home())
+            .env(RUNNER_DATA_HOME, storage::anchor())
             .env(RUNNER_LAYOUT, app_paths().layout.tag());
     }
 }
@@ -223,6 +226,11 @@ pub(crate) fn instance_data_directory() -> io::Result<PathBuf> {
         return Ok(selected_data_home().join("nexus"));
     }
     Ok(source_private_root())
+}
+
+pub(crate) fn ipc_directory() -> io::Result<PathBuf> {
+    if APPIMAGE && !cfg!(test) { Ok(storage::anchor().join("nexus")) }
+    else { instance_data_directory() }
 }
 
 pub(crate) fn default_profile() -> PathBuf {
@@ -309,7 +317,14 @@ fn app_data(data_home: &Path, owner: u32, create: bool) -> io::Result<File> {
     app_data_from(directory(Path::new("/"))?, relative, owner, create)
 }
 
-fn app_data_from(mut parent: File, relative: &Path, owner: u32, create: bool) -> io::Result<File> {
+fn app_data_from(parent: File, relative: &Path, owner: u32, create: bool) -> io::Result<File> {
+    let parent = data_parent(parent, relative, owner, create)?;
+    // The top-level directory only contains separate stores. Credentials and
+    // IPC still use their own owner-only directories and file checks.
+    checked_dir(&parent, "nexus".as_ref(), owner, create, 0o022)
+}
+
+fn data_parent(mut parent: File, relative: &Path, owner: u32, create: bool) -> io::Result<File> {
     let trusted_parent = |m: &std::fs::Metadata| {
         (m.uid() == owner && m.mode() & 0o002 == 0)
             || (m.uid() == 0 && (m.mode() & 0o022 == 0 || m.mode() & 0o1000 != 0))
@@ -340,9 +355,7 @@ fn app_data_from(mut parent: File, relative: &Path, owner: u32, create: bool) ->
     if m.uid() != owner || !trusted_parent(&m) {
         return Err(invalid("The user data folder must be owned by the current user and cannot be writable by everyone."));
     }
-    // The top-level directory only contains separate stores. Credentials and
-    // IPC still use their own owner-only directories and file checks.
-    checked_dir(&parent, "nexus".as_ref(), owner, create, 0o022)
+    Ok(parent)
 }
 
 fn existing_layout(data_home: &Path, owner: u32) -> io::Result<ProfileLayout> {
@@ -375,7 +388,8 @@ fn data_layout(data: io::Result<File>, owner: u32) -> io::Result<ProfileLayout> 
 // the other layout. Keep old runtime generations if the scope is now uncertain.
 pub(crate) fn check_retention_profile(profile: &Path, owner: u32) -> io::Result<()> {
     let home = selected_data_home();
-    if existing_layout(home, owner)?.path(&home.join("nexus")) != profile {
+    let (root, _) = storage::open_data(owner, false)?;
+    if data_layout(Ok(root), owner)?.path(&home.join("nexus")) != profile {
         return Err(invalid("The active Nexus profile layout changed"));
     }
     Ok(())
@@ -386,7 +400,7 @@ pub(crate) fn prepare_instance(owner: u32) -> io::Result<()> {
         return Ok(());
     }
     if APPIMAGE {
-        app_data(selected_data_home(), owner, true)?;
+        app_data(storage::anchor(), owner, true)?;
     } else {
         let private = source_private_root();
         let parent = private.parent().ok_or_else(|| invalid("Missing source data directory"))?;
@@ -417,7 +431,7 @@ fn prepare_source_instance(package: &Path, owner: u32) -> io::Result<()> {
 
 pub(crate) fn open_profile(profile: &Path, owner: u32, create: bool) -> io::Result<File> {
     admit_profile(profile)?;
-    let base = app_data(selected_data_home(), owner, create)?;
+    let (base, create) = storage::open_data(owner, create)?;
     app_paths().layout.open(base, owner, create)
 }
 
@@ -428,12 +442,12 @@ pub(crate) fn default_runtime_path() -> Option<PathBuf> {
 }
 pub(crate) fn existing_default_runtime(owner: u32) -> Option<PathBuf> {
     let path = default_runtime_path()?;
-    let parent = app_data(selected_data_home(), owner, false).ok()?;
+    let (parent, _) = storage::open_data(owner, false).ok()?;
     checked_dir(&parent, "runtimes".as_ref(), owner, false, 0o022).ok()?;
     Some(path)
 }
 pub(crate) fn ensure_default_runtime(owner: u32) -> io::Result<()> {
-    let parent = app_data(selected_data_home(), owner, true)?;
+    let (parent, _) = storage::open_data(owner, true)?;
     checked_dir(&parent, "runtimes".as_ref(), owner, true, 0o022).map(drop)
 }
 
@@ -493,7 +507,7 @@ pub(crate) fn shortcut_entry() -> io::Result<PathBuf> {
 }
 
 pub(crate) fn shortcut_data_home() -> Option<&'static Path> {
-    APPIMAGE.then(selected_data_home)
+    storage::available().then(storage::anchor)
 }
 
 #[cfg(test)]

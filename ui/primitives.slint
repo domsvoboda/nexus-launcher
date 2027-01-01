@@ -691,6 +691,7 @@ export component TextField inherits Rectangle {
     in property <int> focus-id: 0;
     in property <bool> numeric: false;
     in property <bool> autofocus: false;
+    in property <bool> path-summary: false;
     callback edited(string);
     callback accepted(string);
     callback focus-gained(int);
@@ -715,12 +716,17 @@ export component TextField inherits Rectangle {
         text: root.text;
         enabled: enabled;
         single-line: true;
-        color: Tokens.text;
-        font-size: Tokens.control-font-size;
+        color: root.path-summary && !self.has-focus ? transparent : Tokens.text;
+        font-size: root.path-summary ? 16px : Tokens.control-font-size;
         vertical-alignment: center;
         input-type: root.numeric ? InputType.number : InputType.text;
         edited => { root.edited(self.text); }
         accepted => { root.accepted(self.text); }
+    }
+    if root.path-summary && !input.has-focus: Text {
+        x: 12px; width: parent.width - 24px; height: parent.height;
+        text: root.text; wrap: char-wrap; font-size: 16px; font-weight: 500;
+        vertical-alignment: center; color: Tokens.text;
     }
     placeholder-text := Text {
         x: 12px;

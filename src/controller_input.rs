@@ -33,6 +33,7 @@ impl Controller{
    },
    "downloads"=>{ids.extend([5097,5098]);ids.extend(ui.get_queue_update_rows().iter().filter(|row|row.enabled).map(|row|row.focus_id));if ui.get_queue_show_clear()&&ui.get_queue_clear_enabled(){ids.insert(5099);}for row in ui.get_queue_rows().iter(){if row.show_pause&&row.pause_enabled&&!row.pause_busy{ids.insert(row.pause_id);}if row.show_cancel&&!row.cancel_busy{ids.insert(row.cancel_id);}if row.show_retry&&row.retry_enabled{ids.insert(row.retry_id);}if !row.log.is_empty(){ids.insert(row.log_id);}if row.show_folder&&row.folder_enabled{ids.insert(row.folder_id);}if row.show_remove&&!row.busy{ids.insert(row.remove_id);}}},
      "settings"=>{ids.extend(6100..6211);ids.insert(6690);if ui.get_settings_library_restore_visible(){ids.insert(6691);}for row in ui.get_settings_library_locations().iter(){if !row.is_default&&row.available{ids.insert(row.default_focus_id);}if row.removable{ids.insert(row.remove_focus_id);}}
+       if ui.get_storage_enabled(){ids.insert(6692);if !ui.get_storage_restore().is_empty(){ids.insert(6693);}}
           if ui.get_settings_saved_management_open() {
               for (i,name) in ui.get_settings_saved_account_names().iter().take(64).enumerate() {
                   if ui.get_settings_saved_use_allowed() && name!=ui.get_settings_saved_active_account(){ids.insert(18200+i as i32);}
@@ -247,11 +248,12 @@ impl Controller{
          && matches!(ui.get_detail_play_mode().as_str(),"play"|"install");
      // Never let a held keyboard/controller action select the new destructive
      // button. On narrow screens the topmost button is not Cancel.
-     if entering && ["dialog:remove:", "dialog:delete-files-confirm:", "dialog:saved-player-use:"].iter().any(|prefix| self.focus_scope.starts_with(prefix)) {
+     if entering && ["dialog:remove:", "dialog:delete-files-confirm:", "dialog:saved-player-use:", "dialog:storage-review:"].iter().any(|prefix| self.focus_scope.starts_with(prefix)) {
          self.focus_restore = None;
          self.focused = 8800;
      }
-     else if let Some(address)=self.focus_restore.take().or(retained){self.focused=self.focus_layout.resolve(&address);}
+      else if entering && self.focus_scope=="wizard" {self.focused=if ui.get_wizard_data_enabled(){8131}else{8120};}
+      else if let Some(address)=self.focus_restore.take().or(retained){self.focused=self.focus_layout.resolve(&address);}
      else if entering && self.pad_mode {
         // The layout publishes buttons and repeater rows separately. Make
         // the intended landing target logical before any rect can settle focus.
