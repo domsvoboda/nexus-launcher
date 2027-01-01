@@ -238,6 +238,7 @@ export component SettingsPage inherits Rectangle {
     in property <string> bandwidth-label;
     in property <string> save-bandwidth-label;
     in property <string> guide-title;
+    in property <string> guide-help;
     in property <string> guide-state;
     in property <bool> guide-enabled;
     callback guide-clicked;
@@ -537,7 +538,7 @@ export component SettingsPage inherits Rectangle {
                 }
                 overlay-switch := SettingsCheck {
                     x: parent.form-x; y: controller-options.y + controller-options.height + 16px; width: parent.form-width;
-                    label: root.guide-title;
+                    label: root.guide-title; description: root.guide-help;
                     checked: root.guide-on; enabled: root.guide-switch-enabled; as-switch: true;
                     focus-id: 6184; toggled(_) => { root.guide-switch-clicked(); }
                 }

@@ -483,6 +483,7 @@ export component App inherits Window {
     in property <string> settings-bandwidth-label;
     in property <string> settings-save-bandwidth;
     in property <string> settings-guide-title;
+    in property <string> settings-guide-help;
     in property <string> settings-guide-state;
     in property <bool> settings-guide-enabled;
     in property <bool> settings-guide-on;
@@ -1643,6 +1644,7 @@ export component App inherits Window {
                     bandwidth-label: root.settings-bandwidth-label;
                     save-bandwidth-label: root.settings-save-bandwidth;
                     guide-title: root.settings-guide-title;
+                    guide-help: root.settings-guide-help;
                     guide-state: root.settings-guide-state;
                      guide-enabled: root.settings-guide-enabled;
                      guide-clicked => { root.intent("native-guide-toggle", "", ""); }

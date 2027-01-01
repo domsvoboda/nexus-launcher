@@ -2040,6 +2040,7 @@ fn compiled_detail_cloud_badge_routes_read_only_controls_and_exact_ack(){
 
 #[test]
 fn compiled_overlay_settings_route_the_shortcut_by_backend() {
+    use slint::Model;
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let clock = Rc::new(Cell::new(Duration::ZERO));
     slint::platform::set_platform(Box::new(ScenePlatform {window:window.clone(), clock:clock.clone()})).unwrap();
@@ -2112,6 +2113,28 @@ fn compiled_overlay_settings_route_the_shortcut_by_backend() {
     }
     assert_eq!(ui.get_settings_guide_shortcut_binding(), "Not assigned");
     assert!(ui.get_settings_guide_shortcut_record_enabled());
+    assert!(ui.get_settings_guide_help().is_empty());
+    let temp = tempfile::tempdir_in(crate::core::profiles_root()).unwrap();
+    let profile = temp.path().join("service");
+    std::fs::create_dir(&profile).unwrap();
+    let mut pref = tempfile::NamedTempFile::new_in(&profile).unwrap();
+    std::io::Write::write_all(&mut pref, b"nexus-guide-shortcut-v2:enabled\nAlt+G\n").unwrap();
+    pref.persist(profile.join("overlay-shortcut-opt-in")).unwrap();
+    {
+        let mut c = controller.borrow_mut();
+        c.guide_shortcut.set_primary_profile(&profile, true);
+        c.guide_shortcut.gaming = true;
+        c.paint(&ui);
+    }
+    draw();
+    assert!(ui.get_settings_guide_on() && ui.get_settings_guide_switch_enabled());
+    assert!(ui.get_settings_guide_help().contains("View + Menu"));
+    assert!(ui.get_settings_guide_help().contains("next launch"));
+    assert_eq!(ui.get_settings_controller_defaults().row_count(), 2);
+    assert!(positions.borrow().contains_key(&6184) && !positions.borrow().contains_key(&6189));
+    ui.invoke_intent("native-guide-shortcut".into(), "".into(), "".into());
+    assert!(!ui.get_settings_guide_on() && !controller.borrow().guide_shortcut.deck_enabled());
+    assert!(!crate::platform::guide_shortcut::overlay_preference(&profile, true, true).0);
     ui.hide().unwrap();
 }
 
@@ -2142,6 +2165,9 @@ fn compiled_runtime_recipient_picker_stages_then_confirms_or_cancels() {
     let click=|x,y|{let position=slint::LogicalPosition::new(x,y);ui.window().dispatch_event(WindowEvent::PointerMoved{position});ui.window().dispatch_event(WindowEvent::PointerPressed{position,button:PointerEventButton::Left});ui.window().dispatch_event(WindowEvent::PointerReleased{position,button:PointerEventButton::Left});};
     let key=|key:Key|{ui.window().dispatch_event(WindowEvent::KeyPressed{text:key.into()});ui.window().dispatch_event(WindowEvent::KeyReleased{text:key.into()});};
     controller.borrow_mut().apply_snapshot(&ui,&view);
+    // A session without a compatible gamepad route must not wait for capture.
+    controller.borrow_mut().guide_shortcut.gaming = true;
+    controller.borrow_mut().guide_shortcut.status = crate::platform::guide_shortcut::Status::Active("Alt+G".into());
     assert!(controller.borrow_mut().advance_runtime_invite_picker(&ui,&wire));
     assert!(!controller.borrow_mut().advance_runtime_invite_picker(&ui,&wire));
     assert!(ui.get_social_open());assert_eq!(ui.get_social_tab(),"friends");
