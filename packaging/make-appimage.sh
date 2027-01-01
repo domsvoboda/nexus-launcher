@@ -69,6 +69,9 @@ install -d -m755 "$app/usr/share/licenses/nexus"
 install -m644 /src/LICENSE /src/assets/icons/LICENSE-lucide.txt \
     /src/assets/audio/achievement-unlocked.txt /src/assets/audio/notification-cue-license.txt \
     "$app/usr/share/licenses/nexus/"
+install -d -m755 "$app/usr/share/licenses/nexus/softbuffer"
+install -m644 /src/native/vendor/softbuffer-0.4.8/{LICENSE-MIT,LICENSE-APACHE,NEXUS.md} \
+    "$app/usr/share/licenses/nexus/softbuffer/"
 cat > "$app/AppRun" <<'SH'
 #!/bin/sh
 set -eu

@@ -13,6 +13,8 @@ use std::{
 
 pub(crate) const SESSION: &str = "NEXUS_GUIDE_SESSION";
 pub(crate) const DESKTOP_SESSION: &str = "NEXUS_DESKTOP_GUIDE_SESSION";
+#[path = "desktop_overlay_keyboard.rs"]
+pub(crate) mod keyboard;
 pub(crate) fn desktop() -> bool {
     let eq=|name:&str,value:&str|std::env::var_os(name).as_deref()==Some(std::ffi::OsStr::new(value));
     let display=|name:&str,prefix:&str|std::env::var(name).is_ok_and(|v| {

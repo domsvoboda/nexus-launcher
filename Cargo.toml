@@ -67,10 +67,10 @@ nix = { version = "0.29", default-features = false, features = ["fs", "signal", 
 # Existing locked winit dependencies: use the compositor's overlay layer directly.
 wayland-client = "=0.31.15"
 wayland-protocols-wlr = { version = "=0.3.12", features = ["client"] }
-# Already locked through winit. Guide uses the ordinary local X11 protocol,
-# with shaped input regions and monitor geometry but no global key grabs.
-x11rb = { version = "=0.13.2", default-features = false, features = ["shape", "randr", "res"] }
-# Already locked through winit; only interprets compositor-delivered overlay keys.
+# Already locked through winit. XKB detectable repeat is per connection, only
+# for the modal Guide over its verified foreground XWayland fullscreen game.
+x11rb = { version = "=0.13.2", default-features = false, features = ["shape", "randr", "res", "xkb"] }
+# Already locked through winit; only interprets keys delivered to the Guide.
 xkbcommon-dl = "=0.4.2"
 # Maintained native file dialogs through the XDG desktop portal. `rfd` owns the
 # portal protocol; no GTK/WebKit/Electron and no C dbus headers.
@@ -114,6 +114,10 @@ x11rb = { version = "=0.13.2", default-features = false, features = ["xtest"] }
 sha2 = "=0.10.9"
 serde_json = { version = "=1.0.154", default-features = false, features = ["std"] }
 slint-build = "=1.18.1"
+
+[patch.crates-io]
+# KWin may retain the last painted buffer of a completely covered window.
+softbuffer = { path = "native/vendor/softbuffer-0.4.8" }
 
 [profile.dev]
 opt-level = 1

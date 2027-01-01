@@ -107,7 +107,8 @@ fn lock_masks() -> [ModMask; 4] {
     ]
 }
 
-struct Grab {
+#[derive(Clone)]
+pub(super) struct Grab {
     root: u32,
     base: ModMask,
     keys: Vec<u8>,
@@ -147,6 +148,9 @@ impl Grab {
     fn contains(&self, key: u8) -> bool {
         self.keys.contains(&key)
     }
+    pub(super) fn matches(&self, key: u8, state: u16) -> bool {
+        self.contains(key) && lock_masks().iter().any(|lock| u16::from(self.base | *lock) == state & 0xff)
+    }
 }
 
 pub(super) fn run(
@@ -158,6 +162,8 @@ pub(super) fn run(
     let parsed = parse_binding(binding).ok_or("Invalid X11 overlay shortcut")?;
     let (connection, index) = x11rb::connect(Some(display))?;
     let root = connection.setup().roots[index].root;
+    let modal = crate::deck_guide::desktop()
+        && crate::deck_guide::keyboard::detectable_repeat(&connection).is_ok();
     let mut grab = Grab::install(&connection, root, parsed)?;
     if stopped.load(Ordering::Relaxed) {
         grab.release(&connection);
@@ -168,6 +174,8 @@ pub(super) fn run(
         mailbox.update = Some(Status::Active(binding.to_owned()));
         mailbox.editor = Some(false);
         mailbox.pressed = false;
+        mailbox.held = false;
+        mailbox.passive = modal.then(|| grab.clone());
     }
     let mut down = false;
     let mut last_release = None;
@@ -195,16 +203,16 @@ pub(super) fn run(
                         continue;
                     }
                     down = true;
-                    if last_release == Some((event.detail, event.time)) {
+                    if !modal && last_release == Some((event.detail, event.time)) {
                         // Classic X11 auto-repeat sends Release and Press with
                         // the same timestamp; only the first press toggles.
                         last_release = None;
                         continue;
                     }
                     last_release = None;
-                    mail.lock()
-                        .unwrap_or_else(|poison| poison.into_inner())
-                        .pressed ^= true;
+                    let mut state = mail.lock().unwrap_or_else(|p| p.into_inner());
+                    state.held = modal;
+                    state.pressed ^= true;
                 }
                 Event::KeyRelease(event)
                     if event.event == root
@@ -214,11 +222,16 @@ pub(super) fn run(
                     if down {
                         down = false;
                         last_release = Some((event.detail, event.time));
+                        mail.lock().unwrap_or_else(|p| p.into_inner()).held = false;
                     }
                 }
                 Event::MappingNotify(_) => {
+                    mail.lock().unwrap_or_else(|p| p.into_inner()).passive = None;
                     grab.release(&connection);
                     grab = Grab::install(&connection, root, parsed)?;
+                    if modal && !stopped.load(Ordering::Relaxed) {
+                        mail.lock().unwrap_or_else(|p| p.into_inner()).passive = Some(grab.clone());
+                    }
                 }
                 _ => (),
             }
@@ -270,6 +283,25 @@ mod tests {
         for invalid in ["", "G", "Super+Unknown", "Meta+G", "Super+F25", "Super+g"] {
             assert_eq!(parse_binding(invalid), None, "{invalid}");
         }
+    }
+
+    #[test]
+    fn modal_shortcut_is_exact_and_tracks_the_installed_grab_only() {
+        let grab = Grab { root: 1, base: ModMask::CONTROL | ModMask::SHIFT, keys: vec![74, 120] };
+        let mail = std::sync::Arc::new(Mutex::new(Mail::default()));
+        let shortcut = super::super::ModalShortcut(std::sync::Arc::downgrade(&mail));
+        let state = u16::from(grab.base);
+        assert!(!shortcut.matches(74, state));
+        mail.lock().unwrap().passive = Some(grab);
+        for lock in lock_masks() {
+            assert!(shortcut.matches(74, state | u16::from(lock)));
+            assert!(shortcut.matches(120, state | u16::from(lock) | 0x2100));
+        }
+        assert!(!shortcut.matches(75, state));
+        assert!(!shortcut.matches(74, state | u16::from(ModMask::M1)));
+        assert!(!shortcut.matches(74, u16::from(ModMask::CONTROL)));
+        drop(mail);
+        assert!(!shortcut.matches(74, state));
     }
 
     #[test]
