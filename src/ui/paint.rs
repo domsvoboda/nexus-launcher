@@ -366,7 +366,7 @@ pub fn paint(ctrl: &mut Controller, ui: &App, textures_only: bool) {
     let cancelling = account_action == Some(crate::domain::wire::CANCEL_LOGIN);
     let label = if cancelling { ctrl.lang().text("Cancel sign-in") }
         else if account_action == Some("login") { ctrl.lang().t("ui.sign_in_bfd402b") }
-        else { ctrl.lang().t("ui.refresh_0e91610") };
+        else { ctrl.lang().t("offline.refresh") };
     ui.set_credential_check_label(label.into());
     ui.set_credential_check_enabled(account_action.is_some() && (!account_busy || cancelling));
     ui.set_credential_check_busy(account_busy && !cancelling);
@@ -726,7 +726,7 @@ pub fn paint(ctrl: &mut Controller, ui: &App, textures_only: bool) {
         }
         .into(),
     );
-    ui.set_gamepass_retry(t.t("ui.try_again_d8b839").into());
+    ui.set_gamepass_retry(t.t("social.try_again_d8b839").into());
 
     }
     // First run: blocks the app until `firstRunCompleted` is written.
@@ -824,7 +824,7 @@ fn paint_content(ctrl: &mut Controller, ui: &App) {
     ui.set_content_runtime_warning(
         if plan.flag("runtimeSupported") == Some(false) { plan.text("runtimeReason").map(|reason|t.text(reason)).unwrap_or_else(||t.t("ui.update_the_nexus_runtime_in_settings_before_inst_ace6eca")) } else { String::new() }.into(),
     );
-    ui.set_content_refresh_label(t.t("ui.refresh_0e91610").into());
+    ui.set_content_refresh_label(t.t("offline.refresh").into());
     ui.set_content_close_label(t.t("ui.close_7d9eb7a").into());
     ui.set_content_empty_label(if content.retry.is_some() { t.text("This add-on is no longer listed for the installed game.") }
         else { t.t("ui.no_related_add_ons_were_found_for_this_game_37fb940") }.into());
@@ -924,7 +924,7 @@ fn paint_social(ctrl: &mut Controller, ui: &App) {
     ui.set_social_request_accept(t.t("ui.accept_89713b9").into());
     ui.set_social_request_decline(t.t("social.request_decline").into());
     ui.set_social_chats_title(t.t("social.chats_ef5b40").into());
-    ui.set_social_refresh(t.t("ui.refresh_0e91610").into());
+    ui.set_social_refresh(t.t("offline.refresh").into());
     ui.set_social_back(t.text("Back").into());
     ui.set_social_new_chat(t.text("New chat").into());
     ui.set_social_search_label(t.text("Search players").into());
@@ -1075,20 +1075,19 @@ fn paint_social(ctrl: &mut Controller, ui: &App) {
     let history=social.profile_games.as_ref().map(|games|games.items("items").iter().take(100).map(|game|{
         let art=ctrl.peek_art(game.text("imageUrl"));
         let mut detail=Vec::new();
-        if let Some(last)=game.text("lastPlayed").and_then(|last|chrono::DateTime::parse_from_rfc3339(last).ok()) {
-            let pattern = match t.code().split('-').next() { Some("en") => "%-d %b %Y, %H:%M", Some("cs" | "sk" | "de") => "%-d. %-m. %Y, %H:%M", _ => "%-d/%-m/%Y, %H:%M" };
-            detail.push(format!("{}: {}",t.t("ui.last_played_63abe4e"),last.with_timezone(&chrono::Local).format(pattern)));
+        if let Some(last)=game.text("lastPlayed").and_then(|last|t.history_timestamp(last)) {
+            detail.push(format!("{}: {last}",t.t("ui.last_played_63abe4e")));
         }
-        for (current, total, progress, no_total) in [
-            ("achievementsUnlocked", "achievementsTotal", "social.achievement_progress", "social.achievements_unlocked"),
-            ("currentGamerscore", "totalGamerscore", "social.gamerscore_progress", "social.gamerscore"),
+        for (current, total, progress, no_total, parameter) in [
+            ("achievementsUnlocked", "achievementsTotal", "social.achievement_progress", "social.achievements_unlocked", "count"),
+            ("currentGamerscore", "totalGamerscore", "social.gamerscore_progress", "native.gamerscore_value", "total"),
         ] {
             let Some(count)=game.number(current).filter(|count|count.is_finite() && *count>=0.0 && count.fract()==0.0) else {continue;};
             let max=game.number(total).filter(|max|*max>0.0 && *max>=count && max.fract()==0.0);
             if let Some(max) = max {
                 detail.push(t.t_values(progress, &[("count", &format!("{count:.0}")), ("total", &format!("{max:.0}"))]));
             } else if count > 0.0 {
-                detail.push(t.t_values(no_total, &[("count", &format!("{count:.0}"))]));
+                detail.push(t.t_values(no_total, &[(parameter, &format!("{count:.0}"))]));
             }
         }
         crate::generated::ProfileGame{title:game.string("name").into(),detail:detail.join("\n").into(),art:art.clone().unwrap_or_default(),loaded:art.is_some()}
@@ -2057,7 +2056,7 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
         else if text_column >= 690.0 { 3 } else { 2 };
     ui.set_detail_gallery_title(t.t("ui.screenshots_067348c").into());
     ui.set_detail_info_title(t.t("ui.game_information_978fa44").into());
-    ui.set_detail_refresh(t.t("ui.refresh_0e91610").into());
+    ui.set_detail_refresh(t.t("offline.refresh").into());
     ui.set_detail_manage_label(t.t("ui.manage_5a23444").into());
     ui.set_detail_store_label(t.t("ui.store_page_9c667df").into());
     ui.set_detail_about_expanded(detail.about_expanded);
@@ -2178,7 +2177,7 @@ fn paint_detail(ctrl: &mut Controller, ui: &App) {
     ui.set_detail_play_mode(if launch_busy { "stop" } else if installed { "play" } else { "install" }.into());
     ui.set_detail_play_label(if operation.is_some_and(|op|op.text("status")==Some("finalizing")){t.text("Finishing saves...")}else if launch_busy { t.t("ui.stop_cae7d57") } else if installed { t.t("ui.play_436e610") }
         else if queued { t.t("ui.in_install_queue_7c818f2") } else if install_pending { t.t("ui.preparing_5d1fa38") }
-        else if install_retry { t.t("ui.try_again_d8b839") } else if ctrl.detail_checks_package() { t.text("Check packages") }
+        else if install_retry { t.t("social.try_again_d8b839") } else if ctrl.detail_checks_package() { t.text("Check packages") }
         else if ctrl.detail_bundle_install() { t.t("ui.verify_and_install_27d773b") }
         else if ctrl.detail_subscription_base().is_some() { t.t("native.install_base_game_0d86450a4f") }
         else { t.t("ui.install_569ca49") }.into());
@@ -2724,7 +2723,7 @@ fn paint_queue(ctrl: &mut Controller, ui: &App) {
                 Some("update") => t.text("Check update again"),
                 Some("content") => t.text("Check add-on again"),
                 _ if ctrl.install_preview_pending(&task.id) => t.t("ui.preparing_5d1fa38"),
-                _ if ctrl.install_preview_retry(&task.id) => t.t("ui.try_again_d8b839"),
+                _ if ctrl.install_preview_retry(&task.id) => t.t("social.try_again_d8b839"),
                 _ => t.t("ui.retry_installation_c427806"),
             }.into(),
             show_remove: task.terminal() && ctrl.implemented("remove-download") && (!ctrl.queue_updates || history.contains_key(&task.id)
@@ -3128,7 +3127,7 @@ fn paint_settings(ctrl: &mut Controller, ui: &App) {
         ui.set_settings_guide_side_value(t.t(if shortcut.side == crate::native_overlay::Side::Right { "settings.guide_right" } else { "settings.guide_left" }).into());
         ui.set_settings_guide_side_enabled(available && !shortcut.recording);
         ui.set_settings_guide_shortcut_binding(if shortcut.recording { t.text("Press a shortcut, or Esc to cancel") } else if shortcut.binding().is_empty() { t.t("native.not_assigned_13075c2336") } else { shortcut.binding().to_owned() }.into());
-        ui.set_settings_guide_shortcut_record(if shortcut.recording { t.t("settings.guide_cancel_recording") } else { t.t("native.change_shortcut_908fd5139a") }.into());
+        ui.set_settings_guide_shortcut_record(if shortcut.recording { t.t("ui.cancel_19766ed") } else { t.t("native.change_shortcut_908fd5139a") }.into());
         ui.set_settings_guide_shortcut_record_enabled(available && (shortcut.can_record() || shortcut.can_edit_on_desktop()));
     }
     ui.set_settings_verbose_label(t.t("ui.verbose_game_logs_58e750b").into());
@@ -3246,7 +3245,7 @@ fn paint_store(ctrl: &mut Controller, ui: &App) {
     ui.set_store_featured_title(t.t("store.chart_games").into());
     ui.set_store_top_paid_title(t.t("ui.top_paid_games_8040f77").into());
     ui.set_store_loading(if state.searching{t.text("Searching games...")}else{t.t("ui.loading_live_store_collection_20763b0")}.into());
-    ui.set_store_try_again(t.t("ui.try_again_d8b839").into());
+    ui.set_store_try_again(t.t("social.try_again_d8b839").into());
     ui.set_store_no_more_pages(t.t("store.no_more_pages").into());
     ui.set_store_load_more(t.t("ui.load_more_results_e03f1e4").into());
     ui.set_store_empty_title(t.t("ui.featured_games_are_temporarily_unavailable_3901a69").into());
@@ -3347,7 +3346,7 @@ fn paint_store(ctrl: &mut Controller, ui: &App) {
         } else if preparing {
             t.t("ui.preparing_5d1fa38")
         } else if can_install && ctrl.install_preview_retry(id) {
-            t.t("ui.try_again_d8b839")
+            t.t("social.try_again_d8b839")
         } else if bundle {
             t.t("ui.verify_and_install_27d773b")
         } else if base.is_some() {

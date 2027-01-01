@@ -1,0 +1,82 @@
+name: Sync Nexus translations
+
+on:
+  schedule:
+    - cron: '27 5 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Plan, create reviewed missing English keys, or propose translations
+        type: choice
+        options: [plan, source, export]
+        default: plan
+        required: true
+      review:
+        description: Fresh reviewed plan digest (required for source or replacements)
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tolgee-english
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: >-
+      github.repository == 'domsvoboda/nexus-launcher' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' && inputs.mode == 'plan'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Plan using public data without write environments
+        run: |
+          set -euo pipefail
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          sha=$(python3 -IB scripts/tolgee_pr.py prepare "$RUNNER_TEMP/locales")
+          python3 -IB scripts/tolgee_sync.py plan "$sha" --locales "$RUNNER_TEMP/locales"
+
+  sync:
+    if: >-
+      github.repository == 'domsvoboda/nexus-launcher' && github.ref == 'refs/heads/main' &&
+      vars.TOLGEE_SYNC_ENABLED == 'true' &&
+      (github.event_name == 'schedule' ||
+       (github.event_name == 'workflow_dispatch' && (inputs.mode == 'source' || inputs.mode == 'export')))
+    environment: ${{ inputs.mode == 'source' && 'tolgee-source' || 'tolgee-export' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Read develop catalogue blobs using the trusted main tools
+        id: base
+        run: |
+          set -euo pipefail
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          sha=$(python3 -IB scripts/tolgee_pr.py prepare "$RUNNER_TEMP/locales")
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Check public Tolgee states and prepare a validated export
+        if: github.event_name == 'schedule' || inputs.mode == 'export'
+        env:
+          REVIEW_SHA256: ${{ inputs.review }}
+          BASE: ${{ steps.base.outputs.sha }}
+        run: python3 -IB scripts/tolgee_sync.py export "$BASE" --locales "$RUNNER_TEMP/locales"
+      - name: Create reviewed English source keys only
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'source'
+        env:
+          TOLGEE_SOURCE_API_KEY: ${{ secrets.TOLGEE_SOURCE_API_KEY }}
+          REVIEW_SHA256: ${{ inputs.review }}
+          BASE: ${{ steps.base.outputs.sha }}
+        run: python3 -IB scripts/tolgee_sync.py source "$BASE" --locales "$RUNNER_TEMP/locales"
+      - name: Open or refresh the single develop PR
+        if: github.event_name == 'schedule' || inputs.mode == 'export'
+        env:
+          GH_TOKEN: ${{ secrets.TOLGEE_PR_TOKEN }}
+        run: python3 -IB scripts/tolgee_pr.py publish "$RUNNER_TEMP/locales"

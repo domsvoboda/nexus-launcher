@@ -3113,7 +3113,6 @@
   "downloads.invalid_imported_completion_marker_53149b5e73": "Marca de instalación completa importada no válida",
   "downloads.invalid_imported_content_identity_350d1e9060": "Identidad de contenido importado no válida",
   "downloads.invalid_imported_content_journal_255ecf0e73": "Registro de contenido importado no válido",
-  "downloads.invalid_imported_content_task_bbe1c3a8cf": "Tarea de contenido importado no válida",
   "downloads.invalid_imported_content_task_c5620cd5b3": "Tarea de contenido importado no válida",
   "downloads.invalid_install_identity_da4427db15": "Identidad de instalación no válida",
   "downloads.invalid_install_queue_03935fdff3": "Cola de instalación no válida",
@@ -3342,7 +3341,6 @@
   "downloads.wait_for_the_paused_download_to_hand_off_t_27082f587a": "Espera a que la descarga en pausa dé paso a la actualización en cola y vuelve a pulsar Jugar.",
   "downloads.wait_for_this_game_s_transfer_before_check_ac6233ae07": "Espera a la transferencia de este juego antes de comprobar los complementos.",
   "downloads.windows_package_file_is_missing_e5cca557ee": "Falta un archivo del paquete de Windows",
-  "error.companion_failed": "Ha fallado el servicio privado (código de salida {{code}}).",
   "error.unknown_channel": "Canal del lanzador desconocido: {{method}}",
   "error.unsupported_method": "Operación todavía no disponible: {{method}}",
   "language.name.ar": "Árabe",
@@ -3378,7 +3376,6 @@
   "social.achievements_unlocked": "{{count}} logros desbloqueados",
   "social.followers": "Seguidores",
   "social.following": "Siguiendo",
-  "social.gamerscore": "{{count}} de Gamerscore",
   "social.gamerscore_progress": "{{count}} / {{total}} de Gamerscore",
   "ui.last_played_one_day_ago": "Última partida hace 1 día"
 }

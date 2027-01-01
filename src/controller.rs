@@ -5487,7 +5487,7 @@ impl Controller {
                 self.library_request = Some((id.clone(), self.library.generation));
                 self.pending_kind.insert(id, if more { "library-more".into() } else { "library-first".into() });
             }
-            Err(reason) => self.library.error = Some(reason),
+            Err(reason) => self.library.error = Some(self.lang.text(&reason)),
         }
         self.paint(ui);
     }
