@@ -30,8 +30,9 @@ class SourceMode(unittest.TestCase):
         self.sleep = sleeper.start()
         self.addCleanup(sleeper.stop)
 
-    def push(self, responses=None):
-        raw = f'tree {self.tree}\nparent {self.base}\nparent {self.head}\n\nmessage'.encode()
+    def push(self, responses=None, *, raw=None):
+        if raw is None:
+            raw = f'tree {self.tree}\nparent {self.base}\nparent {self.head}\n\nmessage'.encode()
         self.request = Mock(side_effect=self.responses if responses is None else responses)
         with patch.object(source_mode.Path, 'read_bytes', return_value=json.dumps({'before': self.base}).encode()), \
              patch.object(source_mode.subprocess, 'check_output', return_value=raw), patch('builtins.print'):
@@ -47,6 +48,18 @@ class SourceMode(unittest.TestCase):
         self.assertEqual(mode, 'source-only')
         self.assertIn('https://github.com/example/project/actions/runs/12/attempts/2', note)
         self.sleep.assert_not_called()
+
+    def test_direct_main_commit_requires_full_checks_without_pr_reuse(self):
+        raw = f'tree {self.tree}\nparent {self.base}\n\nmessage'.encode()
+        self.assertEqual(self.push(raw=raw)[0], 'full')
+        self.request.assert_not_called()
+
+    def test_direct_main_commit_requires_previous_tip_and_valid_tree(self):
+        for parent, tree in [(self.head, self.tree), (self.base, 'malformed')]:
+            raw = f'tree {tree}\nparent {parent}\n\nmessage'.encode()
+            with self.subTest(parent=parent, tree=tree), self.assertRaisesRegex(SystemExit, 'without compilation'):
+                self.push(raw=raw)
+            self.request.assert_not_called()
 
     def test_only_a_proven_different_tree_recompiles_after_merge(self):
         self.tested['tree']['sha'] = 'f' * 40

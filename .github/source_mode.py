@@ -103,6 +103,8 @@ def select(env, request=get):
             raw = subprocess.check_output(['git', 'cat-file', 'commit', 'HEAD']).split(b'\n\n', 1)[0]
             parents = re.findall(r'^parent ([a-f0-9]{40})$', raw.decode(), re.M)
             tree = raw.splitlines()[0].decode().removeprefix('tree ')
+            if parents == [before] and re.fullmatch('[0-9a-f]{40}', tree):
+                return 'full', 'Direct main commit; full source validation required.'
             proof = verified_run(env, before, parents, request)
             if not proof or not re.fullmatch('[0-9a-f]{40}', tree):
                 raise SystemExit('Missing or mismatched PR evidence. Stopping without compilation.')

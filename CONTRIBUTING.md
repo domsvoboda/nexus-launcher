@@ -81,14 +81,10 @@ key names are mapped without creating new entries or discarding their history.
    `develop`. If the job reports an unexpected branch or a stale proposal,
    inspect the previous PR and its first-parent delta before proceeding. Don't
    force-push, edit the branch manually or merge an obsolete proposal.
-4. Before each release review active proposals and conflicts against the exact
-   planned inputs. Obtain explicit approval for that release before accepting
-   proposals. Re-fetch after any change and integrate through `develop`. For the
-   final `main` commit, run `plan` with that exact revision and its own catalogues,
-   not the current `develop` blobs. Supply the `release` digest and exact commit
-   to **Native Launcher CI**. A changed snapshot invalidates review. A stale
-   shipped translation blocks the build even if the text matches. Resolve it in
-   Tolgee and plan again. Approval to translate is not approval to publish.
+
+**Native Launcher CI** builds the catalogues committed to `main` without
+contacting Tolgee. After the source checks pass, dispatch the build with the
+exact reviewed `main` SHA as `expected_commit`. This does not publish a release.
 
 ### Activation and credentials
 

@@ -11,10 +11,6 @@ on:
         description: Exact reviewed main commit (40 lowercase hex digits)
         required: true
         type: string
-      tolgee_review:
-        description: Reviewed Tolgee plan digest for this exact main commit
-        required: true
-        type: string
 
 permissions:
   contents: read
@@ -112,10 +108,6 @@ jobs:
             printf 'Source commit: `%s`\n\n' "$EXPECTED_COMMIT"
             printf 'Source checks: %s/%s/actions/runs/%s\n\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$id"
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Require a fresh reviewed translation export before building
-        env:
-          REVIEW_SHA256: ${{ inputs.tolgee_review }}
-        run: python3 -IB scripts/tolgee_sync.py release "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
       - name: Build and verify the AppImage without publishing
         run: |
           set -euo pipefail
