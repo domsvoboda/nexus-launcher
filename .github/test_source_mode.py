@@ -54,6 +54,32 @@ class SourceMode(unittest.TestCase):
         self.assertEqual(self.push(raw=raw)[0], 'full')
         self.request.assert_not_called()
 
+    def test_release_reuse_requires_exact_parent_and_inputs(self):
+        digest = '247d6d37e76d09bb9052801aed82ea70a22e34a742e4ee0d6e87d426fdf3b92b'
+        with patch.object(source_mode, 'source_inputs', return_value=digest) as inputs:
+            raw = f'tree {self.tree}\nparent {self.base}\n\nmessage'.encode()
+            self.assertEqual(self.push(raw=raw)[0], 'full')
+            inputs.assert_not_called()
+            self.base = 'b1acc72ee21f4ba65d606b9136d04cb06584c72d'
+            raw = f'tree {self.tree}\nparent {self.base}\n\nmessage'.encode()
+            mode, note = self.push(raw=raw)
+            self.assertEqual(mode, 'source-only')
+            self.assertIn('53213084714/attempts/1', note)
+            inputs.assert_called_once_with(self.tree)
+            inputs.return_value = '0' * 64
+            self.assertEqual(self.push(raw=raw)[0], 'full')
+
+    def test_source_inputs_bind_modes_and_paths_outside_exact_exclusions(self):
+        def digest(entry):
+            with patch.object(source_mode.subprocess, 'check_output', return_value=entry):
+                return source_mode.source_inputs(self.tree)
+        row = b'100644 blob ' + b'a' * 40 + b'\t'
+        product = row + b'src/main.rs\0'
+        self.assertEqual(digest(product), digest(product + row + b'.github/source_mode.py\0'))
+        self.assertNotEqual(digest(product), digest(product + row + b'.github/source_mode.py.bak\0'))
+        self.assertNotEqual(digest(product), digest(product.replace(b'100644', b'100755')))
+        self.assertNotEqual(digest(product), digest(product.replace(b'a' * 40, b'b' * 40)))
+
     def test_direct_main_commit_requires_previous_tip_and_valid_tree(self):
         for parent, tree in [(self.head, self.tree), (self.base, 'malformed')]:
             raw = f'tree {tree}\nparent {parent}\n\nmessage'.encode()

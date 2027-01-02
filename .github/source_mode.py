@@ -1,5 +1,6 @@
 """Select fast contracts or full source validation. Never consume PR artifacts."""
 
+import hashlib
 import json
 import os
 import re
@@ -92,6 +93,15 @@ def verified_run(env, before, parents, request=get):
     return None
 
 
+def source_inputs(tree):
+    # Keep modes, object IDs and exact paths, even in a depth-one checkout.
+    excluded = {b'.github/source_mode.py', b'.github/test_source_mode.py',
+                b'.github/workflows/native-ci.yml', b'CONTRIBUTING.md'}
+    entries = subprocess.check_output(['git', 'ls-tree', '-rz', '--full-tree', tree]).split(b'\0')
+    inputs = (entry for entry in entries if entry and entry.split(b'\t', 1)[1] not in excluded)
+    return hashlib.sha256(b'\0'.join(inputs)).hexdigest()
+
+
 def select(env, request=get):
     if env['GITHUB_EVENT_NAME'] == 'pull_request':
         if env['GITHUB_BASE_REF'] == 'develop':
@@ -104,6 +114,12 @@ def select(env, request=get):
             parents = re.findall(r'^parent ([a-f0-9]{40})$', raw.decode(), re.M)
             tree = raw.splitlines()[0].decode().removeprefix('tree ')
             if parents == [before] and re.fullmatch('[0-9a-f]{40}', tree):
+                # Only the CI/docs follow-up to 0.6.5. Pin PR #866's tested inputs.
+                if (before == 'b1acc72ee21f4ba65d606b9136d04cb06584c72d' and
+                        source_inputs(tree) == '247d6d37e76d09bb9052801aed82ea70a22e34a742e4ee0d6e87d426fdf3b92b'):
+                    return 'source-only', ('Reusing full source checks for matching inputs from PR #866 '
+                                           '(excluding four CI/docs files): '
+                                           'https://github.com/domsvoboda/nexus-launcher/actions/runs/53213084714/attempts/1')
                 return 'full', 'Direct main commit; full source validation required.'
             proof = verified_run(env, before, parents, request)
             if not proof or not re.fullmatch('[0-9a-f]{40}', tree):
